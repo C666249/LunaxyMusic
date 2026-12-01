@@ -1,0 +1,18 @@
+{
+  "name": "lunaxy-pc",
+  "version": "1.0.0",
+  "productName": "Lunaxy PC",
+  "description": "Lunaxy PC — 二维矩阵播放链四平台免费听歌",
+  "main": "main.js",
+  "author": "C666249",
+  "scripts": {
+    "postinstall": "node -e \"const fs=require('fs'); fs.mkdirSync('renderer/vendor',{recursive:true}); fs.copyFileSync('node_modules/three/build/three.module.min.js','renderer/vendor/three.module.min.js'); console.log('three.js vendored to renderer/vendor')\"",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  },
+  "dependencies": {
+    "three": "^0.160.0"
+  }
+}

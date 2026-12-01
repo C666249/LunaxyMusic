@@ -1,0 +1,35 @@
+// Preload：安全桥接
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('lunaxy', {
+  search: (q, limit) => ipcRenderer.invoke('search', q, limit),
+  resolve: (song, quality, excludedRoutes) => ipcRenderer.invoke('resolve', song, quality, excludedRoutes),
+  markPlayback: (songJson, quality, ok, reason, latencyMs) => ipcRenderer.invoke('markPlayback', songJson, quality, ok, reason, latencyMs),
+  playlists: {
+    list: () => ipcRenderer.invoke('playlists:list'),
+    get: (id) => ipcRenderer.invoke('playlists:get', id),
+    import: (input) => ipcRenderer.invoke('playlists:import', input),
+    remove: (id) => ipcRenderer.invoke('playlists:remove', id),
+    export: (id) => ipcRenderer.invoke('playlists:export', id),
+  },
+  favorites: {
+    list: () => ipcRenderer.invoke('favorites:list'),
+    toggle: (song) => ipcRenderer.invoke('favorites:toggle', song),
+    is: (song) => ipcRenderer.invoke('favorites:is', song),
+  },
+  settings: {
+    get: () => ipcRenderer.invoke('settings:get'),
+    set: (s) => ipcRenderer.invoke('settings:set', s),
+  },
+  matrix: {
+    status: () => ipcRenderer.invoke('matrix:status'),
+    resetLearning: () => ipcRenderer.invoke('matrix:resetLearning'),
+  },
+  lyrics: (song) => ipcRenderer.invoke('lyrics', song),
+  window: {
+    minimize: () => ipcRenderer.invoke('window:minimize'),
+    maximize: () => ipcRenderer.invoke('window:maximize'),
+    close: () => ipcRenderer.invoke('window:close'),
+  },
+});
