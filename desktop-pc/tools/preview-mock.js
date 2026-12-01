@@ -1,0 +1,231 @@
+// 预览用 mock：只服务于本地无头浏览器截图，不进入打包产物。
+(function () {
+  const cover = (i) => 'data:image/svg+xml;utf8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">' +
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0" stop-color="hsl(' + (i * 47 % 360) + ',68%,58%)"/>' +
+    '<stop offset="1" stop-color="#0a0a14"/></linearGradient></defs>' +
+    '<rect width="96" height="96" fill="url(#g)"/></svg>'
+  );
+
+  const titles = [
+    ['晴天', '周杰伦', '叶惠美'],
+    ['November Rain', 'Guns N\' Roses', 'Use Your Illusion I'],
+    ['夜曲', '周杰伦', '十一月的萧邦'],
+    ['光年之外', '邓紫棋', '光年之外'],
+    ['Yellow', 'Coldplay', 'Parachutes'],
+    ['海底', '一支榴莲', '海底'],
+    ['稻香', '周杰伦', '魔杰座'],
+    ['Fix You', 'Coldplay', 'X&Y'],
+    ['兰亭序', '周杰伦', '魔杰座'],
+    ['起风了', '买辣椒也用券', '起风了'],
+    ['橘子海', '橘子海', '浪潮'],
+    ['The Scientist', 'Coldplay', 'A Rush of Blood'],
+  ];
+
+  const songs = titles.map((t, i) => ({
+    key: 'mock-' + i,
+    title: t[0],
+    artist: t[1],
+    album: t[2],
+    durationMs: 180000 + i * 17000,
+    coverUrl: cover(i),
+    variants: [
+      { source: 'tx', sourceId: 'tx' + i, label: 'QQ' },
+      { source: 'kw', sourceId: 'kw' + i, label: '酷我' },
+    ],
+  }));
+
+  const lrc = [
+    '[00:00.00]作词 : 周杰伦',
+    '[00:02.00]作曲 : 周杰伦',
+    '[00:06.00]故事的小黄花',
+    '[00:10.50]从出生那年就飘着',
+    '[00:15.00]童年的荡秋千',
+    '[00:19.50]随记忆一直晃到现在',
+    '[00:24.00]吹着前奏望着天空',
+    '[00:28.50]我想起花瓣试着掉落',
+    '[00:33.00]为你翘课的那一天',
+    '[00:37.50]花落的那一天',
+    '[00:41.00]教室的那一间',
+    '[00:44.50]我怎么看不见',
+    '[00:48.00]消失的下雨天',
+    '[00:51.50]我好想再淋一遍',
+    '[00:55.00]没想到失去的勇气我还留着',
+    '[01:00.00]好想再问一遍',
+    '[01:04.00]你会等待还是离开',
+  ].join('\n');
+
+  const delays = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  window.lunaxy = {
+    search: async () => {
+      await delays(420);
+      return { songs, errors: {}, matrix: 'V4 · 4 平台 3/3 READY' };
+    },
+    resolve: async () => {
+      await delays(760);
+      return {
+        ok: true,
+        url: 'http://127.0.0.1:5178/__silence.wav',
+        route: 'qdy/tx/320k',
+        providerId: 'qdy',
+        providerLabel: '全豆要 QDY',
+        quality: '320k',
+        trace: [
+          { tag: 'matrix', msg: '预算 20s / 18 格 / 14 次尝试' },
+          { tag: 'candidate', msg: 'tx · 全豆要 通过' },
+          { tag: 'audio-candidate', msg: 'READY 320k' },
+        ],
+        songJson: songs[0],
+      };
+    },
+    markPlayback: async () => true,
+    playlists: {
+      list: async () => [
+        { id: 1, name: '深夜星河', count: 28, source: 'wy' },
+        { id: 2, name: '通勤循环', count: 41, source: 'tx' },
+        { id: 3, name: '雨天钢琴', count: 16, source: 'kw' },
+      ],
+      get: async () => ({ name: '深夜星河', songs }),
+      import: async () => ({ ok: true, name: '深夜星河', count: 28 }),
+      remove: async () => true,
+      export: async () => '',
+    },
+    favorites: {
+      list: async () => songs.slice(0, 4),
+      toggle: async () => true,
+      is: async () => false,
+    },
+    settings: { get: async () => ({ quality: '128k' }), set: async (s) => s },
+    matrix: {
+      status: async () => ({
+        compact: 'V4 · 4 平台 3/3 READY',
+        providers: [
+          { label: '全豆要 QDY', capability: 'flac/320k', ok: 3, platforms: [{ label: 'QQ', ok: 2, cooling: false, learning: 0.12 }, { label: '网易', ok: 1, cooling: false, learning: 0 }, { label: '酷我', ok: 0, cooling: true, cooldownSec: 42 }, { label: '酷狗', ok: 1, cooling: false, learning: -0.04 }] },
+          { label: 'Huibq', capability: '320k', ok: 2, platforms: [{ label: 'QQ', ok: 1, cooling: false, learning: 0.03 }, { label: '网易', ok: 1, cooling: false, learning: 0 }, { label: '酷我', ok: 1, cooling: false, learning: 0 }, { label: '酷狗', ok: 0, cooling: false, learning: -0.2 }] },
+          { label: 'Juhe 聚合', capability: '128k', ok: 1, platforms: [{ label: 'QQ', ok: 0, cooling: true, cooldownSec: 18 }, { label: '网易', ok: 1, cooling: false, learning: 0.06 }, { label: '酷我', ok: 0, cooling: false, learning: 0 }, { label: '酷狗', ok: 0, cooling: false, learning: 0 }] },
+        ],
+      }),
+      resetLearning: async () => true,
+    },
+    lyrics: async () => ({ lrc, yrc: '' }),
+    // 预览里用 SVG 封面自带的色相近似模拟"取封面主色"
+    coverColor: async (url) => {
+      const m = /hsl\((\d+),/.exec(decodeURIComponent(url || ''));
+      if (!m) return null;
+      const h = Number(m[1]) / 360;
+      const hsl2rgb = (hh, s, l) => {
+        const f = (n) => {
+          const k = (n + hh * 12) % 12;
+          const a = s * Math.min(l, 1 - l);
+          return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+        };
+        return [f(0), f(8), f(4)].map((v) => Math.round(v * 255));
+      };
+      const [r, g, b] = hsl2rgb(h, 0.68, 0.5);
+      return { r, g, b };
+    },
+    window: { minimize() {}, maximize() {}, close() {} },
+  };
+
+  // 截图模式：禁用过渡，直接呈现最终状态，避免无头浏览器把动画拍在半途
+  if (new URLSearchParams(location.search).get('nomotion') === '1') {
+    const st = document.createElement('style');
+    st.textContent = '*,*::before,*::after{transition-duration:0s!important;transition-delay:0s!important;animation-duration:0s!important;animation-delay:0s!important}';
+    document.addEventListener('DOMContentLoaded', () => document.head.appendChild(st));
+  }
+  // 只拍星河：?bare=1 时隐藏详情页所有覆盖层
+  if (new URLSearchParams(location.search).get('bare') === '1') {
+    const st2 = document.createElement('style');
+    st2.textContent = '#nowplaying > * { display: none !important; }';
+    document.addEventListener('DOMContentLoaded', () => document.head.appendChild(st2));
+  }
+  // 外观预设注入：?preset=spiral|dust&follow=1
+  {
+    const q = new URLSearchParams(location.search);
+    const preset = q.get('preset');
+    if (preset) {
+      try {
+        localStorage.setItem('lunaxy.appearance.v1', JSON.stringify({
+          preset: preset === 'dust' ? 'dust' : 'spiral',
+          follow: q.get('follow') === '1',
+        }));
+      } catch {}
+    }
+  }
+
+  // ---- 演示驱动：?demo=results|playing|search|detail ----
+  const demo = new URLSearchParams(location.search).get('demo');
+
+  // 调试读数：?dbg=1 时把调色板/封面主色打到页面上
+  if (new URLSearchParams(location.search).get('dbg') === '1') {
+    document.addEventListener('DOMContentLoaded', () => {
+      setTimeout(() => {
+        const d = document.createElement('pre');
+        d.style.cssText = 'position:fixed;left:8px;top:120px;z-index:9999;color:#7f7;font:12px monospace;background:#000a;padding:8px;border-radius:8px';
+        const pal = window.__galaxy && window.__galaxy.getPalette ? window.__galaxy.getPalette() : 'no galaxy';
+        const cov = document.querySelector('#pb-cover');
+        d.textContent = 'palette ' + JSON.stringify(pal) + '\nappearance ' + localStorage.getItem('lunaxy.appearance.v1') + '\ncover ' + (cov ? cov.getAttribute('src').slice(0, 60) : 'none');
+        document.body.appendChild(d);
+      }, 2500);
+    });
+  }
+
+  if (!demo) {
+    // 只拍外观面板：?panel=1
+    if (new URLSearchParams(location.search).get('panel') === '1') {
+      document.addEventListener('DOMContentLoaded', () => {
+        setTimeout(() => document.querySelector('#btn-appearance').click(), 400);
+      });
+    }
+    return;
+  }
+
+  if (demo === 'search') {
+    try {
+      localStorage.setItem('lunaxy.searchHistory.v1', JSON.stringify(
+        ['晴天 周杰伦', 'Coldplay Yellow', '夜曲', '邓紫棋 光年之外', '橘子海']
+      ));
+    } catch (e) {}
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    setTimeout(() => {
+      if (demo === 'search') {
+        const toggle = document.querySelector('#search-toggle');
+        if (toggle) toggle.click();
+        return;
+      }
+      const input = document.querySelector('#search-input');
+      const toggle = document.querySelector('#search-toggle');
+      if (!input || !toggle) return;
+      toggle.click();
+      input.value = '晴天 周杰伦';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      if (demo === 'results') return;
+      setTimeout(() => {
+        const idx = Number(new URLSearchParams(location.search).get('idx') || 0);
+        const rows = document.querySelectorAll('#results .song-row .song-info');
+        const row = rows[idx] || rows[0];
+        if (row) row.click();
+      }, 800);
+      if (demo === 'playing') {
+        // 截图更接近真实使用：播起来后把搜索条收回去
+        setTimeout(() => {
+          const shell = document.querySelector('#search-shell');
+          if (shell && shell.classList.contains('open')) document.querySelector('#search-toggle').click();
+        }, 1200);
+        return;
+      }
+      setTimeout(() => {
+        if (window.__np) window.__np.open();
+        if (window.__np) window.__np.lyrics({ title: '晴天' });
+        const np = document.getElementById('nowplaying');
+        if (np) np.classList.add('ui');
+        // 无真实鼠标，周期性唤醒控件层
+        setInterval(() => { if (np) np.classList.add('ui'); }, 700);
+      }, 2400);
+    }, 260);
+  });
+})();

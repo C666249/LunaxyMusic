@@ -4,8 +4,16 @@ dist/
 renderer/vendor/
 *.log
 
+# 本地预览/调试产物（无头浏览器截图用，不参与打包）
+renderer/__preview.html
+renderer/__morphtest.html
+renderer/__dprobe.html
+
 # 父级 .gitignore 的 build/ 规则针对安卓构建目录，这里放行 PC 端图标资源
 !build/
 !build/icon.ico
 build/icon-256.png
+build/icon-1024.png
+build/icon-512.png
 build/make-icon.ps1
+build/icon.html

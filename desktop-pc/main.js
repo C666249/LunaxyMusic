@@ -1,8 +1,11 @@
 // Electron 主进程：窗口 + IPC（矩阵播放链 / 搜索 / 歌单 / 歌词 / 矩阵状态）
 'use strict';
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+
+// 封面主色缓存：同一张封面只解一次
+const coverColorCache = new Map();
 
 app.commandLine.appendSwitch('disable-http-cache');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -168,6 +171,52 @@ app.whenReady().then(() => {
   ipcMain.handle('window:maximize', () => (win.isMaximized() ? win.unmaximize() : win.maximize()));
   ipcMain.handle('window:close', () => win.close());
   ipcMain.handle('shell:openExternal', (_e, url) => shell.openExternal(url));
+
+  // 封面主色：主进程下载 + nativeImage 解码，绕开渲染进程的跨域画布限制
+  ipcMain.handle('coverColor', async (_e, url) => {
+    try {
+      if (!url || !/^https?:/i.test(url)) return null;
+      const cached = coverColorCache.get(url);
+      if (cached !== undefined) return cached;
+      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) { coverColorCache.set(url, null); return null; }
+      const buf = Buffer.from(await res.arrayBuffer());
+      const img = nativeImage.createFromBuffer(buf);
+      if (img.isEmpty()) { coverColorCache.set(url, null); return null; }
+      const small = img.resize({ width: 24, height: 24 });
+      const { width, height } = small.getSize();
+      const bmp = small.toBitmap();   // BGRA
+      const buckets = new Map();
+      for (let i = 0; i < width * height; i++) {
+        const b = bmp[i * 4], g = bmp[i * 4 + 1], r = bmp[i * 4 + 2];
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        const l = (max + min) / 2 / 255;
+        const s = max === min ? 0 : (max - min) / (255 - Math.abs(2 * l * 255 - 255));
+        if (l < 0.1 || l > 0.95 || s < 0.1) continue;   // 跳过近黑/近白/灰
+        let h = 0;
+        const d = max - min;
+        if (d) {
+          if (max === r) h = ((g - b) / d) % 6;
+          else if (max === g) h = (b - r) / d + 2;
+          else h = (r - g) / d + 4;
+          h = (h * 60 + 360) % 360;
+        }
+        const key = Math.floor(h / 30);
+        const cur = buckets.get(key) || { w: 0, r: 0, g: 0, b: 0 };
+        const weight = 0.25 + s;
+        cur.w += weight; cur.r += r * weight; cur.g += g * weight; cur.b += b * weight;
+        buckets.set(key, cur);
+      }
+      let best = null;
+      for (const v of buckets.values()) if (!best || v.w > best.w) best = v;
+      const out = best
+        ? { r: Math.round(best.r / best.w), g: Math.round(best.g / best.w), b: Math.round(best.b / best.w) }
+        : null;
+      if (coverColorCache.size > 120) coverColorCache.clear();
+      coverColorCache.set(url, out);
+      return out;
+    } catch { return null; }
+  });
 
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

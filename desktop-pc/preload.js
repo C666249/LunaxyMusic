@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('lunaxy', {
     resetLearning: () => ipcRenderer.invoke('matrix:resetLearning'),
   },
   lyrics: (song) => ipcRenderer.invoke('lyrics', song),
+  coverColor: (url) => ipcRenderer.invoke('coverColor', url),
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     maximize: () => ipcRenderer.invoke('window:maximize'),
