@@ -112,10 +112,15 @@ jobs:
           - 安装版：https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$setup
           - 校验：同目录 ``SHA256SUMS.txt``
 
+          ### 包含内容
+          - 二维矩阵播放链：QQ / 酷我 / 酷狗 / 网易 四平台 × 多 Provider 交叉求解，Exact Variant + 播放器 READY 才计分，失败分级冷却
+          - 四平台聚合搜索、歌单导入（分享链接 / ID / `.lunaxyplaylist`）、收藏、播放队列、128k/320k 切换、网易逐行歌词（卡拉 OK）
+          - Three.js 3D 粒子星河背景 + FMV 运动语言动效、矩阵状态页（READY 网格 / 冷却倒计时 / 求解轨迹）
+
           ### 说明
           - 构建提交：``$env:GITHUB_SHA``
-          - 未做代码签名，Windows SmartScreen 首次运行可能提示"未知发布者"，选择"更多信息 → 仍要运行"即可。
-          - 用户数据（收藏 / 队列 / 音源快照）保存在 ``%APPDATA%\Lunaxy PC``。
+          - 未做代码签名，Windows SmartScreen 首次运行可能提示「未知发布者」，选择「更多信息 → 仍要运行」即可。
+          - 用户数据（收藏 / 队列 / 音源快照）保存在 ``%APPDATA%\Lunaxy PC``，卸载不会删除。
 
           ### SHA256
           ```
