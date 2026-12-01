@@ -1,6 +1,7 @@
 // Lunaxy Route Matrix V4（AudioProviderHub + SourceHealthStore 移植）
 // 横轴 Catalog：QQ(tx)/酷我(kw)/酷狗(kg)/网易(wy)；纵轴 Provider。
 // 成功只有 Exact Variant + 播放 READY 才加分；失败按类别进入 route/platform/global 冷却。
+// 注：仓库不含内置音源脚本（体积/合规），首次运行从 jsdelivr 下载到 source-scripts/ 并缓存。
 'use strict';
 const path = require('path');
 const fs = require('fs');
@@ -259,10 +260,14 @@ class AudioProviderHub {
   constructor(appDir) {
     this.scriptDir = path.join(appDir, 'source-scripts');
     this.health = new HealthStore(path.join(appDir, 'health.json'));
-    const bundled = (id) => path.join(__dirname, '..', 'assets', 'source', id + '.js');
+    // 音源脚本优先用本地内置（assets/source，如存在），否则首次运行从 jsdelivr 下载缓存
+    const bundled = (id) => {
+      const p = path.join(__dirname, '..', 'assets', 'source', id + '.js');
+      return fs.existsSync(p) ? p : null;
+    };
     const specs = [
       { id: 'qdy', label: '全豆要 QDY', remoteUrl: jsdelivr('qdy'), scriptPath: bundled('qdy'), basePriority: 108 },
-      { id: 'huibq', label: 'Huibq', scriptPath: bundled('huibq-latest'), basePriority: 102 },
+      { id: 'huibq', label: 'Huibq', remoteUrl: jsdelivr('huibq'), scriptPath: bundled('huibq-latest'), basePriority: 102 },
       { id: 'juhe', label: 'Juhe 聚合', remoteUrl: jsdelivr('juhe'), scriptPath: bundled('juhe'), basePriority: 116 },
       { id: 'lx', label: 'LX Source', remoteUrl: jsdelivr('lx'), basePriority: 112 },
       { id: 'flower', label: 'Flower 野花', remoteUrl: jsdelivr('flower'), scriptPath: bundled('flower'), basePriority: 106 },
