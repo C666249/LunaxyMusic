@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src https: http: data:; media-src https: http: blob:; style-src 'self' 'unsafe-inline'" />
+  <title>Lunaxy PC</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <canvas id="galaxy"></canvas>
+  <div id="app">
+    <!-- 自定义标题栏（无边框窗口） -->
+    <header id="titlebar">
+      <div class="tb-title"><span class="tb-logo">✦</span> Lunaxy PC <span id="tb-matrix" class="tb-badge">矩阵初始化中</span></div>
+      <div class="tb-controls">
+        <button class="tb-btn" id="btn-min" title="最小化">─</button>
+        <button class="tb-btn" id="btn-max" title="最大化">▢</button>
+        <button class="tb-btn tb-close" id="btn-close" title="关闭">✕</button>
+      </div>
+    </header>
+
+    <div id="layout">
+      <!-- 侧边导航 -->
+      <aside id="sidebar">
+        <button class="nav-item active" data-page="search"><span class="nav-icon">⌕</span><span>发现</span></button>
+        <button class="nav-item" data-page="playlists"><span class="nav-icon">☰</span><span>歌单</span></button>
+        <button class="nav-item" data-page="favorites"><span class="nav-icon">♡</span><span>收藏</span></button>
+        <button class="nav-item" data-page="matrix"><span class="nav-icon">◇</span><span>矩阵</span></button>
+        <div class="side-spacer"></div>
+        <button class="nav-item" id="quality-toggle"><span class="nav-icon">♪</span><span id="quality-label">128k</span></button>
+      </aside>
+
+      <!-- 内容区 -->
+      <main id="content">
+        <!-- 搜索/发现页 -->
+        <section class="page active" id="page-search">
+          <div class="hero">
+            <h1>在星河里听歌</h1>
+            <p class="hero-sub">二维矩阵播放链 · 网易 / QQ / 酷我 / 酷狗 四平台免费播放</p>
+            <div class="search-box glass">
+              <input id="search-input" type="text" placeholder="搜索歌曲或 歌名 歌手…" autocomplete="off" />
+              <button id="search-btn" class="btn-primary">搜索</button>
+            </div>
+          </div>
+          <div id="search-status" class="status-line"></div>
+          <div id="results" class="song-list"></div>
+          <div id="skeleton" class="skeleton hidden">
+            <div class="sk-row"></div><div class="sk-row"></div><div class="sk-row"></div>
+            <div class="sk-row"></div><div class="sk-row"></div><div class="sk-row"></div>
+          </div>
+        </section>
+
+        <!-- 歌单页 -->
+        <section class="page" id="page-playlists">
+          <h2 class="page-title">歌单</h2>
+          <div class="import-box glass">
+            <input id="import-input" type="text" placeholder="粘贴网易云 / QQ / 酷我 / 酷狗 歌单分享链接或 ID…" autocomplete="off" />
+            <button id="import-btn" class="btn-primary">导入</button>
+          </div>
+          <div id="import-status" class="status-line"></div>
+          <div id="playlist-list" class="playlist-grid"></div>
+          <div id="playlist-detail" class="hidden">
+            <button id="playlist-back" class="btn-ghost">← 返回</button>
+            <h3 id="playlist-name"></h3>
+            <div id="playlist-songs" class="song-list"></div>
+          </div>
+        </section>
+
+        <!-- 收藏页 -->
+        <section class="page" id="page-favorites">
+          <h2 class="page-title">收藏</h2>
+          <div id="favorites" class="song-list"></div>
+        </section>
+
+        <!-- 矩阵状态页 -->
+        <section class="page" id="page-matrix">
+          <h2 class="page-title">路线矩阵 <span id="matrix-compact" class="muted"></span></h2>
+          <div class="status-line">横轴 Catalog：QQ(tx) / 酷我(kw) / 酷狗(kg) / 网易(wy)；纵轴 Provider。只有真实播放 READY 才加分，失败按类别短冷却。</div>
+          <div id="matrix-grid"></div>
+          <div class="status-line" id="last-trace-title" style="margin-top:18px"></div>
+          <div id="last-trace" class="trace-list"></div>
+          <button id="matrix-reset" class="btn-ghost" style="margin-top:14px">重置路线学习</button>
+        </section>
+      </main>
+    </div>
+
+    <!-- 底部播放条 -->
+    <footer id="playerbar" class="glass">
+      <div class="pb-cover-wrap">
+        <img id="pb-cover" class="pb-cover" src="" alt="" />
+      </div>
+      <div class="pb-meta">
+        <div id="pb-title" class="pb-title">未在播放</div>
+        <div id="pb-artist" class="pb-artist">—</div>
+      </div>
+      <div class="pb-center">
+        <div class="pb-controls">
+          <button id="btn-prev" class="ctl">⏮</button>
+          <button id="btn-play" class="ctl ctl-main"><span id="play-icon">▶</span></button>
+          <button id="btn-next" class="ctl">⏭</button>
+        </div>
+        <div class="pb-progress">
+          <span id="pb-time" class="muted small">0:00</span>
+          <div id="pb-track" class="track"><div id="pb-fill" class="fill"></div></div>
+          <span id="pb-dur" class="muted small">0:00</span>
+        </div>
+      </div>
+      <div class="pb-right">
+        <div id="source-flow" class="source-flow">
+          <span class="sf-node" data-step="0">搜索</span><i class="sf-arrow">→</i>
+          <span class="sf-node" data-step="1">匹配</span><i class="sf-arrow">→</i>
+          <span class="sf-node" data-step="2">选源</span><i class="sf-arrow">→</i>
+          <span class="sf-node" data-step="3">播放</span>
+        </div>
+        <div id="pb-route" class="muted small"></div>
+      </div>
+    </footer>
+
+    <!-- 全屏播放器 -->
+    <div id="fullscreen" class="hidden">
+      <div class="fs-left">
+        <div class="fs-vinyl" id="fs-vinyl"><img id="fs-cover" src="" alt="" /></div>
+        <div class="fs-meta">
+          <div id="fs-title" class="fs-title"></div>
+          <div id="fs-artist" class="fs-artist"></div>
+        </div>
+        <div id="fs-fav" class="fs-fav" title="收藏">♡</div>
+      </div>
+      <div class="fs-right">
+        <div id="lyrics" class="lyrics"></div>
+      </div>
+    </div>
+  </div>
+  <audio id="audio" preload="auto"></audio>
+  <script type="module" src="galaxy.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
