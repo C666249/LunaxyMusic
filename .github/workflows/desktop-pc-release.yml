@@ -1,0 +1,155 @@
+name: Build Lunaxy PC (Windows x64) EXE
+
+# 只服务于 PC 端分支 workbuddy/desktop-pc-v1：打包 desktop-pc 目录下的 Electron 应用，
+# 产出「便携版 + 安装版」两个 EXE 并发布到 GitHub Releases。不触碰安卓端代码与 main 分支。
+on:
+  push:
+    tags:
+      - 'pc-v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '发布 tag（留空则用 pc-v<desktop-pc/package.json 版本号>）'
+        required: false
+        type: string
+      publish:
+        description: '构建完成后发布到 GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lunaxy-pc-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: electron-builder (win x64)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: desktop-pc
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop-pc/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+        env:
+          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
+
+      - name: Resolve version / tag
+        id: meta
+        shell: pwsh
+        working-directory: .
+        run: |
+          $pkg = Get-Content -Raw desktop-pc/package.json | ConvertFrom-Json
+          $version = $pkg.version
+          $tag = ''
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif ('${{ inputs.release_tag }}' -ne '') {
+            $tag = '${{ inputs.release_tag }}'
+          } else {
+            $tag = "pc-v$version"
+          }
+          $shouldPublish = 'false'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $shouldPublish = 'true' }
+          if ('${{ inputs.publish }}' -eq 'true') { $shouldPublish = 'true' }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SHOULD_PUBLISH=$shouldPublish" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "version=$version tag=$tag publish=$shouldPublish"
+
+      - name: Build portable + NSIS installer
+        run: npm run dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          GH_TOKEN: ''
+
+      - name: Checksums & release notes
+        shell: pwsh
+        run: |
+          $exes = Get-ChildItem release -Filter *.exe | Sort-Object Name
+          if ($exes.Count -lt 2) { throw "构建产物不足，期望便携版 + 安装版两个 EXE，实际 $($exes.Count) 个" }
+          $sums = foreach ($f in $exes) {
+            $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($f.Name)"
+          }
+          Set-Content -LiteralPath release/SHA256SUMS.txt -Value $sums -Encoding ascii
+          Get-Content release/SHA256SUMS.txt
+
+          $portable = ($exes | Where-Object { $_.Name -like '*portable*' }).Name
+          $setup = ($exes | Where-Object { $_.Name -notlike '*portable*' }).Name
+          $sizeMb = { param($f) [math]::Round((Get-Item $f).Length / 1MB, 1) }
+
+          $notes = @"
+          ## Lunaxy PC $env:VERSION · Windows x64
+
+          本版本为 PC 端（Electron 33）独立打包产物，源码位于 ``workbuddy/desktop-pc-v1`` 分支 ``desktop-pc/``，与安卓端代码互不影响。
+
+          | 文件 | 类型 | 大小 |
+          |---|---|---|
+          | ``$portable`` | 便携版，双击即用，无需安装 | $(& $sizeMb "release/$portable") MB |
+          | ``$setup`` | 安装版（NSIS），可选安装目录、创建桌面/开始菜单快捷方式 | $(& $sizeMb "release/$setup") MB |
+
+          ### 下载
+          - 便携版：https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$portable
+          - 安装版：https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$setup
+          - 校验：同目录 ``SHA256SUMS.txt``
+
+          ### 说明
+          - 构建提交：``$env:GITHUB_SHA``
+          - 未做代码签名，Windows SmartScreen 首次运行可能提示"未知发布者"，选择"更多信息 → 仍要运行"即可。
+          - 用户数据（收藏 / 队列 / 音源快照）保存在 ``%APPDATA%\Lunaxy PC``。
+
+          ### SHA256
+          ```
+          $(Get-Content release/SHA256SUMS.txt -Raw)
+          ```
+          "@
+          Set-Content -LiteralPath release-notes.md -Value $notes -Encoding utf8
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lunaxy-pc-win-x64-${{ env.TAG }}
+          path: |
+            desktop-pc/release/*.exe
+            desktop-pc/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish to GitHub Releases
+        if: env.SHOULD_PUBLISH == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --repo $env:GITHUB_REPOSITORY `
+              --target $env:GITHUB_SHA `
+              --title "Lunaxy PC $env:VERSION (Windows x64)" `
+              --notes-file release-notes.md
+          } else {
+            gh release edit $env:TAG --repo $env:GITHUB_REPOSITORY `
+              --title "Lunaxy PC $env:VERSION (Windows x64)" `
+              --notes-file release-notes.md
+          }
+          gh release upload $env:TAG release/*.exe release/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --clobber
+          Write-Output "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$env:TAG"

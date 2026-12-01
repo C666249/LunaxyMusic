@@ -1,0 +1,64 @@
+# electron-builder 配置 —— Lunaxy PC（Windows x64，便携版 + 安装版）
+appId: com.lunaxy.pc
+productName: Lunaxy PC
+copyright: Copyright © 2026 Lunaxy
+
+directories:
+  output: release
+  buildResources: build
+
+# 只打包 PC 端运行所需文件；three 已在构建前 vendor 到 renderer/vendor
+files:
+  - main.js
+  - preload.js
+  - package.json
+  - renderer/**/*
+  - src/**/*
+  - '!**/*.map'
+  - '!**/.DS_Store'
+  - '!**/node_modules/**/{test,__tests__,tests,example,examples,docs,doc}/**'
+
+asar: true
+compression: normal
+npmRebuild: false
+buildDependenciesFromSource: false
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: portable
+      arch:
+        - x64
+    - target: nsis
+      arch:
+        - x64
+  requestedExecutionLevel: asInvoker
+  legalTrademarks: Lunaxy
+
+portable:
+  artifactName: Lunaxy-PC-${version}-x64-portable.${ext}
+  requestExecutionLevel: user
+  unpackDirName: LunaxyPC
+
+nsis:
+  artifactName: Lunaxy-PC-Setup-${version}-x64.${ext}
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Lunaxy PC
+  menuCategory: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  differentialPackage: true
+
+publish:
+  provider: github
+  owner: C666249
+  repo: LunaxyMusic
+  releaseType: release

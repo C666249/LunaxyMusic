@@ -1,0 +1,11 @@
+node_modules/
+release/
+dist/
+renderer/vendor/
+*.log
+
+# 父级 .gitignore 的 build/ 规则针对安卓构建目录，这里放行 PC 端图标资源
+!build/
+!build/icon.ico
+build/icon-256.png
+build/make-icon.ps1

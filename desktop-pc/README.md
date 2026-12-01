@@ -41,6 +41,38 @@ npm start
 > 注意：若终端已设置 `ELECTRON_RUN_AS_NODE=1`（部分 Agent 环境会全局注入），启动前需先取消：
 > `unset ELECTRON_RUN_AS_NODE && npm start`
 
+## 打包为 Windows EXE（便携版 + 安装版）
+
+`electron-builder` 配置见 `electron-builder.yml`，一次构建同时产出 x64 便携版与 NSIS 安装版：
+
+```bash
+cd desktop-pc
+npm install            # 已内置 .npmrc：npmmirror + electron 镜像
+npm run dist           # = electron-builder --win --x64 --publish never
+```
+
+产物位于 `desktop-pc/release/`：
+
+| 文件 | 说明 |
+|---|---|
+| `Lunaxy-PC-<version>-x64-portable.exe` | 便携版，双击即用，不写注册表、不需要安装 |
+| `Lunaxy-PC-Setup-<version>-x64.exe` | 安装版（NSIS），自选安装目录，创建桌面 / 开始菜单快捷方式 |
+| `SHA256SUMS.txt` | 两个 EXE 的 SHA256 校验值 |
+
+常用变体：
+
+- `npm run dist:dir` —— 只出 `win-unpacked` 目录，方便本地调试
+- `npm run release` —— 构建并直接上传到 GitHub Releases（需 `GH_TOKEN`）
+
+### 自动构建与发布
+
+`.github/workflows/desktop-pc-release.yml` 只服务于本 PC 分支：
+
+- 推送 `pc-v*` tag（例如 `pc-v1.0.1`）→ 自动构建两个 EXE 并发布到 GitHub Releases
+- 手动触发（Actions → Build Lunaxy PC (Windows x64) EXE）→ 可指定发布 tag，或 `publish=false` 只出 Actions 制品
+
+工作流只操作 `desktop-pc/**` 与本工作流文件，不会改动安卓端代码和 `main` 分支。
+
 ## 与安卓 V140 的对应关系
 
 | 安卓（Java） | PC（Node.js） |
@@ -57,7 +89,7 @@ npm start
 
 - `lx` 目录在上游 `pdone/lx-music-source` 不存在（安卓版同样 404），该 Provider 由熔断机制自动跳过
 - 部分音源上游为一次性/时效性 URL，播放器 READY 失败会自动重解矩阵（界面显示重试轮次）
-- 未做安装包打包（electron-builder 待后续版本）
+- 安装包未做代码签名，首次运行可能触发 Windows SmartScreen「未知发布者」提示（更多信息 → 仍要运行）
 
 ---
 *Made by WorkBuddy (GLM) · 2026-12-01 · 基于 V140 Stable 播放链移植*
