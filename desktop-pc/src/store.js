@@ -1,0 +1,148 @@
+// 本地数据存储（歌单/收藏/设置）+ 歌单导入
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const models = require('./models');
+const netease = require('./catalog/netease');
+const qq = require('./catalog/qq');
+const kuwo = require('./catalog/kuwo');
+const kugou = require('./catalog/kugou');
+
+class Store {
+  constructor(appDir) {
+    this.dir = appDir;
+    this.file = path.join(appDir, 'library.json');
+    this.data = { playlists: [], favorites: [], settings: { quality: '128k' } };
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.file, 'utf-8'));
+      this.data = { ...this.data, ...raw };
+      // 重建 Song 对象
+      this.data.playlists = (this.data.playlists || []).map(p => ({
+        id: p.id, name: p.name, source: p.source || '', addedAt: p.addedAt || Date.now(),
+        songs: (p.songs || []).map(models.songFromJson).filter(Boolean),
+      }));
+      this.data.favorites = (this.data.favorites || []).map(models.songFromJson).filter(Boolean);
+    } catch {}
+  }
+  save() {
+    try {
+      fs.mkdirSync(this.dir, { recursive: true });
+      fs.writeFileSync(this.file, JSON.stringify(this.data, null, 1));
+    } catch {}
+  }
+
+  listPlaylists() {
+    return this.data.playlists.map(p => ({
+      id: p.id, name: p.name, source: p.source, count: p.songs.length, addedAt: p.addedAt,
+    }));
+  }
+
+  getPlaylist(id) {
+    const p = this.data.playlists.find(x => x.id === id);
+    return p ? { id: p.id, name: p.name, source: p.source, songs: p.songs.map(models.songToJson) } : null;
+  }
+
+  addPlaylist(pl) {
+    const existing = this.data.playlists.find(x => x.id === pl.id);
+    if (existing) {
+      existing.name = pl.name;
+      existing.songs = pl.songs;
+    } else {
+      this.data.playlists.push({ id: pl.id, name: pl.name, source: pl.source, addedAt: Date.now(), songs: pl.songs });
+    }
+    this.save();
+  }
+
+  removePlaylist(id) {
+    this.data.playlists = this.data.playlists.filter(x => x.id !== id);
+    this.save();
+  }
+
+  // 导入：自动识别平台链接 / ID / .lunaxyplaylist
+  async importFromInput(input) {
+    const text = String(input || '').trim();
+    if (!text) throw new Error('请输入歌单链接或 ID');
+    // Lunaxy 歌单文件（JSON）
+    if (text.startsWith('{')) {
+      const root = JSON.parse(text);
+      if (root.format === 'lunaxy-playlist') return this.importLunaxyBundle(root);
+    }
+    const lower = text.toLowerCase();
+    // 平台判定
+    const isKuwo = lower.includes('kuwo.cn');
+    const isKugou = lower.includes('kugou.com');
+    const isQQ = lower.includes('y.qq.com') || lower.includes('qq.com') || /(?:disstid|playlist\/)\d+/i.test(text);
+    const isWy = lower.includes('163.com') || lower.includes('music.163') || lower.includes('netease');
+
+    const attempts = [];
+    if (isKuwo) attempts.push(['kuwo', () => kuwo.playlist(text)]);
+    if (isKugou) attempts.push(['kugou', () => kugou.playlist(text)]);
+    if (isQQ) attempts.push(['qq', () => qq.playlist(text)]);
+    if (isWy) attempts.push(['wy', () => netease.playlist(text)]);
+    if (!attempts.length) {
+      // 纯数字 ID：按 wy → tx → kw → kg 依次尝试
+      if (/^\d+$/.test(text)) {
+        attempts.push(['wy', () => netease.playlist(text)]);
+        attempts.push(['tx', () => qq.playlist(text)]);
+        attempts.push(['kw', () => kuwo.playlist(text)]);
+        attempts.push(['kg', () => kugou.playlist(text)]);
+      } else if (text.startsWith('{')) {
+        throw new Error('不是 Lunaxy 歌单文件');
+      } else {
+        throw new Error('无法识别歌单来源，请粘贴网易云/QQ/酷我/酷狗的分享链接或歌单 ID');
+      }
+    }
+    const errors = [];
+    for (const [name, fn] of attempts) {
+      try {
+        const pl = await fn();
+        this.addPlaylist(pl);
+        return { id: pl.id, name: pl.name, source: pl.source, count: pl.songs.length };
+      } catch (e) { errors.push(name + ': ' + e.message); }
+    }
+    throw new Error('歌单导入失败：' + errors.join('; '));
+  }
+
+  importLunaxyBundle(root) {
+    if (root.version !== 1) throw new Error('歌单文件版本暂不支持');
+    const name = String(root.name || 'Lunaxy 歌单').trim() || 'Lunaxy 歌单';
+    const songs = (root.songs || []).map(models.songFromJson).filter(Boolean)
+      .map(s => models.makeSong(s.title, s.artist, s.album, s.coverUrl, s.durationMs,
+        s.variants.filter(v => v.source !== 'local')));
+    const id = 'local:' + Date.now();
+    this.addPlaylist({ id, name, source: 'lunaxy', songs });
+    return { id, name, source: 'lunaxy', count: songs.length };
+  }
+
+  exportPlaylist(id) {
+    const p = this.data.playlists.find(x => x.id === id);
+    if (!p) throw new Error('歌单不存在');
+    return {
+      format: 'lunaxy-playlist', version: 1, name: p.name, source: p.source,
+      exportedAt: Date.now(),
+      songs: p.songs.map(models.songToJson),
+    };
+  }
+
+  // 收藏
+  listFavorites() { return this.data.favorites.map(models.songToJson); }
+  toggleFavorite(songJson) {
+    const song = models.songFromJson(songJson);
+    const key = models.songKey(song);
+    const idx = this.data.favorites.findIndex(s => models.songKey(s) === key);
+    if (idx >= 0) this.data.favorites.splice(idx, 1);
+    else this.data.favorites.push(song);
+    this.save();
+    return idx < 0;
+  }
+  isFavorite(songJson) {
+    const song = models.songFromJson(songJson);
+    const key = models.songKey(song);
+    return this.data.favorites.some(s => models.songKey(s) === key);
+  }
+
+  get quality() { return this.data.settings.quality || '128k'; }
+  set quality(q) { this.data.settings.quality = q === '320k' ? '320k' : '128k'; this.save(); }
+}
+
+module.exports = { Store };
