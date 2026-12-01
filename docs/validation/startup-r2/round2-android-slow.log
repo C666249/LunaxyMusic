@@ -1,0 +1,7 @@
+Observed startup frames: 22
+Blocked initialization: real home visible before library work, PASS
+Launch to complete: 2941 ms
+Voice callback checks: 15
+Media return: same Activity/home/recent views, PASS
+PASS: 319 Android assertions
+

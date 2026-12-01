@@ -1,0 +1,12 @@
+        add("add_songs_to_playlist", "把已经由其他 Lunaxy 工具返回的歌曲加入已保存歌单。song_refs 按用户期望顺序传入。",
+                schema(new String[][]{{"playlist","string","歌单名称或 playlist_id"},{"song_refs","array:string","来自 search/recommendation/get_playlist 的 song_ref，最多 20 个"}}, new String[]{"playlist","song_refs"}), args -> {
+                    ImportedPlaylist playlist = findPlaylist(args.optString("playlist", ""));
+                    if (playlist == null) return fail("没有找到这个歌单");
+                    List<Song> selected = resolveSongRefs(args.optJSONArray("song_refs"), 20);
+                    if (selected.isEmpty()) return fail("没有可用 song_ref；请先搜索或读取歌曲");
+                    List<ImportedPlaylist> updated = env.agentAddSongsToPlaylist(playlist.id, selected);
+                    ImportedPlaylist after = findPlaylistIn(updated, playlist.id);
+                    return ok().put("added", songsWithRefs(selected, selected.size()))
+                            .put("playlist", after == null ? playlistSummary(playlist) : playlistSummary(after));
+                });
+

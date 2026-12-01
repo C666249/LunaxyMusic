@@ -1,0 +1,27 @@
+{
+  "version": "119",
+  "channel": "Stable",
+  "base": "V118 Stable",
+  "application_id": "com.xingyu.music",
+  "versionCode": 1192,
+  "versionName": "119-stable",
+  "app_java_count": 151,
+  "changed_app_java_files": [
+    "app/src/main/java/com/xingyu/music/MainActivity.java",
+    "app/src/main/java/com/xingyu/music/ui/PrivateRadioDeckView.java"
+  ],
+  "untouched_app_java_files": 149,
+  "apk_export_filename": "LunaxyMusic-V119-Stable-debug.apk",
+  "agent_runtime_sha256": "a3b7ebf1b13cb08d10cecc8585531c442bfd04405fe53c7c1012e3541ab22f9c",
+  "playback_chain_lock_sha256": "df83616861f4be8f5f7293233f94c2b8f42a6868f18636cc7f466ed47e4dafb3",
+  "note": "Developer V119 source only. Installed Stable data survives only if signed with the same existing certificate and installed over existing app.",
+  "final_control_style": {
+    "play_disc_dp": 66,
+    "play_glyph_viewport_dp": 57,
+    "skip_glyph_viewport_dp": 52,
+    "heart_glyph_viewport_dp": 42,
+    "cover_tinted": true,
+    "icon_morph_unchanged": true
+  },
+  "historical_test_pass": "68/68"
+}

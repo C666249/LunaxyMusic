@@ -1,0 +1,28 @@
+Lunaxy Music V92.9.22 Agent Beta69 R2 validation
+
+Identity
+- applicationId: com.xingyu.music.beta1
+- namespace: com.xingyu.music
+- versionName: 92.9.22-beta69
+- versionCode: 1009
+- display name: Lunaxy Music Beta
+- beta launcher/splash icon enabled
+- action namespaces isolated
+
+R2
+- SpeechRecognizer error 12/13 compatibility fallback
+- wake/foreground dictation microphone handoff
+- optional 3-template offline personal wake
+- expandable Agent execution trace
+- native Markdown rendering
+
+Regression
+- Python regression files: 27
+- failures: 0
+- AgentArchitecturePolicyTest: 30 checks PASS
+- AgentVoiceTraceMarkdownRegressionTest: 13 checks PASS
+- PlaybackChainLockTest: PASS
+
+Android assemble
+- Not completed in this container because Gradle 9.5.0 could not be downloaded/resolved.
+- No successful APK build is claimed.

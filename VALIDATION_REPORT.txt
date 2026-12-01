@@ -1,0 +1,26 @@
+Lunaxy Music V92.9.22 Stable · Agent Edition
+Validation report · 2026-10-07
+
+PASS  Complete Python regression suite
+      26 test files / 0 failed
+PASS  AgentArchitecturePolicyTest
+      23 architecture/safety checks
+PASS  PlaybackChainLockTest
+      Protected playback chain retained
+PASS  Legacy Voice removal
+      No old Voice runtime/UI references remain under app/src/main
+PASS  AgentRuntime + AgentToolRegistry javac stub compile
+      Checked against Android-like org.json checked-exception semantics
+PASS  AgentConfigStore javac stub compile
+      Checked against Android Keystore-like APIs
+PASS  Java parser-level probe for modified integration files
+      No parser/syntax errors detected; Android classpath was intentionally unavailable
+PASS  AndroidManifest agent microphone foreground-service registration
+
+NOT COMPLETED  Full Android Gradle APK compile
+Reason: this execution environment could not resolve services.gradle.org and therefore
+could not fetch the project's Gradle 9.5.0 distribution. The failure happened before
+Android compilation. No APK build success is claimed.
+
+Included CI path:
+.github/workflows/build-agent-apk.yml

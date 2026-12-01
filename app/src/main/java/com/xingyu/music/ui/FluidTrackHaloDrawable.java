@@ -154,8 +154,7 @@ public final class FluidTrackHaloDrawable extends Drawable implements Runnable {
         int deep = mix(accent, Color.BLACK, lightAppearance ? .18f : .43f);
         // Keep the halo album-led: secondary tones are close neighbours of the cover hue instead
         // of fixed cyan/purple brand colours. The result follows each cover without turning into RGB.
-        sweep = new SweepGradient(cx, cy,
-                new int[]{light, accent, warm, deep, cool, accent, light},
+        sweep = new SweepGradient(cx, cy, coverSweepColors(accent, lightAppearance),
                 new float[]{0f, .15f, .32f, .51f, .69f, .86f, 1f});
         if (lightAppearance) {
             // V92.9.2 Moonlight: preserve the colourful edge but keep the search/current-track
@@ -221,6 +220,15 @@ public final class FluidTrackHaloDrawable extends Drawable implements Runnable {
         return t * t * (3f - 2f * t);
     }
 
+
+    /** Palette shared by playlist moving halo and V128's moving playback progress. */
+    public static int[] coverSweepColors(int accent, boolean lightAppearance) {
+        int light = mix(accent, Color.WHITE, lightAppearance ? .18f : .34f);
+        int warm = analogous(accent, -24f, .96f, 1.03f);
+        int cool = analogous(accent, 22f, .92f, .98f);
+        int deep = mix(accent, Color.BLACK, lightAppearance ? .18f : .43f);
+        return new int[]{light, accent, warm, deep, cool, accent, light};
+    }
 
     private static int analogous(int color, float hueShift, float satScale, float valueScale) {
         float[] hsv = new float[3];

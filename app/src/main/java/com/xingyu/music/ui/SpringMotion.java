@@ -30,6 +30,22 @@ public final class SpringMotion {
     public static long pressDownDuration() { return REDUCED_MOTION ? 36L : 72L; }
     public static long pressUpDuration() { return REDUCED_MOTION ? 70L : 185L; }
     public static long selectionDuration() { return REDUCED_MOTION ? 90L : 210L; }
+    /**
+     * Stateful icon morphs retarget from their current presentation instead of replaying a full
+     * transition. Keeping near-constant perceived velocity makes rapid Play/Pause reversals feel
+     * physically continuous rather than queued or sluggish.
+     */
+    public static long controlMorphDuration(float remainingDistance) {
+        float distance = Math.max(0f, Math.min(1f, remainingDistance));
+        float scaled = Math.max(REDUCED_MOTION ? .55f : .38f, distance);
+        return Math.max(1L, Math.round(selectionDuration() * scaled));
+    }
+    /** Primary Full Player transport: slower than compact controls so the split/merge can be read. */
+    public static long primaryPlaybackMorphDuration(float remainingDistance) {
+        float distance = Math.max(0f, Math.min(1f, remainingDistance));
+        float scaled = Math.max(REDUCED_MOTION ? .70f : .46f, distance);
+        return Math.max(1L, Math.round((REDUCED_MOTION ? 120f : 360f) * scaled));
+    }
     /** Root-tab carrier: quick enough to feel attached to the finger, monotonic so it never overshoots its tab. */
     public static long tabSelectionDuration() { return REDUCED_MOTION ? 80L : 165L; }
     public static long fadeDuration() { return REDUCED_MOTION ? 80L : 145L; }
@@ -46,6 +62,18 @@ public final class SpringMotion {
         return Math.round(205f * screens);
     }
     public static long sheetDuration() { return REDUCED_MOTION ? 120L : 260L; }
+    /** Bottom-origin disclosure used when a list/sheet should visibly grow out of its trigger plane. */
+    public static long sheetGrowDuration() { return REDUCED_MOTION ? 120L : 335L; }
+    /** All bottom-origin Sheets: long enough to read slow → fast → slow, with a shorter settle tail. */
+    public static long bottomSheetRevealDuration() { return REDUCED_MOTION ? 140L : 620L; }
+    /** Legacy token retained for source/test compatibility; new Sheet presentation uses the shared token above. */
+    public static long playlistSheetRevealDuration() { return REDUCED_MOTION ? 140L : 680L; }
+    /** Quarter-turn icon motion is visible even on rotationally symmetric glyphs such as GRID/PLUS. */
+    public static long quarterTurnDuration(float remainingDegrees) {
+        if (REDUCED_MOTION) return 110L;
+        float ratio = Math.max(.42f, Math.min(1.15f, Math.abs(remainingDegrees) / 90f));
+        return Math.round(560f * ratio);
+    }
     public static long themeRevealDuration() { return REDUCED_MOTION ? 100L : 430L; }
 
     public static final TimeInterpolator SNAPPY = new DampedSpringInterpolator(10.6, 7.2);
@@ -59,6 +87,10 @@ public final class SpringMotion {
     public static final TimeInterpolator TAB_PAGE = new PathInterpolator(.20f, .78f, .20f, 1f);
     /** Selection carrier follows the chosen tab with a shorter monotonic settle. */
     public static final TimeInterpolator TAB_SELECTION = new PathInterpolator(.16f, .84f, .22f, 1f);
+    /** Frequent state-icon replacement: crisp, monotonic and safe to reverse mid-flight. */
+    public static final TimeInterpolator CONTROL_MORPH = new PathInterpolator(.18f, .86f, .24f, 1f);
+    /** Full Player Play/Pause: a slightly longer monotonic hand-off, no decorative overshoot. */
+    public static final TimeInterpolator PRIMARY_TRANSPORT_MORPH = new PathInterpolator(.18f, .76f, .16f, 1f);
     /** Mini-player to full-player surface expansion: monotonic, cinematic, and deliberately non-bouncy. */
     public static final TimeInterpolator PLAYER_OPEN = new PathInterpolator(.18f, .78f, .18f, 1f);
     /** Drag-neighbour follow curve: critically damped feel with no overshoot while the finger is moving. */
@@ -293,6 +325,74 @@ public final class SpringMotion {
             scheduled = true;
             Choreographer.getInstance().postFrameCallback(this);
         }
+    }
+
+
+    /**
+     * Three-stage sheet curve. The main body is an ease-in-out rise, followed by one small
+     * overshoot and a damped return. Returning a value above 1 is intentional: callers map it
+     * into a few dp of upward travel / a few percent of vertical scale before settling to 1.
+     */
+    public static float bottomSheetRevealProgress(float input) {
+        float t = clamp01(input);
+        // 74%: readable slow-in / faster middle / slow-out rise.
+        if (t < .74f) {
+            float u = t / .74f;
+            return 1.018f * easeInOutCubic01(u);
+        }
+        // Shorter and smaller rebound than the V92.9.20 queue-only choreography.
+        if (t < .87f) {
+            float u = (t - .74f) / .13f;
+            return lerp(1.018f, .995f, easeOutCubic01(u));
+        }
+        float u = (t - .87f) / .13f;
+        return lerp(.995f, 1f, easeOutCubic01(u));
+    }
+
+    /** Legacy queue curve retained for compatibility with archived V92.9.18–20 regressions. */
+    public static float playlistSheetProgress(float input) {
+        float t = clamp01(input);
+        if (t < .68f) {
+            float u = t / .68f;
+            return 1.035f * easeInOutCubic01(u);
+        }
+        if (t < .84f) {
+            float u = (t - .68f) / .16f;
+            return lerp(1.035f, .988f, easeOutCubic01(u));
+        }
+        float u = (t - .84f) / .16f;
+        return lerp(.988f, 1f, easeOutCubic01(u));
+    }
+
+    /**
+     * Visible quarter-turn with a small inertial carry past the target and one settle. The first
+     * phase uses ease-in-out so a 90-degree turn can be followed by eye instead of reading as a
+     * state jump; subsequent phases provide the physical overrun.
+     */
+    public static float quarterTurnProgress(float input) {
+        float t = clamp01(input);
+        if (t < .72f) {
+            float u = t / .72f;
+            return 1.055f * easeInOutCubic01(u);
+        }
+        if (t < .88f) {
+            float u = (t - .72f) / .16f;
+            return lerp(1.055f, .992f, easeOutCubic01(u));
+        }
+        float u = (t - .88f) / .12f;
+        return lerp(.992f, 1f, easeOutCubic01(u));
+    }
+
+    private static float clamp01(float v) { return Math.max(0f, Math.min(1f, v)); }
+    private static float lerp(float a, float b, float t) { return a + (b - a) * clamp01(t); }
+    private static float easeOutCubic01(float v) {
+        float t = 1f - clamp01(v);
+        return 1f - t * t * t;
+    }
+    private static float easeInOutCubic01(float v) {
+        float t = clamp01(v);
+        return t < .5f ? 4f * t * t * t
+                : 1f - (float)Math.pow(-2f * t + 2f, 3d) / 2f;
     }
 
     /** Normalized under-damped oscillator: tiny overshoot, fast settle, no rubber-band wobble. */

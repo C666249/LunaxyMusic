@@ -1,0 +1,7 @@
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.xingyu.music.animationqa/com.xingyu.music.LauncherStarNote }
+Status: ok
+LaunchState: COLD
+Activity: com.xingyu.music.animationqa/com.xingyu.music.MainActivity
+TotalTime: 1717
+WaitTime: 1719
+Complete

@@ -15,7 +15,7 @@ check('shared transition uses staged title subtitle back header', all(x in MAIN 
 check('song skeletons enter with staggered vertical travel', 'i * .035f' in MAIN and 'child.setTranslationY' in MAIN)
 check('shared transition is deliberately readable', 'Math.round(840L * distance)' in MAIN)
 check('detail stays opaque while pieces arrive', 'detail.setAlpha(1f)' in MAIN and 'applyPlaylistDetailChoreography(p)' in MAIN)
-check('library root recedes only after card starts moving', 'playlistStage(p, .16f, .78f)' in MAIN)
+check('library root stays absent while shared card travels', 'root.setAlpha(activePlaylistTransitionPush ? 0f' in MAIN and 'isolatePlaylistSourceCard(outgoing)' in MAIN)
 check('hero overlay has reversible flight arc', 'Math.sin(Math.PI * p)' in HERO and 'offset is exactly zero at both endpoints' in HERO)
 check('hero overlay carries mid-flight aura', 'airborne' in HERO and 'aura.setColor' in HERO)
 check('real playlist rows wait for hero choreography', 'firstMaterializeDelay' in MAIN and '560L' in MAIN)

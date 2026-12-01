@@ -1,0 +1,13 @@
+Lunaxy Music V138 Stable source verification
+Source baseline: user-supplied V137 Stable ZIP
+Distribution applicationId: com.xingyu.music
+versionCode: 1382
+Modified production Java: MainActivity.java, agent/PersonalWakeListener.java, agent/AgentVoiceWakeService.java
+Unchanged original Java files: 310 (app and QA combined), SHA-256 matched V137 archives
+Java syntax parse (3 modified): PASS
+Java 20ms VAD/MFCC simulation: PASS (280ms wake phrase; silence rejection)
+GitHub Actions build checks: 16 suites PASS (includes 45 Agent architecture checks)
+Audio SpeechRecognizer / OfflineAgentSpeech V137 foreground dictation: byte-exact preserved
+Real Android APK compile and OEM phone wake-word field test: NOT RUN in current environment
+Key caution: Android 14+ microphone background restrictions and OEM battery management can still prevent background capture.
+Stable upgrades must use the same signing identity as the existing installation.

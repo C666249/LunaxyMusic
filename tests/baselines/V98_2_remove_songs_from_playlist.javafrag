@@ -1,0 +1,14 @@
+        add("remove_songs_from_playlist", "从已保存歌单移除指定歌曲。song_refs 应来自 get_playlist。",
+                schema(new String[][]{{"playlist","string","歌单名称或 playlist_id"},{"song_refs","array:string","要移除的 song_ref"}}, new String[]{"playlist","song_refs"}), args -> {
+                    ImportedPlaylist playlist = findPlaylist(args.optString("playlist", ""));
+                    if (playlist == null) return fail("没有找到这个歌单");
+                    List<Song> selected = resolveSongRefs(args.optJSONArray("song_refs"), 30);
+                    if (selected.isEmpty()) return fail("没有可用 song_ref；请先读取歌单");
+                    List<String> keys = new ArrayList<>();
+                    for (Song song : selected) keys.add(song.key());
+                    List<ImportedPlaylist> updated = env.agentRemoveSongsFromPlaylist(playlist.id, keys);
+                    ImportedPlaylist after = findPlaylistIn(updated, playlist.id);
+                    return ok().put("removed", songsWithRefs(selected, selected.size()))
+                            .put("playlist", after == null ? playlistSummary(playlist) : playlistSummary(after));
+                });
+

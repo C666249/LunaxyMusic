@@ -1,0 +1,13 @@
+        add("add_to_queue", "把歌曲加入当前播放队列。position=next 表示紧接当前歌曲之后；end 表示加到队尾。",
+                schema(new String[][]{{"song_refs","array:string","来自搜索/推荐/歌单的 song_ref，最多 20 个"},{"position","string","next 或 end"}}, new String[]{"song_refs","position"}), args -> {
+                    List<Song> selected = resolveSongRefs(args.optJSONArray("song_refs"), 20);
+                    if (selected.isEmpty()) return fail("没有可用 song_ref；请先搜索或读取歌曲");
+                    String position = args.optString("position", "next").trim().toLowerCase(Locale.ROOT);
+                    if (!"next".equals(position) && !"end".equals(position)) return fail("position 仅支持 next / end");
+                    List<Song> queueBefore=env.agentQueueSnapshot();
+                    env.agentQueueAdd(selected, position);
+                    noteQueueMutation("add_to_queue",queueBefore,env.agentQueueSnapshot());
+                    return ok().put("position", position).put("added", songsWithRefs(selected, selected.size()))
+                            .put("queue", songsWithRefs(env.agentQueueSnapshot(), 100));
+                });
+

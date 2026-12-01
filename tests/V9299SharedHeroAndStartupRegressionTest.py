@@ -24,7 +24,7 @@ check('shared navigation has dedicated render path', 'startPlaylistSharedTransit
 check('reverse during unfinished push retargets same progress', 'activePlaylistTransitionPush' in MAIN and 'animatePlaylistSharedProgress(0f);' in MAIN)
 check('back captures detail geometry before root rebuild', 'capturePlaylistDetailHeroGeometry(playlistHeroSnapshot);' in MAIN)
 check('reselecting playlist tab uses shared reverse', 'target == tab && target == 2 && openPlaylist != null' in MAIN and 'closePlaylistToLibrary();' in MAIN)
-check('page content is staged around shared hero instead of full-screen crossfade', 'applyPlaylistDetailChoreography' in MAIN and 'detail.setAlpha(1f)' in MAIN and 'source recedes while individual detail elements arrive' in MAIN)
+check('page content is staged around shared hero without old-page ghost', 'applyPlaylistDetailChoreography' in MAIN and 'detail.setAlpha(1f)' in MAIN and 'root.setAlpha(activePlaylistTransitionPush ? 0f' in MAIN)
 check('high-res artwork prefers ImageLoader cache', 'ImageLoader.peek(snapshot.artworkUrl)' in MAIN)
 check('no tiny-thumbnail raster upscale in playlist helper', 'Never rasterize the 52dp thumbnail' in MAIN and 'captureViewBitmap(fallbackArtwork)' not in MAIN)
 check('shared overlay owns full container cover and labels', all(x in HERO for x in ['sourceContainer', 'sourceArtwork', 'sourceTitle', 'sourceMeta']))
@@ -46,12 +46,12 @@ check('library bootstrap runs on io executor', 'io.submit(() -> {' in MAIN[MAIN.
 check('playlist decode is off main thread', 'nextPlaylists = store.playlists();' in MAIN[MAIN.find('private void bootstrapLibraryAndFirstPage'):MAIN.find('private void finishStartupScene')])
 check('startup begins as starfield scene', 'beginStartupScene();' in oncreate and 'stars.setMotionSpeedMultiplier' in MAIN)
 check('runtime init waits across animation frames', 'appRoot.postOnAnimation(() -> appRoot.postOnAnimation(this::initializeRuntimeAfterFirstFrame))' in MAIN)
-check('startup star speed settles into home starfield', 'ValueAnimator.ofFloat(from, 1f)' in MAIN and 'stars.setMotionSpeedMultiplier((Float) a.getAnimatedValue())' in MAIN)
+check('startup star speed settles on the shared timeline', 'stars.setMotionSpeedMultiplier(4.8f - 3.8f * playlistStage(progress, 0f, 1f))' in MAIN)
 check('starfield supports launch speed multiplier', 'setMotionSpeedMultiplier' in STAR and 'forwardSpeed = .052f * motionSpeedMultiplier' in STAR)
 check('base window background is deep-space not grey', '@color/lunaxy_launch_bg' in THEME and '#02040A' in COLORS)
 check('android 12 splash is branded', 'windowSplashScreenBackground' in THEME31 and 'windowSplashScreenAnimatedIcon' in THEME31)
-check('system splash exit has explicit handoff', 'setOnExitAnimationListener' in MAIN and '::remove' in MAIN)
-check('reduced motion removes launch travel', 'SpringMotion.isReducedMotion() ? 1f : 4.8f' in MAIN)
+check('system splash exit has explicit handoff', 'setOnExitAnimationListener' in MAIN and 'splashView.remove();' in MAIN)
+check('reduced motion removes launch travel', 'animateStartupScene = !startupSceneShownInProcess' in MAIN and '&& !SpringMotion.isReducedMotion();' in MAIN)
 
 failed = [name for name, ok in checks if not ok]
 if failed:

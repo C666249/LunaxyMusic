@@ -46,7 +46,7 @@ public final class RingtoneHelper {
         ContentValues v=new ContentValues();
         v.put(MediaStore.Audio.Media.DISPLAY_NAME,base+ext); v.put(MediaStore.Audio.Media.TITLE,base);
         v.put(MediaStore.Audio.Media.ARTIST,record.song.artist); v.put(MediaStore.Audio.Media.MIME_TYPE,mime(sourceMime,ext));
-        v.put(MediaStore.Audio.Media.RELATIVE_PATH,Environment.DIRECTORY_RINGTONES+"/Lunaxy Music");
+        v.put(MediaStore.Audio.Media.RELATIVE_PATH,Environment.DIRECTORY_RINGTONES+"/Lunaxy Music Beta");
         v.put(MediaStore.Audio.Media.IS_RINGTONE,1); v.put(MediaStore.Audio.Media.IS_NOTIFICATION,1); v.put(MediaStore.Audio.Media.IS_ALARM,1); v.put(MediaStore.Audio.Media.IS_PENDING,1);
         ContentResolver cr=context.getContentResolver(); Uri uri=cr.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,v);
         if(uri==null)throw new Exception("系统媒体库无法创建铃声");

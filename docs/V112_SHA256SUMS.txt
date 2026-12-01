@@ -1,0 +1,7 @@
+V112 checksum manifest (main source files, generated from actual files)
+ce784773f189191e49eb2f9828eda9f54448a79045ffec6bf8f892ffd55c708f  app/build.gradle.kts
+082641d00f351fafe875242749638e2361fc8ef7815e5a7c5c72c3cf5bcc0ddf  app/src/main/java/com/xingyu/music/MainActivity.java
+8d79253b7e319ad4affc1258c2a664036ec2cbe2c82c7b16891100d9bd3124f5  app/src/main/java/com/xingyu/music/ui/PrivateRadioDeckView.java
+a3b7ebf1b13cb08d10cecc8585531c442bfd04405fe53c7c1012e3541ab22f9c  app/src/main/java/com/xingyu/music/agent/AgentRuntime.java
+7e18d0fe96491e2623f423f207e62f4e274fd710151932c0800d988426dfe7e4  app/src/main/java/com/xingyu/music/playback/PlaybackService.java
+444ba3249e854b3e2f168af6ca22633da04cf3a352933a279e3fda44a741c671  app/src/main/java/com/xingyu/music/data/PrivateRadioFeedV110.java

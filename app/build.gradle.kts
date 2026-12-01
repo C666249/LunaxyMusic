@@ -1,6 +1,42 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
 }
+
+// Explicit playback freeze for this UI/recognition fix. Fail every build on baseline drift.
+val verifyPlaybackChainLock by tasks.registering {
+    val baseline = rootProject.file("tests/playback-chain-lock.json")
+    inputs.file(baseline)
+    inputs.dir("src/main/java")
+    doLast {
+        @Suppress("UNCHECKED_CAST")
+        val entries = groovy.json.JsonSlurper().parse(baseline) as Map<String, String>
+        entries.forEach { (key, expected) ->
+            val parts = key.split('#', limit = 2)
+            val source = rootProject.file(parts[0])
+            var bytes = source.readBytes()
+            if (parts.size == 2) {
+                val text = source.readText().replace("\r\n", "\n")
+                val declaration = Regex("(?:private|public|protected)\\s+(?:static\\s+)?[\\w<>]+\\s+" +
+                        Regex.escape(parts[1]) + "\\(").find(text)
+                    ?: error("Locked playback method missing: $key")
+                val start = text.indexOf('{', declaration.range.first)
+                var end = start + 1
+                var depth = 1
+                while (depth > 0 && end < text.length) {
+                    when (text[end++]) { '{' -> depth++; '}' -> depth-- }
+                }
+                bytes = text.substring(start, end).toByteArray(Charsets.UTF_8)
+            }
+            val actual = MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            check(actual == expected) { "Playback chain LOCK violation: $key" }
+        }
+        logger.lifecycle("Playback chain LOCK verified: ${entries.size} original files/methods")
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(verifyPlaybackChainLock) }
 
 android {
     namespace = "com.xingyu.music"
@@ -10,8 +46,8 @@ android {
         applicationId = "com.xingyu.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 995
-        versionName = "92.9.15"
+        versionCode = 1402
+        versionName = "140-stable"
     }
 
     buildTypes {
@@ -30,6 +66,8 @@ android {
 dependencies {
     // Modern Android playback engine. No Compose/JetBrains Compose dependency is used.
     implementation("androidx.media3:media3-exoplayer:1.10.1")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
 }
 
 
@@ -40,7 +78,7 @@ tasks.matching { it.name == "assembleDebug" }.configureEach {
         val apkDir = project.layout.buildDirectory.dir("outputs/apk/debug").get().asFile
         val source = apkDir.resolve("app-debug.apk")
         if (source.isFile) source.copyTo(
-            apkDir.resolve("LunaxyMusic-Stable-92.9.15-debug.apk"),
+            apkDir.resolve("LunaxyMusic-V140-Stable-debug.apk"),
             overwrite = true
         )
     }
@@ -52,7 +90,7 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
         val source = listOf(apkDir.resolve("app-release.apk"), apkDir.resolve("app-release-unsigned.apk"))
             .firstOrNull { it.isFile }
         if (source != null) source.copyTo(
-            apkDir.resolve("LunaxyMusic-Stable-92.9.15-release.apk"),
+            apkDir.resolve("LunaxyMusic-V140-Stable-release.apk"),
             overwrite = true
         )
     }

@@ -102,3 +102,15 @@ Beta56 introduced the progressive Skeleton/Curtain loading architecture used as 
 - V92.9.1–V92.9.4 的独立 validation 记录已滚出最近 10 个 Stable 详细窗口；其中仍影响当前实现的 Root Tab/Light Theme、播放控件、Voice 合并、Moonlight/Fluid 规则继续由 `WORKFLOW.md`、现有回归测试和本归档长期保留。
 - V92.9.14 的长期新增规则是：密集歌曲列表的行级加载色跟随当前播放封面，且必须按歌曲 artwork identity 防止上一首颜色串入；歌单详情 Hero/Shared Object 跟随歌单封面取色。
 - Beta 详细窗口继续只保留当前 Beta62 与最近少量 Beta 关键记录；Stable/Beta 业务 Java 保持同源。
+
+## V92.9.15：冷启动连续性长期规则
+
+- Android 12+ framework Splash 是系统控制的静态 surface，不能把 Lunaxy 的实时 Starfield 伪装成“系统 Splash 内动画”。正确策略是缩短强制 Splash 的占屏时间，并让第一张 App-owned 帧直接由真实 Home Starfield + 同中心 Logo 接管。
+- Store/Service/Receiver 等非首帧必要初始化不得占住冷启动第一帧；V92.9.15 起至少跨过首帧后再初始化，大型 Library JSON 继续走 IO。
+- Logo → Home 交接不得依赖整页 crossfade 或重新 render 一次来掩盖时序；真实 Home View 应先预布置，再按有限 stagger 逐组生长到位，背景 Starfield 保持同一实例连续运动。
+
+## V92.9.22 历史窗口维护
+
+- V92.9.22 进入 Stable 最近 10 个正式版本窗口后，根目录继续保留 V92.9.13–V92.9.22 的详细 Release Notes。
+- V92.9.5–V92.9.12 的旧 validation 明细从交付 ZIP 滚出；其仍影响当前实现的拖拽、Shared Object、Splash/编译回归、Voice 与 Motion 红线已经由本归档、`WORKFLOW.md` 和对应自动回归测试长期保留。
+- V92.9.22 的长期 Motion 规则：异步生命周期优先保持同一状态 glyph；Full Player 主 Play/Pause 可以使用更可读的同体 split/merge，但必须从当前 presentation 可中断反向，不能阻塞播放业务动作。

@@ -37,6 +37,7 @@ import com.xingyu.music.data.PlaybackTrace;
 import com.xingyu.music.data.PlaybackNetworkGate;
 import com.xingyu.music.data.PlaybackSessionStore;
 import com.xingyu.music.data.SourceCoordinator;
+import com.xingyu.music.data.ResolutionAttempt;
 import com.xingyu.music.desktop.DesktopLyricService;
 import com.xingyu.music.download.OfflineStore;
 import com.xingyu.music.download.DownloadRouteStore;
@@ -83,7 +84,29 @@ public final class PlaybackService extends Service {
 
     private final IBinder binder = new LocalBinder();
     private final List<Song> queue = new ArrayList<>();
+    // Normal mode retains V119's proven serial resolver and route matrix.
     private final ExecutorService resolverExecutor = Executors.newSingleThreadExecutor();
+    // Immersive requests can abandon a slow provider without blocking the next song.
+    private final ExecutorService immersiveResolverExecutor = Executors.newFixedThreadPool(4, r -> {
+        Thread thread = new Thread(r, "Lunaxy-ImmersiveResolver");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private java.util.concurrent.Future<?> immersiveResolverTask;
+    private ResolutionAttempt immersiveResolutionAttempt;
+
+    private void cancelImmersiveResolution() {
+        // Cancel the learning token before interrupting an uncooperative provider.
+        // This serializes all health mutations with cancellation.
+        if (immersiveResolutionAttempt != null) {
+            immersiveResolutionAttempt.cancel();
+            immersiveResolutionAttempt = null;
+        }
+        if (immersiveResolverTask != null) {
+            immersiveResolverTask.cancel(true);
+            immersiveResolverTask = null;
+        }
+    }
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private final PlaybackTrace trace = new PlaybackTrace();
     private final BeatAudioProcessor beatAudioProcessor = new BeatAudioProcessor();
@@ -144,6 +167,114 @@ public final class PlaybackService extends Service {
         holdTransitionWakeLock();
         main.postDelayed(failureSkip,3000);
     }
+    // Independent opt-in listening policy. Default normal route search is untouched.
+    public static final String LISTENING_MODE_PREFS = "lunaxy_listening_mode_v120";
+    // Persist only supported presets. Old installs have no value and default to 10 seconds.
+    public static final int DEFAULT_IMMERSIVE_TIMEOUT_SECONDS = 10;
+    private static final String IMMERSIVE_TIMEOUT_PREF_KEY = "timeout_seconds";
+    public static int validatedImmersiveTimeoutSeconds(int seconds) {
+        return seconds == 5 || seconds == 10 || seconds == 15 || seconds == 20
+                ? seconds : DEFAULT_IMMERSIVE_TIMEOUT_SECONDS;
+    }
+    public static int storedImmersiveTimeoutSeconds(android.content.Context context) {
+        return validatedImmersiveTimeoutSeconds(context.getSharedPreferences(
+                LISTENING_MODE_PREFS, MODE_PRIVATE).getInt(
+                        IMMERSIVE_TIMEOUT_PREF_KEY, DEFAULT_IMMERSIVE_TIMEOUT_SECONDS));
+    }
+    private int immersiveTimeoutSeconds = DEFAULT_IMMERSIVE_TIMEOUT_SECONDS;
+    // Elapsed real-time anchor survives option changes within the SAME loading attempt.
+    private long immersiveDeadlineAnchorElapsedMs;
+    private boolean immersiveListening;
+    private Runnable immersiveDeadline;
+    private int immersiveTimeoutStreak;
+    private long immersiveTrackEpoch; // increments only when changing the target song
+
+    public boolean isImmersiveMode() { return immersiveListening; }
+    public int getImmersiveTimeoutSeconds() { return immersiveTimeoutSeconds; }
+    /** Persist an explicit preset. A running load keeps its original start time. */
+    public void setImmersiveTimeoutSeconds(int seconds) {
+        if (seconds != 5 && seconds != 10 && seconds != 15 && seconds != 20)
+            throw new IllegalArgumentException("Immersive timeout must be 5, 10, 15 or 20 seconds");
+        if (immersiveTimeoutSeconds == seconds) return;
+        immersiveTimeoutSeconds = seconds;
+        getSharedPreferences(LISTENING_MODE_PREFS, MODE_PRIVATE).edit()
+                .putInt(IMMERSIVE_TIMEOUT_PREF_KEY, seconds).apply();
+        if (immersiveListening && immersiveDeadline != null) {
+            scheduleImmersiveDeadline(false);
+        }
+        trace.add("immersive-budget", seconds + "s / user-configured / SKIPPED remains neutral");
+        notifyState();
+    }
+    public void setImmersiveMode(boolean enabled) {
+        if (immersiveListening == enabled) return;
+        boolean wasImmersive = immersiveListening;
+        immersiveListening = enabled;
+        if (wasImmersive) cancelImmersiveResolution();
+        getSharedPreferences(LISTENING_MODE_PREFS, MODE_PRIVATE).edit()
+                .putBoolean("enabled", enabled).apply();
+        clearImmersiveDeadline();
+        immersiveTimeoutStreak = 0;
+        if (enabled && playbackRequested && player != null
+                && player.getPlaybackState() != Player.STATE_READY) {
+            scheduleImmersiveDeadline();
+        }
+        trace.add("listening-mode", enabled ? "immersive-" + immersiveTimeoutSeconds + "s" : "normal-unlimited");
+        if (wasImmersive && !enabled && playbackRequested && player != null
+                && player.getPlaybackState() != Player.STATE_READY) {
+            // Return to the proven, serial V119 matrix when leaving immersion.
+            resetAttempts();
+            resolveCurrent();
+        }
+        notifyState();
+    }
+    private void clearImmersiveDeadline() {
+        if (immersiveDeadline != null) main.removeCallbacks(immersiveDeadline);
+        immersiveDeadline = null;
+        immersiveDeadlineAnchorElapsedMs = 0L;
+    }
+    private void scheduleImmersiveDeadline() {
+        scheduleImmersiveDeadline(true);
+    }
+    private void scheduleImmersiveDeadline(boolean startNewBudget) {
+        final long priorAnchor = immersiveDeadlineAnchorElapsedMs;
+        clearImmersiveDeadline();
+        if (!immersiveListening || !playbackRequested || currentSong() == null) return;
+        final long now = android.os.SystemClock.elapsedRealtime();
+        immersiveDeadlineAnchorElapsedMs = !startNewBudget && priorAnchor > 0L ? priorAnchor : now;
+        final long remainingMs = Math.max(0L, immersiveTimeoutSeconds * 1000L
+                - Math.max(0L, now - immersiveDeadlineAnchorElapsedMs));
+        final long epoch = immersiveTrackEpoch;
+        final String songKey = currentSong().key();
+        immersiveDeadline = () -> {
+            immersiveDeadline = null;
+            immersiveDeadlineAnchorElapsedMs = 0L;
+            if (!immersiveListening || !playbackRequested || destroyed
+                    || epoch != immersiveTrackEpoch || currentSong() == null
+                    || !songKey.equals(currentSong().key())
+                    || (player != null && player.getPlaybackState() == Player.STATE_READY
+                        && (routeProven || currentOffline))) return;
+            trace.add("immersive-skip", immersiveTimeoutSeconds + "s loading budget exhausted; user-policy SKIPPED (neutral) epoch=" + epoch);
+            // Must cancel under the same health-write lock BEFORE stopping Media3 or
+            // switching the queue: any late resolver response is now neutral.
+            cancelImmersiveResolution();
+            if (queue.size() < 2 || ++immersiveTimeoutStreak >= Math.max(2, queue.size() * 2)) {
+                // No alternatives: invalidate even a late callback from the abandoned song.
+                requestGeneration++;
+                if (player != null) player.stop();
+                // No ERROR reporting or source health decrement for a timed-out track.
+                lastError = "沉浸模式：当前队列暂时没有可播放的音源";
+                pause();
+                releaseTransitionWakeLock();
+                notifyState();
+                return;
+            }
+            if (player != null) player.stop();
+            // Resetting the song advances both epoch and generation; manual next semantics.
+            nextInternal(false);
+        };
+        main.postDelayed(immersiveDeadline, remainingMs);
+    }
+
     private int playMode = MODE_SEQUENTIAL;
     private long lastDownloadGateHeartbeatAt;
     private final Random shuffleRandom = new Random();
@@ -191,6 +322,9 @@ public final class PlaybackService extends Service {
         offlineStore = new OfflineStore(this);
         sessionStore = new PlaybackSessionStore(this);
         restorePlaybackSession();
+        immersiveListening = getSharedPreferences(LISTENING_MODE_PREFS, MODE_PRIVATE)
+                .getBoolean("enabled", false);
+        immersiveTimeoutSeconds = storedImmersiveTimeoutSeconds(this);
         playMode = getSharedPreferences("xingyu_playback_state", MODE_PRIVATE)
                 .getInt("play_mode", MODE_SEQUENTIAL);
         if (playMode < MODE_SEQUENTIAL || playMode > MODE_REPEAT_ONE) playMode = MODE_SEQUENTIAL;
@@ -255,6 +389,8 @@ public final class PlaybackService extends Service {
                                 + " / Media3 READY / " + readyMs + "ms");
                         routeProven = true;
                     }
+                    immersiveTimeoutStreak = 0;
+                    clearImmersiveDeadline();
                     completeRestoredPositionIfReady();
                     persistSessionState(false);
                     trace.add("media3", "READY");
@@ -566,7 +702,7 @@ public final class PlaybackService extends Service {
     }
 
     public void pause() {
-        playbackRequested=false; cancelFailureSkip(); releaseTransitionWakeLock();
+        playbackRequested=false; cancelFailureSkip(); clearImmersiveDeadline(); releaseTransitionWakeLock();
         if (player != null) player.pause();
         updateMediaSession();
         updateNotification(false);
@@ -576,6 +712,8 @@ public final class PlaybackService extends Service {
 
     public void resume() {
         playbackRequested=true; consecutiveFailures=0;
+        if (immersiveListening && player != null && player.getPlaybackState() != Player.STATE_READY)
+            scheduleImmersiveDeadline();
         try {
             if (player != null && currentSong() != null) {
                 ensureForeground();
@@ -674,6 +812,9 @@ public final class PlaybackService extends Service {
 
     private void resetAttempts() {
         playbackRequested=true; cancelFailureSkip();
+        immersiveTrackEpoch++;
+        clearImmersiveDeadline();
+        cancelImmersiveResolution();
         requestGeneration++;
         clearRestoredPosition();
         preparing = false;
@@ -692,6 +833,7 @@ public final class PlaybackService extends Service {
         if (sourceCoordinator != null) trace.add("sources", sourceCoordinator.compactSourceStatus());
         beatAudioProcessor.resetVisuals();
         if (player != null) player.stop();
+        if (immersiveListening) scheduleImmersiveDeadline();
     }
 
     // Local visualizer values exposed to MainActivity. These are intentionally
@@ -716,22 +858,30 @@ public final class PlaybackService extends Service {
         currentOffline = false;
         PlaybackNetworkGate.setBusy(this, true, "解析在线播放线路");
         final long generation = ++requestGeneration;
+        // A new immersive route retry supersedes the previous route search too.
+        cancelImmersiveResolution();
+        final ResolutionAttempt attempt = immersiveListening ? new ResolutionAttempt() : null;
+        if (attempt != null) immersiveResolutionAttempt = attempt;
         final Set<String> excluded = new LinkedHashSet<>(failedRoutes);
         preparing = true;
         lastError = null;
         trace.add("resolve", "route matrix / excluded=" + excluded.size());
         notifyState();
 
-        resolverExecutor.submit(() -> {
+        Runnable resolveTask = () -> {
             try {
-                SourceCoordinator.Resolution r = sourceCoordinator.resolve(song, trace, excluded);
+                SourceCoordinator.Resolution r = sourceCoordinator.resolve(song, trace, excluded, attempt);
                 main.post(() -> {
-                    if (generation != requestGeneration || song != currentSong()) return;
+                    if (generation != requestGeneration || song != currentSong()
+                            || (attempt != null && !attempt.isActive())) return;
                     prepareResolved(r);
                 });
             } catch (Exception e) {
+                // Interrupted/abandoned tracks are neutral skips, not failed audio.
+                if (attempt != null && !attempt.isActive()) return;
                 main.post(() -> {
-                    if (generation != requestGeneration || song != currentSong()) return;
+                    if (generation != requestGeneration || song != currentSong()
+                            || (attempt != null && !attempt.isActive())) return;
                     preparing = false;
                     lastError = friendlyResolveError(e);
                     trace.add("failed", lastError);
@@ -739,7 +889,9 @@ public final class PlaybackService extends Service {
                     notifyState();
                 });
             }
-        });
+        };
+        if (immersiveListening) immersiveResolverTask = immersiveResolverExecutor.submit(resolveTask);
+        else resolverExecutor.submit(resolveTask);
     }
 
     private void prepareOffline(OfflineStore.Record local) {
@@ -1178,6 +1330,8 @@ public final class PlaybackService extends Service {
             persistSessionState(true);
         }
         requestGeneration++;
+        clearImmersiveDeadline();
+        cancelImmersiveResolution();
         clearRestoredPosition();
         if (player != null) player.stop();
         queue.clear();
@@ -1221,7 +1375,10 @@ public final class PlaybackService extends Service {
         requestGeneration++;
         main.removeCallbacks(ticker);
         main.removeCallbacks(sleepTimerRunnable);
+        clearImmersiveDeadline();
+        cancelImmersiveResolution();
         resolverExecutor.shutdownNow();
+        immersiveResolverExecutor.shutdownNow();
         try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) { }
         if (sourceCoordinator != null) sourceCoordinator.destroy();
         if (player != null) { player.release(); player = null; }

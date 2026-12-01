@@ -1,0 +1,10 @@
+Lunaxy R14 Music Intelligence 3.1 — validation
+Python regression: 34 passed, 0 failed, 1 helper skipped (prepare-animation-validation.py)
+Standalone production-Java behavior assertions: 14 passed
+Java compiler parse-only: 5 modified Java files parsed successfully
+Strict R13 -> R14 delta audit: only approved read-only analytics code, bridge, docs/tests and QA mirror changed
+Playback Chain Lock: PASS (all original DB write paths byte-identical; only new read-only analytics method inserted)
+AgentRuntime / AgentConfigStore: SHA256 byte-identical to R13
+Legacy tools and AgentEnvironment methods: tail SHA256 byte-identical to R13
+SQLite database version: unchanged (v2), no migration
+Android Gradle build / device playback: NOT VERIFIED, requires Android SDK and Gradle distribution

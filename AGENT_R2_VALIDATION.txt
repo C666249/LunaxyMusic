@@ -1,0 +1,8 @@
+Lunaxy Agent R2 validation
+- tests/*.py: 27 files PASS
+- AgentArchitecturePolicyTest: 30 checks PASS
+- AgentVoiceTraceMarkdownRegressionTest: 14 checks PASS
+- PlaybackChainLockTest: PASS
+- Android-like javac stub compile: AgentSpeechRecognizer / AgentVoiceWakeService / PersonalWakeListener / PersonalWakeFeatureExtractor PASS
+- UI javac stub compile: MarkdownRenderer / AgentTraceCard PASS
+- Real Gradle build in this container: BLOCKED before compilation because services.gradle.org cannot be resolved.

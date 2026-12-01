@@ -1,7 +1,11 @@
-# V92.4 implementation
+# V92.9.2 Technical Spec
 
-- UI-owned PlaybackHighlightState carries song identity, palette transition and playback clock. Drawables are independently attached renderers of that state.
-- List reorder restores transient source state before data mutation and normalizes geometry at OnPreDraw, after the actual new layout. Drop cleanup must not replay stale transforms over rebound rows.
-- VinylStackGeometry maps continuous queue offsets to position, scale, opacity and depth. Five retained VinylRecordViews exchange roles after commit, preserving the incoming record and rotation.
-- Keep Gradle 9.5.0, AGP 9.2.1, Java 17, compile/target SDK 36, min SDK 26, Media3 1.10.1.
-- Android references: https://developer.android.com/reference/android/view/ViewGroup and https://developer.android.com/build/releases/agp-9-2-0-release-notes.
+- Appearance state: `ui/AppearanceSystem.java`, persisted in `xingyu_ui_settings` (keys unchanged).
+- Runtime palette/materials: `ui/Ui.java`; new `segmentedSurface`, `playerControlSurface`, `playerControlIconColor` are theme-aware primitives.
+- Album-aware Home current-track material: `ui/FluidTrackHaloDrawable.java`, separate dark/light shader branches.
+- Recommendation material: `ui/RecommendationGlassDrawable.java`, separate dark/light shader branches.
+- Player/context orchestration and semantic micro-interactions: `MainActivity.java`.
+- Existing semantic timing/reduced motion: `ui/SpringMotion.java`.
+- Root Tab state/transition remains the V92.9.1 implementation in `MainActivity.java`.
+- Android: Java 17, AGP 9.2.1, Gradle 9.5.0, compile/target 36, min 26.
+- No new third-party motion/theme dependency; no database or playback URL migration.

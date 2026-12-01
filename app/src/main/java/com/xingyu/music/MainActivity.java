@@ -33,8 +33,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.net.Uri;
 import android.provider.Settings;
-import android.speech.SpeechRecognizer;
-import android.speech.RecognizerIntent;
 import android.os.Environment;
 import android.text.Editable;
 import android.text.SpannableString;
@@ -48,6 +46,7 @@ import android.text.style.StyleSpan;
 import android.text.TextWatcher;
 import android.view.Choreographer;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -71,7 +70,21 @@ import android.widget.SeekBar;
 import android.widget.Space;
 import android.widget.TextView;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import com.xingyu.music.agent.AgentConfigStore;
+import com.xingyu.music.agent.AgentEnvironment;
+import com.xingyu.music.agent.AgentQueueInsertion;
+import com.xingyu.music.agent.AgentRuntime;
+import com.xingyu.music.agent.AgentToolRegistry;
+import com.xingyu.music.agent.AgentVoiceWakeService;
+import com.xingyu.music.agent.AgentSpeechRecognizer;
+import com.xingyu.music.agent.PersonalWakeListener;
 import com.xingyu.music.data.LibraryStore;
+import com.xingyu.music.data.AgentConversationStore;
+import com.xingyu.music.data.FavoriteTrackRadioV97;
+import com.xingyu.music.data.RecommendationRefreshV97;
 import com.xingyu.music.data.LunaxyPlaylistCodec;
 import com.xingyu.music.download.OfflineStore;
 import com.xingyu.music.local.LocalMusicScanner;
@@ -98,6 +111,8 @@ import com.xingyu.music.data.QQMusicApi;
 import com.xingyu.music.data.QQMusicLyricSearchApi;
 import com.xingyu.music.data.QQLyricApi;
 import com.xingyu.music.data.RecommendationEngine;
+import com.xingyu.music.data.PrivateRadioSnapshotV981;
+import com.xingyu.music.data.PrivateRadioFeedV110;
 import com.xingyu.music.data.PersonalizationStore;
 import com.xingyu.music.data.PlaybackBehaviorTracker;
 import com.xingyu.music.data.SearchRanker;
@@ -113,6 +128,9 @@ import com.xingyu.music.model.LyricWord;
 import com.xingyu.music.model.PlaybackSnapshot;
 import com.xingyu.music.model.Song;
 import com.xingyu.music.playback.PlaybackService;
+import com.xingyu.music.ui.AgentPanel;
+import com.xingyu.music.ui.PrivateRadioDeckView;
+import com.xingyu.music.ui.AgentOrbView;
 import com.xingyu.music.ui.AppearanceSystem;
 import com.xingyu.music.ui.AudioLevelProvider;
 import com.xingyu.music.ui.ArtworkMorphView;
@@ -122,8 +140,12 @@ import com.xingyu.music.ui.ContextCoachOverlay;
 import com.xingyu.music.ui.CurtainRevealFrame;
 import com.xingyu.music.ui.FluidPlaceholderView;
 import com.xingyu.music.ui.FluidLoadingIconView;
+import com.xingyu.music.ui.LifecycleStatusView;
 import com.xingyu.music.ui.IconView;
+import com.xingyu.music.ui.PlayerCascadeDock;
 import com.xingyu.music.ui.FluidTrackHaloDrawable;
+import com.xingyu.music.ui.FluidSeekProgressDrawable;
+import com.xingyu.music.ui.LightSweepMiniProgressView;
 import com.xingyu.music.ui.FluidToolDock;
 import com.xingyu.music.ui.PlaybackHighlightState;
 import com.xingyu.music.ui.RecommendationGlassDrawable;
@@ -145,10 +167,6 @@ import com.xingyu.music.ui.SwipeAwareScrollView;
 import com.xingyu.music.ui.Ui;
 import com.xingyu.music.ui.VinylRecordView;
 import com.xingyu.music.ui.VinylStackView;
-import com.xingyu.music.ui.VoiceAssistantPanel;
-import com.xingyu.music.ui.VoiceOrbView;
-import com.xingyu.music.voice.VoiceAssistantContract;
-import com.xingyu.music.voice.VoiceAssistantService;
 
 import java.text.Normalizer;
 import java.io.File;
@@ -178,7 +196,101 @@ import java.util.regex.Pattern;
  * V3 extends the experimental playback domain into a multi-catalog route matrix: TX/KW/KG/WY
  * canonical identities feed replaceable providers while Exact Track Gate and Media3 READY remain mandatory.
  */
-public final class MainActivity extends Activity implements PlaybackService.Listener {
+public final class MainActivity extends Activity implements PlaybackService.Listener, AgentEnvironment {
+    // V139: weak foreground-process bridge, never a static strong Activity reference.
+    private static java.lang.ref.WeakReference<MainActivity> activeVoiceHost = new java.lang.ref.WeakReference<>(null);
+    private java.util.concurrent.Future<?> globalWakeFuture;
+    private int globalWakeGeneration;
+    private boolean globalWakePending;
+
+    /** Background wake uses the existing Agent runtime/tool registry without bringing Activity forward. */
+    public static boolean dispatchGlobalWakeCommand(String text, AgentRuntime.Listener updates) {
+        MainActivity host = activeVoiceHost.get();
+        if (host == null || host.isFinishing() || host.isDestroyed() || host.agentRuntime == null
+                || host.agentConversations == null) return false;
+        return host.submitGlobalWakeCommand(text, updates);
+    }
+
+    public static void cancelGlobalWakeCommand() {
+        MainActivity host = activeVoiceHost.get();
+        if (host != null) host.stopGlobalWakeCommand();
+    }
+
+    private void stopGlobalWakeCommand() {
+        ++globalWakeGeneration;
+        if (globalWakeFuture != null) globalWakeFuture.cancel(true);
+        globalWakeFuture = null;
+        if (globalWakePending) agentPendingTurns = Math.max(0, agentPendingTurns - 1);
+        globalWakePending = false;
+        updateAgentConversationList();
+    }
+
+    private boolean submitGlobalWakeCommand(String query, AgentRuntime.Listener observer) {
+        String clean = query == null ? "" : query.trim();
+        if (clean.isEmpty() || globalWakePending || agentPendingTurns > 0) return false;
+        if (agentConfig == null || agentConfig.apiKey().trim().isEmpty()) {
+            if (observer != null) observer.onError("请先在 Agent 设置中配置 Agnes API Key");
+            return true;
+        }
+        final String executable = normalizeAgentUserCommand(clean);
+        final String conversation = activeAgentConversationId;
+        final int token = ++globalWakeGeneration;
+        agentConversations.addTurn(conversation, "user", clean);
+        if (agentPanel != null && agentSessionLoaded) { agentPanel.appendUser(clean); agentPanel.beginExecution(); }
+        agentPendingTurns++;
+        globalWakePending = true;
+        updateAgentConversationList();
+        AgentRuntime.Listener forward = new AgentRuntime.Listener() {
+            private boolean valid() { return globalWakePending && globalWakeGeneration == token; }
+            private void finish(boolean success, String value) {
+                main.post(() -> {
+                    if (!valid()) return;
+                    globalWakePending = false;
+                    globalWakeFuture = null;
+                    agentPendingTurns = Math.max(0, agentPendingTurns - 1);
+                    if (success) {
+                        agentConversations.addTurn(conversation, "assistant", value);
+                        if (agentPanel != null && agentSessionLoaded) {
+                            agentPanel.appendAssistant(value);
+                            agentPanel.setIdleStatus("完成 · 继续问我也可以");
+                        }
+                    } else if (agentPanel != null && agentSessionLoaded) {
+                        agentPanel.showError(value);
+                    }
+                    updateAgentConversationList();
+                    if (observer != null) {
+                        if (success) observer.onAssistant(value);
+                        else observer.onError(value);
+                    }
+                });
+            }
+            @Override public void onStatus(String value) { main.post(() -> {
+                if (!valid()) return;
+                if (agentPanel != null && agentSessionLoaded) agentPanel.setStatus(value);
+                if (observer != null) observer.onStatus(value);
+            }); }
+            @Override public void onTrace(String title, String summary, String detail, boolean done) { main.post(() -> {
+                if (!valid()) return;
+                if (agentPanel != null && agentSessionLoaded) agentPanel.appendTrace(title, summary, detail, done);
+                if (observer != null) observer.onTrace(title, summary, detail, done);
+            }); }
+            @Override public void onToolStart(String name, String args) { main.post(() -> {
+                if (!valid()) return;
+                if (agentPanel != null && agentSessionLoaded) agentPanel.beginTool(name, args);
+                if (observer != null) observer.onToolStart(name, args);
+            }); }
+            @Override public void onToolResult(String name, boolean ok, String value) { main.post(() -> {
+                if (!valid()) return;
+                if (agentPanel != null && agentSessionLoaded) agentPanel.finishTool(name, ok, value);
+                if (observer != null) observer.onToolResult(name, ok, value);
+            }); }
+            @Override public void onAssistant(String value) { finish(true, value); }
+            @Override public void onError(String value) { finish(false, value); }
+        };
+        globalWakeFuture = agentRuntime.sendCancellable(executable, forward);
+        return globalWakeFuture != null;
+    }
+
     private final ExecutorService io = Executors.newFixedThreadPool(6);
     // V3.2: canonical merge/ranking is CPU work, not UI work. Keep it serialized off the main
     // thread so four returning catalogs cannot stall scrolling/taps while ExactTrackMatcher runs.
@@ -245,23 +357,52 @@ public final class MainActivity extends Activity implements PlaybackService.List
     // Optional one-shot completion for sheets that must refresh their parent only after dismissal.
     private Runnable modalDismissCompletion;
     private TextView snackbar;
-    private VoiceAssistantPanel voicePanel;
-    private Runnable voicePanelHideRunnable;
+    private AgentPanel agentPanel;
+    private AgentConfigStore agentConfig;
+    private AgentToolRegistry agentTools;
+    private AgentRuntime agentRuntime;
+    // Local conversation history is deliberately separate from Agnes's bounded context.
+    private AgentConversationStore agentConversations;
+    private String activeAgentConversationId = "";
+    private boolean agentSessionLoaded;
+    private int agentPendingTurns;
+    private FavoriteTrackRadioV97 favoriteRadioV97;
+
+    // R10 UI/search bridge only. Keeps the frozen R5 Agent runtime/tool registry untouched while
+    // allowing assistant answers to expose the real Song objects as direct-play links.
+    private final Object agentLinkSongsLock = new Object();
+    private final ArrayList<Song> agentLinkSongs = new ArrayList<>();
+    private AgentSpeechRecognizer agentSpeechSession;
+    private boolean agentVoiceListening;
+    private boolean agentWakePausedForVoice;
+    private volatile int agentVoiceGeneration;
     private StarfieldView stars;
     private ImageView startupLogo;
-    private ValueAnimator startupStarSpeedAnimator;
+    private static boolean startupSceneShownInProcess;
+    private boolean animateStartupScene;
+    private ValueAnimator startupRevealAnimator;
     private boolean startupComplete;
-    private boolean startupFinishScheduled;
+    private boolean startupRevealRunning;
+    private boolean systemSplashReleased = Build.VERSION.SDK_INT < 31;
+    private boolean restoringPlaybackConnection;
     private boolean runtimeInitStarted;
-    private long startupSceneStartedAtMs;
     private final ArrayList<View> startupEntranceTargets = new ArrayList<>();
     private int libraryBootstrapGeneration;
+    private boolean libraryBootstrapReady;
+    private boolean startupContinuationStarted;
+    private LinearLayout homeRecentSection;
+    private LifecycleStatusView homeRecentBootstrapStatus;
+    private boolean homeRecentHydrationPending;
+    private LinearLayout homeImportedSection;
     private FrameLayout navHost;
     private LinearLayout navBar;
     private View navSelectionPill;
     private final LinearLayout[] navItems = new LinearLayout[4];
     private final IconView[] navIcons = new IconView[4];
     private final TextView[] navLabels = new TextView[4];
+    private LinearLayout agentNavItem;
+    private AgentOrbView agentNavOrb;
+    private TextView agentNavLabel;
     private final int[] rootTabScrollY = new int[4];
     private final int[] rootTabDetailScrollY = new int[4];
     private final ImportedPlaylist[] rootTabOpenPlaylist = new ImportedPlaylist[4];
@@ -274,7 +415,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private FrameLayout miniPlayButton;
     private IconView miniPlayIcon;
     private IconView miniQueueIcon;
-    private View miniProgress;
+    private LightSweepMiniProgressView miniProgress;
     private FrameLayout playlistLocateButton;
     private int playlistPlaybackAccent = Ui.CYAN;
     private final LinkedHashMap<String, PlaybackHighlightState> songHighlights = new LinkedHashMap<>();
@@ -312,6 +453,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private PlaylistHeroSnapshot playlistHeroSnapshot;
     private View playlistHeroSourceRow;
     private View playlistHeroSourceThumb;
+    private final ArrayList<View> playlistSourceHiddenViews = new ArrayList<>();
     private View playlistHeroReturnRow;
     private View playlistHeroReturnThumb;
     private TextView playlistHeroReturnTitle;
@@ -457,9 +599,22 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private static final int REQ_EXPORT_PLAYLIST = 2109;
     private static final int REQ_IMPORT_LUNAXY_PLAYLIST = 2110;
     private static final int REQ_DESKTOP_LYRIC_NOTIFICATIONS = 2111;
-    private static final int REQ_VOICE_AUDIO = 2112;
+    private static final int REQ_AGENT_AUDIO = 2112;
     private boolean pendingWeatherRadioOpen;
-    private boolean pendingVoiceEnable;
+    private boolean pendingAgentVoiceInput;
+    private boolean pendingAgentWakeEnable;
+    private boolean pendingAgentWakeEnrollment;
+    private final List<Song> privateRadioSnapshotSongs = new ArrayList<>();
+    private String privateRadioSnapshotSubtitle = "";
+    // V110 deck state is session-scoped; images only exist for nearby cards.
+    private final List<Song> privateRadioDeckSongs = new ArrayList<>();
+    private PrivateRadioDeckView privateRadioDeckView;
+    private View privateRadioDiscoveryBackdrop;
+    private boolean privateRadioDeckLoading;
+    private int privateRadioDeckPosition;
+    private int privateRadioDeckGeneration;
+    private int privateRadioDeckRequestId;
+
 
     private static final class SmartCollection {
         final String title;
@@ -658,9 +813,23 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private TextView nowArtist;
     private TextView nowTime;
     private TextView nowDuration;
-    private IconView nowModeIcon;
+    private ImageView nowModeIcon;
+    private PlayerCascadeDock nowActionDock;
+    // V125: only the main player's secondary controls change presentation.
+    // Audio, library, vinyl and the three main transport buttons never move.
+    private FrameLayout nowFullTransportHost;
+    // V126: retain the original three transport button instances in both modes.
+    // Only the distance from the stationary play button to Prev/Next changes.
+    private FrameLayout nowTransportPrevButton;
+    private FrameLayout nowTransportNextButton;
+    private FrameLayout nowFullModeButton;
+    private FrameLayout nowFullQueueButton;
+    private boolean nowFullControlsMode;
+    private static final String PLAYER_CONTROLS_PREF = "v125_player_full_controls";
     private FrameLayout nowModeButton;
     private SeekBar nowSeek;
+    private FluidSeekProgressDrawable nowSeekFlow;
+    private boolean playerVisualsResumed;
     private IconView nowPlayIcon;
     private FrameLayout nowPlayButton;
     private IconView nowFavoriteIcon;
@@ -777,19 +946,23 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
     };
 
-    private final BroadcastReceiver voiceReceiver = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
-            if (intent == null || !VoiceAssistantContract.ACTION_STATE.equals(intent.getAction())) return;
-            handleVoiceAssistantState(intent);
-        }
-    };
-
+    // Agent timer requests made before service bind are executed once after connection.
+    private volatile Integer pendingAgentSleepTimerMinutes;
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             playback = ((PlaybackService.LocalBinder) binder).getService();
-            playback.setListener(MainActivity.this);
             bound = true;
-            onPlaybackChanged(playback.snapshot());
+            restoringPlaybackConnection = true;
+            try {
+                // setListener delivers its initial snapshot synchronously.
+                playback.setListener(MainActivity.this);
+            } finally {
+                restoringPlaybackConnection = false;
+            }
+            if (pendingAgentSleepTimerMinutes != null) {
+                playback.setSleepTimerMinutes(pendingAgentSleepTimerMinutes);
+                pendingAgentSleepTimerMinutes = null;
+            }
             if (pendingQueue != null) {
                 List<Song> q = pendingQueue;
                 int idx = pendingIndex;
@@ -822,15 +995,26 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeVoiceHost = new java.lang.ref.WeakReference<>(this);
         configureSystemSplashExit();
 
-        // V92.9.15: submit the real Lunaxy visual frame before data/service setup.
+        // V92.9.15 launch continuity: only cheap visual state is allowed before the first Activity
+        // frame. Android 12+ cannot render a live custom starfield inside the framework splash, so
+        // the correct hand-off is to make that mandatory system surface as short as possible and
+        // let Lunaxy's own starfield + logo own the first real frame.
         AppearanceSystem.load(this);
         loadUiPreferences();
         loadStarfieldPreferences();
+        agentConfig = new AgentConfigStore(this);
+        agentTools = new AgentToolRegistry(this, this);
+        agentRuntime = new AgentRuntime(this, agentConfig, agentTools);
         configureWindow();
         buildShell();
         beginStartupScene();
+        // Home must not depend on store construction or SharedPreferences' disk-load queue.
+        // Its search/recommendation/navigation views exist before any large library/cache read.
+        renderTab();
+        finishStartupScene();
         installSystemBackHandler();
         scheduleRuntimeInitializationAfterFirstFrame();
     }
@@ -841,44 +1025,98 @@ public final class MainActivity extends Activity implements PlaybackService.List
             initializeRuntimeAfterFirstFrame();
             return;
         }
+        // Two animation-frame posts guarantee that the first Lunaxy frame (starfield + logo) is
+        // submitted before stores/services and receiver setup are allowed to touch the main thread.
         appRoot.postOnAnimation(() -> appRoot.postOnAnimation(this::initializeRuntimeAfterFirstFrame));
     }
 
     private void initializeRuntimeAfterFirstFrame() {
         if (runtimeInitStarted || isFinishing() || isDestroyed()) return;
         runtimeInitStarted = true;
-        V14PlaybackStateMigration.runOnce(this);
-        personalizationStore = new PersonalizationStore(this);
-        playbackBehaviorTracker = new PlaybackBehaviorTracker(personalizationStore);
-        store = new LibraryStore(this, personalizationStore);
-        offlineStore = new OfflineStore(this);
-        trackVariantStore = new TrackVariantStore(this);
-        backgroundVariantEnricher = new TrackVariantEnricher(trackVariantStore);
-        lyricCache = new LyricCacheStore(this);
-        lyricMatches = new LyricMatchStore(this);
-        recommendations = new RecommendationEngine(this, netease, qq, personalizationStore);
-        searchCache = new SearchCacheStore(this);
-        searchPerformance = new SearchPerformanceStore(this);
-        weatherMood = new WeatherMoodProvider(this);
+        io.submit(() -> {
+            // Restore V10 routing from a clean gate state before PlaybackService is bound.
+            V14PlaybackStateMigration.runOnce(this);
+            final PersonalizationStore nextPersonalization = new PersonalizationStore(this);
+            final LibraryStore nextStore = new LibraryStore(this, nextPersonalization);
+            final OfflineStore nextOffline = new OfflineStore(this);
+            final TrackVariantStore nextVariants = new TrackVariantStore(this);
+            final LyricCacheStore nextLyrics = new LyricCacheStore(this);
+            final LyricMatchStore nextMatches = new LyricMatchStore(this);
+            final RecommendationEngine nextRecommendations = new RecommendationEngine(this, netease, qq, kuwo, kugou, nextPersonalization);
+            final SearchCacheStore nextSearch = new SearchCacheStore(this);
+            final SearchPerformanceStore nextPerformance = new SearchPerformanceStore(this);
+            final WeatherMoodProvider nextWeather = new WeatherMoodProvider(this);
+            // SharedPreferences starts asynchronous XML reads in its constructor. Complete the launch
+            // reads here so the first home build and service reconnect cannot block the particle frames.
+            for (String name : new String[]{"xingyu_recommend_v2", AgentConfigStore.PREFS,
+                    "lunaxy_onboarding"})
+                getSharedPreferences(name, MODE_PRIVATE).getAll();
+            main.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                personalizationStore = nextPersonalization;
+                playbackBehaviorTracker = new PlaybackBehaviorTracker(personalizationStore);
+                store = nextStore;
+                offlineStore = nextOffline;
+                trackVariantStore = nextVariants;
+                backgroundVariantEnricher = new TrackVariantEnricher(trackVariantStore);
+                lyricCache = nextLyrics;
+                lyricMatches = nextMatches;
+                recommendations = nextRecommendations;
+                searchCache = nextSearch;
+                searchPerformance = nextPerformance;
+                weatherMood = nextWeather;
+                bootstrapLibraryAndFirstPage();
+            });
+        });
+    }
 
+    private void connectRuntimeServices() {
+        if (isFinishing() || isDestroyed()) return;
         IntentFilter downloadFilter = new IntentFilter(OfflineDownloadService.ACTION_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloadReceiver, downloadFilter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(downloadReceiver, downloadFilter);
-        IntentFilter voiceFilter = new IntentFilter(VoiceAssistantContract.ACTION_STATE);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(voiceReceiver, voiceFilter, Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(voiceReceiver, voiceFilter);
         bindService(new Intent(this, PlaybackService.class), connection, BIND_AUTO_CREATE);
-        bootstrapLibraryAndFirstPage();
+
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (startupComplete) handleVoiceLaunchIntent(intent);
+        if (isPlainMediaReturn(intent)) showHomeFromMediaReturn();
+        if (startupContinuationStarted) handleAgentLaunchIntent(intent);
+    }
+
+    private boolean isPlainMediaReturn(Intent intent) {
+        return intent != null && intent.getAction() == null
+                && !intent.hasExtra(AgentVoiceWakeService.EXTRA_QUERY)
+                && !intent.getBooleanExtra(AgentVoiceWakeService.EXTRA_OPEN_AGENT, false)
+                && !intent.getBooleanExtra(AgentVoiceWakeService.EXTRA_VOICE_INPUT, false);
+    }
+
+    private void showHomeFromMediaReturn() {
+        // Media-session/notification PendingIntents carry no action. Reuse the existing home,
+        // including its loaded artwork; do not replay launch motion or rebuild its child views.
+        if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) closeNowPlaying();
+        if (modalOverlay != null && modalOverlay.getVisibility() == View.VISIBLE) dismissModalNow();
+        if (tab == 0 && openPlaylist == null && openSmartCollection == null && !offlinePlaylistOpen) return;
+        rememberRootTabContext();
+        tab = 0;
+        openPlaylist = null;
+        openSmartCollection = null;
+        offlinePlaylistOpen = false;
+        searchAllResultsOpen = false;
+        suppressNextPageAnimation = true;
+        refreshNav();
+        renderTab();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        playerVisualsResumed = true;
+        if (nowSeekFlow != null && playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) {
+            nowSeekFlow.setRendering(true);
+        }
+        if (miniProgress != null) miniProgress.setRendering(true);
         if (pendingDesktopLyricsDirectEnable) {
             pendingDesktopLyricsDirectEnable = false;
             if (Settings.canDrawOverlays(this)) enableDesktopLyricsAfterOverlay(true);
@@ -901,6 +1139,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
             suppressNextPageAnimation = true;
             renderTab();
         }
+    }
+
+    @Override protected void onPause() {
+        playerVisualsResumed = false;
+        if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
+        if (miniProgress != null) miniProgress.setRendering(false);
+        super.onPause();
     }
 
     /**
@@ -931,49 +1176,74 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (Build.VERSION.SDK_INT < 31) return;
         try {
             getSplashScreen().setOnExitAnimationListener(splashView -> {
+                // Hand off directly to the live scene. Fading/scaling the full system surface over
+                // a second logo causes a visible double pulse on launcher cold starts.
                 splashView.animate().cancel();
-                splashView.setPivotX(splashView.getWidth() * .5f);
-                splashView.setPivotY(splashView.getHeight() * .5f);
-                splashView.animate().alpha(0f).scaleX(1.01f).scaleY(1.01f)
-                        .setDuration(SpringMotion.isReducedMotion() ? 45L : 110L)
-                        .setInterpolator(SpringMotion.PLAYER_OPEN)
-                        .withEndAction(splashView::remove).start();
+                View icon = splashView.getIconView();
+                if (icon != null && startupLogo != null) {
+                    int[] origin = new int[2], location = new int[2];
+                    appRoot.getLocationOnScreen(origin);
+                    icon.getLocationOnScreen(location);
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(icon.getWidth(), icon.getHeight());
+                    lp.leftMargin = location[0] - origin[0];
+                    lp.topMargin = location[1] - origin[1];
+                    if (lp.width > 0 && lp.height > 0) {
+                        // Framework splash icons have their own masking/insets. Snapshot the
+                        // displayed icon instead of fitting the raw drawable a second time.
+                        Bitmap iconFrame = captureViewBitmap(icon);
+                        if (iconFrame != null) startupLogo.setImageBitmap(iconFrame);
+                        startupLogo.setScaleType(ImageView.ScaleType.FIT_XY);
+                        startupLogo.setLayoutParams(lp);
+                        // Commit the icon geometry before removing the system surface. Merely
+                        // requesting layout exposes one frame of the old 92dp logo underneath.
+                        startupLogo.measure(View.MeasureSpec.makeMeasureSpec(lp.width, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(lp.height, View.MeasureSpec.EXACTLY));
+                        startupLogo.layout(lp.leftMargin, lp.topMargin, lp.leftMargin + lp.width, lp.topMargin + lp.height);
+                    }
+                }
+                splashView.remove();
+                systemSplashReleased = true;
+                finishStartupScene();
             });
-        } catch (Throwable ignored) { }
+        } catch (Throwable ignored) { systemSplashReleased = true; }
     }
 
     private void beginStartupScene() {
         if (appRoot == null || safeLayer == null || stars == null) return;
         startupComplete = false;
-        startupFinishScheduled = false;
-        startupSceneStartedAtMs = SystemClock.uptimeMillis();
+        startupRevealRunning = false;
+        animateStartupScene = !startupSceneShownInProcess && !isPlainMediaReturn(getIntent())
+                && !SpringMotion.isReducedMotion();
+        startupSceneShownInProcess = true;
         startupEntranceTargets.clear();
         safeLayer.animate().cancel();
         safeLayer.setVisibility(View.INVISIBLE);
+        // Do not fade/translate the entire finished page in later. Individual cards own the reveal
+        // so there is no full-screen 'refresh' at the logo-to-home boundary.
         safeLayer.setAlpha(1f);
         safeLayer.setTranslationY(0f);
         stars.setAccentColor(playlistPlaybackAccent);
-        stars.setMotionSpeedMultiplier(SpringMotion.isReducedMotion() ? 1f : 4.8f);
+        stars.setMotionSpeedMultiplier(animateStartupScene ? 4.8f : 1f);
+
+        if (!animateStartupScene) return;
 
         startupLogo = new ImageView(this);
         startupLogo.setImageResource(getApplicationInfo().icon);
         startupLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         startupLogo.setAlpha(1f);
-        startupLogo.setScaleX(.90f);
-        startupLogo.setScaleY(.90f);
+        startupLogo.setScaleX(1f);
+        startupLogo.setScaleY(1f);
         startupLogo.setContentDescription(null);
         startupLogo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         FrameLayout.LayoutParams lp = Ui.frame(Ui.dp(this, 92), Ui.dp(this, 92), Gravity.CENTER);
         appRoot.addView(startupLogo, lp);
         startupLogo.bringToFront();
-        if (!SpringMotion.isReducedMotion()) {
-            startupLogo.animate().scaleX(1f).scaleY(1f).setDuration(620L)
-                    .setInterpolator(SpringMotion.SOFT).start();
-        }
     }
 
     private void bootstrapLibraryAndFirstPage() {
         final int generation = ++libraryBootstrapGeneration;
+        libraryBootstrapReady = false;
+        // Home is already visible from onCreate, before runtime/store initialization began.
         io.submit(() -> {
             // Read each collection independently. A malformed auxiliary list must never make a
             // healthy formal playlist library appear empty, and no catch path writes back to prefs.
@@ -990,7 +1260,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             final List<String> sh = nextSearchHistory;
             final List<ImportedPlaylist> pl = nextPlaylists;
             main.post(() -> {
-                if (generation != libraryBootstrapGeneration || isFinishing()) return;
+                if (generation != libraryBootstrapGeneration || isFinishing() || isDestroyed()) return;
                 favorites = f;
                 // PlaybackService can reconnect before the large Library bootstrap finishes and may
                 // already have inserted the currently playing song into in-memory history. Merge
@@ -998,8 +1268,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 history = mergeStartupHistory(h, history);
                 searchHistory = sh;
                 playlists = pl;
-                renderTab();
-                finishStartupScene();
+                libraryBootstrapReady = true;
+                hydrateStartupHomeSections();
+                if (startupComplete) continueAfterStartupScene();
             });
         });
     }
@@ -1014,77 +1285,87 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void finishStartupScene() {
-        if (startupComplete || isFinishing() || isDestroyed()) return;
-        if (!SpringMotion.isReducedMotion()) {
-            long remaining = 760L - Math.max(0L, SystemClock.uptimeMillis() - startupSceneStartedAtMs);
-            if (remaining > 0L) {
-                if (!startupFinishScheduled) {
-                    startupFinishScheduled = true;
-                    main.postDelayed(() -> {
-                        startupFinishScheduled = false;
-                        finishStartupScene();
-                    }, remaining);
-                }
-                return;
-            }
-        }
-        startupFinishScheduled = false;
-        startupComplete = true;
-
-        prepareStartupHomeEntrance();
-        if (safeLayer != null) {
-            safeLayer.animate().cancel();
-            safeLayer.setAlpha(1f);
-            safeLayer.setTranslationY(0f);
+        if (startupComplete || startupRevealRunning || isFinishing() || isDestroyed()) return;
+        // The real page is already mounted, but its reveal must not run behind the opaque
+        // framework splash. That consumes the visible grow animation and makes Home pop in.
+        if (animateStartupScene && !systemSplashReleased) {
+            // Draw the real widgets once underneath the opaque system surface. Hiding them at
+            // alpha zero here defers their first raster/shader work to the middle of the reveal.
             safeLayer.setVisibility(View.VISIBLE);
+            return;
         }
-        runStartupHomeEntrance();
-
-        if (stars != null) {
-            if (startupStarSpeedAnimator != null) startupStarSpeedAnimator.cancel();
-            if (SpringMotion.isReducedMotion()) {
-                stars.setMotionSpeedMultiplier(1f);
-            } else {
-                final float from = Math.max(1f, stars.motionSpeedMultiplier());
-                startupStarSpeedAnimator = ValueAnimator.ofFloat(from, 1f);
-                startupStarSpeedAnimator.setDuration(1080L);
-                startupStarSpeedAnimator.setInterpolator(SpringMotion.PLAYER_OPEN);
-                startupStarSpeedAnimator.addUpdateListener(a -> {
-                    if (stars != null) stars.setMotionSpeedMultiplier((Float) a.getAnimatedValue());
-                });
-                startupStarSpeedAnimator.start();
+        startupRevealRunning = true;
+        // The real home is already attached. No timer, navigation skeleton, or second page reveal.
+        prepareStartupHomeEntrance();
+        safeLayer.setVisibility(View.VISIBLE);
+        safeLayer.setAlpha(1f);
+        if (!animateStartupScene || SpringMotion.isReducedMotion()) {
+            applyStartupReveal(1f);
+            completeStartupReveal();
+            return;
+        }
+        startupRevealAnimator = ValueAnimator.ofFloat(0f, 1f);
+        startupRevealAnimator.setDuration(720L);
+        startupRevealAnimator.setInterpolator(new android.view.animation.LinearInterpolator());
+        startupRevealAnimator.addUpdateListener(a -> applyStartupReveal((Float) a.getAnimatedValue()));
+        startupRevealAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
+            private boolean cancelled;
+            @Override public void onAnimationCancel(android.animation.Animator animation) { cancelled = true; }
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                if (!cancelled) completeStartupReveal();
             }
-        }
-        if (startupLogo != null) {
-            final ImageView logo = startupLogo;
-            logo.animate().cancel();
-            if (SpringMotion.isReducedMotion()) {
-                if (logo.getParent() instanceof ViewGroup) ((ViewGroup) logo.getParent()).removeView(logo);
-                startupLogo = null;
-            } else {
-                logo.animate().alpha(0f).scaleX(1.055f).scaleY(1.055f).translationY(-Ui.dp(this, 6))
-                        .setStartDelay(70L).setDuration(590L).setInterpolator(SpringMotion.SOFT)
-                        .withEndAction(() -> {
-                            if (logo.getParent() instanceof ViewGroup) ((ViewGroup) logo.getParent()).removeView(logo);
-                            if (startupLogo == logo) startupLogo = null;
-                        }).start();
-            }
-        }
+        });
+        // Start after home layout, while the already-visible starfield retains all particle state.
+        appRoot.postOnAnimation(() -> {
+            if (!isFinishing() && !isDestroyed() && startupRevealAnimator != null)
+                startupRevealAnimator.start();
+        });
+    }
 
+    private void applyStartupReveal(float progress) {
+        float elapsed = progress * 720f;
+        float logoP = playlistStage(elapsed, 0f, 420f);
+        if (startupLogo != null) startupLogo.setAlpha(1f - logoP);
+        if (stars != null) stars.setMotionSpeedMultiplier(4.8f - 3.8f * playlistStage(progress, 0f, 1f));
+        for (int i = 0; i < startupEntranceTargets.size(); i++) {
+            View target = startupEntranceTargets.get(i);
+            float delay = 50f + Math.min(i, 8) * 25f;
+            float p = playlistStage(elapsed, delay, delay + 420f);
+            target.setAlpha(p);
+            target.setScaleX(.92f + .08f * p);
+            target.setScaleY(.92f + .08f * p);
+            target.setTranslationY(Ui.dp(this, 12) * (1f - p));
+        }
+    }
+
+    private void completeStartupReveal() {
+        if (isFinishing() || isDestroyed()) return;
+        applyStartupReveal(1f);
+        startupEntranceTargets.clear();
+        startupRevealRunning = false;
+        startupComplete = true;
+        startupRevealAnimator = null;
+        if (startupLogo != null && startupLogo.getParent() instanceof ViewGroup)
+            ((ViewGroup) startupLogo.getParent()).removeView(startupLogo);
+        startupLogo = null;
+        // Media3/service cold initialization can be expensive on the main Looper. Let the last
+        // home frame present first; pending play actions already queue until service connection.
         continueAfterStartupScene();
     }
 
     private void continueAfterStartupScene() {
-        handleVoiceLaunchIntent(getIntent());
-        if (VoiceAssistantContract.enabled(this)
-                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-            main.postDelayed(() -> startVoiceAssistant(false), 920L);
+        if (!libraryBootstrapReady || startupContinuationStarted || isFinishing() || isDestroyed()) return;
+        startupContinuationStarted = true;
+        appRoot.postOnAnimation(this::connectRuntimeServices);
+        handleAgentLaunchIntent(getIntent());
+        if (agentConfig != null && agentConfig.wakeEnabled() && agentMicGranted())
+            main.postDelayed(this::startAgentWakeService, 920L);
         main.postDelayed(this::maybeStartOnboarding, 1280L);
     }
 
     private void prepareStartupHomeEntrance() {
         startupEntranceTargets.clear();
-        if (SpringMotion.isReducedMotion() || tab != 0 || openPlaylist != null
+        if (!animateStartupScene || SpringMotion.isReducedMotion() || tab != 0 || openPlaylist != null
                 || openSmartCollection != null || offlinePlaylistOpen || pageHost == null
                 || pageHost.getChildCount() == 0) return;
 
@@ -1096,6 +1377,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 int count = scaffold.getChildCount();
                 for (int i = 0; i < count; i++) {
                     View child = scaffold.getChildAt(i);
+                    // The scaffold's last child is Home's content column. Reveal its sections
+                    // independently so Search, Recently Played and recommendation cards grow in
+                    // rather than appearing as one refreshed slab.
                     if (i == count - 1 && child instanceof ViewGroup) {
                         ViewGroup sections = (ViewGroup) child;
                         for (int j = 0; j < sections.getChildCount(); j++)
@@ -1124,32 +1408,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         startupEntranceTargets.add(target);
     }
 
-    private void runStartupHomeEntrance() {
-        if (SpringMotion.isReducedMotion()) {
-            for (View target : startupEntranceTargets) {
-                target.setAlpha(1f);
-                target.setScaleX(1f);
-                target.setScaleY(1f);
-                target.setTranslationY(0f);
-            }
-            startupEntranceTargets.clear();
-            return;
-        }
-        if (startupEntranceTargets.isEmpty() || appRoot == null) return;
-        final ArrayList<View> targets = new ArrayList<>(startupEntranceTargets);
-        startupEntranceTargets.clear();
-        appRoot.postOnAnimation(() -> {
-            for (int i = 0; i < targets.size(); i++) {
-                View target = targets.get(i);
-                if (target == null || !target.isAttachedToWindow()) continue;
-                long delay = 110L + Math.min(i, 8) * 58L;
-                target.animate().cancel();
-                target.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                        .setStartDelay(delay).setDuration(560L)
-                        .setInterpolator(SpringMotion.SOFT).start();
-            }
-        });
-    }
 
     private void loadUiPreferences() {
         SharedPreferences prefs = getSharedPreferences("xingyu_ui_settings", MODE_PRIVATE);
@@ -1332,7 +1590,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
         if (miniQueueIcon != null) miniQueueIcon.setIconColor(Ui.TEXT_2);
         if (miniPlayButton != null) miniPlayButton.setBackground(Ui.playerControlSurface(Ui.PURPLE, 21, this));
-        if (miniProgress != null) miniProgress.setBackground(Ui.round(Ui.PURPLE, 1.5f, this));
+        if (miniProgress != null) miniProgress.invalidate();
         if (modalOverlay != null) modalOverlay.setBackgroundColor(AppearanceSystem.isLight()
                 ? Color.argb(88, 30, 34, 44) : Color.argb(175, 0, 0, 0));
         if (snackbar != null) {
@@ -1378,6 +1636,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
         appRoot.setBackgroundColor(Ui.BG);
         stars = new StarfieldView(this);
         appRoot.addView(stars, Ui.frame(-1, -1, Gravity.FILL));
+        // Only the private radio drawer uses this full-bleed wall. It sits
+        // between the global starfield and the entire safe-area/page hierarchy.
+        privateRadioDiscoveryBackdrop = new View(this);
+        privateRadioDiscoveryBackdrop.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff0d2136, 0xff111c36, 0xff231738, 0xff100f1d}));
+        privateRadioDiscoveryBackdrop.setVisibility(View.GONE);
+        appRoot.addView(privateRadioDiscoveryBackdrop, Ui.frame(-1, -1, Gravity.FILL));
 
         safeLayer = new FrameLayout(this);
         appRoot.addView(safeLayer, Ui.frame(-1, -1, Gravity.FILL));
@@ -1394,17 +1660,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 systemBottomInset = insets.getSystemWindowInsetBottom();
             }
             safeLayer.setPadding(0, systemTopInset, 0, systemBottomInset);
+            if (privateRadioDeckView != null) privateRadioDeckView.setSystemInsets(systemTopInset, systemBottomInset);
             if (modalOverlay != null) modalOverlay.setPadding(0, systemTopInset, 0, systemBottomInset);
             if (snackbar != null) {
                 FrameLayout.LayoutParams sp = (FrameLayout.LayoutParams) snackbar.getLayoutParams();
                 sp.topMargin = systemTopInset + Ui.dp(this, 12);
                 snackbar.setLayoutParams(sp);
             }
-            if (voicePanel != null) {
-                FrameLayout.LayoutParams vp = (FrameLayout.LayoutParams) voicePanel.getLayoutParams();
-                vp.topMargin = systemTopInset + Ui.dp(this, 16);
-                voicePanel.setLayoutParams(vp);
-            }
+            if (agentPanel != null) agentPanel.setPadding(0, systemTopInset, 0, systemBottomInset);
             return insets;
         });
 
@@ -1415,7 +1678,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         buildBusy();
         buildModalLayer();
         buildSnackbar();
-        buildVoiceLayer();
+        buildAgentLayer();
         setContentView(appRoot);
     }
 
@@ -1435,29 +1698,68 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         IconView.Type[] icons = {IconView.Type.HOME, IconView.Type.SEARCH, IconView.Type.PLAYLIST, IconView.Type.HEART};
         String[] labels = {"首页", "搜索", "歌单", "收藏"};
-        for (int i = 0; i < 4; i++) {
-            final int idx = i;
+
+        // Five visual slots, four real root tabs. Agent owns the center slot as a persistent task
+        // layer, so opening it never mutates the R5 navigation/tool state underneath.
+        for (int slot = 0; slot < 5; slot++) {
+            if (slot == 2) {
+                agentNavItem = Ui.column(this);
+                agentNavItem.setGravity(Gravity.CENTER);
+                agentNavItem.setClickable(true);
+                agentNavItem.setFocusable(true);
+                agentNavItem.setContentDescription("Lunaxy Agent");
+
+                FrameLayout orbShell = new FrameLayout(this);
+                // R11 Hotfix 1: keep the center Agent identity itself, without an extra outer glass ring.
+                // AgentOrbView still owns the rotating core/ring motion; this host is layout-only.
+                orbShell.setBackgroundColor(Color.TRANSPARENT);
+                agentNavOrb = new AgentOrbView(this);
+                orbShell.addView(agentNavOrb, Ui.frame(Ui.dp(this, 37), Ui.dp(this, 37), Gravity.CENTER));
+                LinearLayout.LayoutParams op = Ui.lp(Ui.dp(this, 46), Ui.dp(this, 40));
+                op.gravity = Gravity.CENTER_HORIZONTAL;
+                agentNavItem.addView(orbShell, op);
+
+                agentNavLabel = Ui.text(this, "Agent", 10.5f, Ui.TEXT, true);
+                agentNavLabel.setGravity(Gravity.CENTER);
+                agentNavItem.addView(agentNavLabel, Ui.lp(-1, Ui.dp(this, 18)));
+                Ui.applyRipple(agentNavItem, Color.TRANSPARENT);
+                installNavPressFeedback(agentNavItem);
+                agentNavItem.setOnClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    showAgentPanel();
+                });
+                agentNavItem.setOnLongClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    showAgentPanel();
+                    main.postDelayed(this::showAgentSettings, 180L);
+                    return true;
+                });
+                navBar.addView(agentNavItem, new LinearLayout.LayoutParams(0, -1, 1f));
+                continue;
+            }
+
+            final int idx = slot < 2 ? slot : slot - 1;
             LinearLayout item = Ui.column(this);
             item.setGravity(Gravity.CENTER);
             item.setClickable(true);
             item.setFocusable(true);
-            item.setContentDescription(labels[i]);
+            item.setContentDescription(labels[idx]);
 
             FrameLayout iconShell = new FrameLayout(this);
-            IconView icon = new IconView(this, icons[i], Ui.DIM);
+            IconView icon = new IconView(this, icons[idx], Ui.DIM);
             iconShell.addView(icon, Ui.frame(Ui.dp(this, 23), Ui.dp(this, 23), Gravity.CENTER));
             item.addView(iconShell, Ui.lp(-1, Ui.dp(this, 30)));
 
-            TextView label = Ui.text(this, labels[i], 10.5f, Ui.DIM, false);
+            TextView label = Ui.text(this, labels[idx], 10.5f, Ui.DIM, false);
             label.setGravity(Gravity.CENTER);
             item.addView(label, Ui.lp(-1, Ui.dp(this, 24)));
             Ui.applyRipple(item, Color.TRANSPARENT);
             installNavPressFeedback(item);
             item.setOnClickListener(v -> switchRootTab(idx, item));
 
-            navItems[i] = item;
-            navIcons[i] = icon;
-            navLabels[i] = label;
+            navItems[idx] = item;
+            navIcons[idx] = icon;
+            navLabels[idx] = label;
             navBar.addView(item, new LinearLayout.LayoutParams(0, -1, 1f));
         }
 
@@ -1577,6 +1879,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
             if (navItems[i] != null) navItems[i].setSelected(selected);
         }
+        if (agentNavLabel != null) agentNavLabel.setTextColor(Ui.TEXT);
+        if (agentNavOrb != null && agentNavOrb.phase() != AgentOrbView.Phase.LISTENING) agentNavOrb.setPhase(AgentOrbView.Phase.IDLE);
         if (navHost != null) navHost.setBackground(Ui.functionalGlass(30, this));
         navBar.post(this::animateNavSelectionPill);
     }
@@ -1724,8 +2028,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         np.rightMargin = Ui.dp(this, 7);
         miniBar.addView(queue, np);
 
-        miniProgress = new View(this);
-        miniProgress.setBackground(Ui.round(Ui.PURPLE, 1.5f, this));
+        // Keep V129's exact 2dp, position and variable-width mini progress strip.
+        miniProgress = new LightSweepMiniProgressView(this);
+        miniProgress.setRendering(playerVisualsResumed);
         FrameLayout.LayoutParams prog = Ui.frame(0, Ui.dp(this, 2), Gravity.BOTTOM | Gravity.START);
         prog.leftMargin = Ui.dp(this, 22);
         prog.bottomMargin = 0;
@@ -1746,6 +2051,36 @@ public final class MainActivity extends Activity implements PlaybackService.List
         locateLp.rightMargin = Ui.dp(this, 24);
         locateLp.bottomMargin = Ui.dp(this, 160);
         safeLayer.addView(playlistLocateButton, locateLp);
+    }
+
+    /** Bottom-anchored mini player enters as a physical object instead of popping in after service reconnect. */
+    private void showMiniPlayerForPlayback(boolean playerPageOpen) {
+        if (miniBar == null) return;
+        if (playerPageOpen || privateRadioFullScreen()) {
+            miniBar.animate().cancel();
+            miniBar.setVisibility(View.GONE);
+            return;
+        }
+        boolean entering = miniBar.getVisibility() != View.VISIBLE;
+        miniBar.setVisibility(View.VISIBLE);
+        if (!entering) return;
+        miniBar.animate().cancel();
+        if (SpringMotion.isReducedMotion()) {
+            miniBar.setAlpha(1f);
+            miniBar.setTranslationY(0f);
+            miniBar.setScaleX(1f);
+            miniBar.setScaleY(1f);
+            return;
+        }
+        miniBar.setAlpha(.48f);
+        miniBar.setTranslationY(Ui.dp(this, 86));
+        miniBar.setScaleX(.985f);
+        miniBar.setScaleY(.985f);
+        miniBar.postOnAnimation(() -> {
+            if (miniBar.getVisibility() != View.VISIBLE) return;
+            miniBar.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(470L).setInterpolator(SpringMotion.LAND).start();
+        });
     }
 
     private void buildBusy() {
@@ -1798,331 +2133,806 @@ public final class MainActivity extends Activity implements PlaybackService.List
         appRoot.addView(snackbar, sp);
     }
 
-    private void buildVoiceLayer() {
-        voicePanel = new VoiceAssistantPanel(this);
-        voicePanel.setVisibility(View.GONE);
-        voicePanel.setAlpha(0f);
-        voicePanel.setCloseAction(this::hideVoicePanel);
-        FrameLayout.LayoutParams vp = Ui.frame(-1, Ui.dp(this, 120), Gravity.TOP);
-        Ui.margins(vp, 14, 0, 14, 0, this);
-        vp.topMargin = systemTopInset + Ui.dp(this, 16);
-        appRoot.addView(voicePanel, vp);
+    private void buildAgentLayer() {
+        agentConversations = new AgentConversationStore(this);
+        activeAgentConversationId = getPreferences(MODE_PRIVATE).getString("v97_agent_active_conversation", "");
+        if (!agentConversations.exists(activeAgentConversationId)) {
+            activeAgentConversationId = agentConversations.create();
+            getPreferences(MODE_PRIVATE).edit().putString("v97_agent_active_conversation", activeAgentConversationId).apply();
+        }
+        agentPanel = new AgentPanel(this);
+        agentPanel.setVisibility(View.GONE);
+        agentPanel.setAlpha(0f);
+        agentPanel.setPadding(0, systemTopInset, 0, systemBottomInset);
+        agentPanel.setCallbacks(new AgentPanel.Callbacks() {
+            @Override public void onSend(String text) { sendAgentMessage(text); }
+            @Override public void onVoice() {
+                if (agentVoiceListening || agentSpeechSession != null) stopAgentVoiceInput();
+                else startAgentVoiceInput();
+            }
+            @Override public void onClose() { hideAgentPanel(); }
+            @Override public void onSettings() { showAgentSettings(); }
+            @Override public void onNewConversation() { newAgentConversation(); }
+            @Override public void onSelectConversation(String id) { selectAgentConversation(id); }
+            @Override public void onRenameConversation(String id, String title) {
+                if (agentPendingTurns > 0) return;
+                agentConversations.rename(id, title);
+                updateAgentConversationList();
+            }
+            @Override public void onDeleteConversation(String id) { deleteAgentConversation(id); }
+            @Override public void onPlaySongLink(Song song) {
+                if (song == null) return;
+                agentPlaySong(song);
+                toast("正在播放 · " + song.title + (song.artist.isEmpty() ? "" : " · " + song.artist));
+            }
+        });
+        appRoot.addView(agentPanel, Ui.frame(-1, -1, Gravity.FILL));
     }
 
-    private void handleVoiceAssistantState(Intent intent) {
-        if (voicePanel == null || intent == null) return;
-        String phase = intent.getStringExtra(VoiceAssistantContract.EXTRA_PHASE);
-        String heard = intent.getStringExtra(VoiceAssistantContract.EXTRA_TRANSCRIPT);
-        String detail = intent.getStringExtra(VoiceAssistantContract.EXTRA_DETAIL);
-        float level = intent.getFloatExtra(VoiceAssistantContract.EXTRA_LEVEL, 0f);
-        String query = intent.getStringExtra(VoiceAssistantContract.EXTRA_QUERY);
-        boolean openSearch = intent.getBooleanExtra(VoiceAssistantContract.EXTRA_OPEN_SEARCH, false);
-        if (VoiceAssistantContract.PHASE_ARMED.equals(phase) || VoiceAssistantContract.PHASE_OFF.equals(phase)) {
-            if (voicePanelHideRunnable != null) main.removeCallbacks(voicePanelHideRunnable);
-            voicePanelHideRunnable = this::hideVoicePanel;
-            main.postDelayed(voicePanelHideRunnable, 420L);
-            return;
-        }
-        if (voicePanelHideRunnable != null) main.removeCallbacks(voicePanelHideRunnable);
-        voicePanel.render(phase, heard, detail, level);
-        voicePanel.setPrimaryAction("", null);
-        if (VoiceAssistantContract.PHASE_ERROR.equals(phase)) {
-            voicePanel.setPrimaryAction("语音设置", this::showVoiceAssistantSettings);
-        }
-        showVoicePanel();
-        if (VoiceAssistantContract.PHASE_RESULT.equals(phase) && openSearch && query != null && !query.trim().isEmpty()) {
-            final String q = query.trim();
-            voicePanel.setPrimaryAction("查看搜索", () -> openVoiceSearch(q));
-            main.postDelayed(() -> openVoiceSearch(q), 360L);
-        }
+    private void updateAgentConversationList() {
+        if (agentConversations != null && agentPanel != null)
+            agentPanel.setConversations(agentConversations.sessions(), activeAgentConversationId, agentPendingTurns > 0);
     }
 
-    private void showVoicePanel() {
-        if (voicePanel == null) return;
-        voicePanel.refreshAppearance();
-        voicePanel.bringToFront();
+    private void restoreAgentConversation(String id) {
+        if (agentConversations == null || agentPanel == null || agentRuntime == null) return;
+        List<AgentConversationStore.Turn> turns = agentConversations.turns(id);
+        agentPanel.showConversation(turns);
+        JSONArray context = new JSONArray();
+        // Only recent visible user+assistant messages may become model context.
+        // No previous tool JSON, other sessions, API keys, or raw traces.
+        int start = Math.max(0, turns.size() - 12);
+        for (int i = start; i < turns.size(); i++) {
+            AgentConversationStore.Turn t = turns.get(i);
+            if (!"user".equals(t.role) && !"assistant".equals(t.role)) continue;
+            try { context.put(new JSONObject().put("role", t.role).put("content", t.content)); }
+            catch (Exception ignored) { }
+        }
+        agentRuntime.restoreConversation(context);
+        updateAgentConversationList();
+    }
+
+    private void selectAgentConversation(String id) {
+        if (agentPendingTurns > 0 || !agentConversations.exists(id)) return;
+        activeAgentConversationId = id;
+        agentSessionLoaded = true;
+        getPreferences(MODE_PRIVATE).edit().putString("v97_agent_active_conversation", id).apply();
+        restoreAgentConversation(id);
+    }
+
+    private void newAgentConversation() {
+        if (agentPendingTurns > 0 || agentConversations == null) return;
+        selectAgentConversation(agentConversations.create());
+    }
+
+    private void deleteAgentConversation(String id) {
+        if (agentPendingTurns > 0 || agentConversations == null) return;
+        agentConversations.delete(id);
+        if (id.equals(activeAgentConversationId)) {
+            List<AgentConversationStore.Conversation> remaining = agentConversations.sessions();
+            selectAgentConversation(remaining.isEmpty() ? agentConversations.create() : remaining.get(0).id);
+        } else updateAgentConversationList();
+    }
+
+    private void showAgentPanel() {
+        if (agentPanel == null) return;
+        if (!agentSessionLoaded) {
+            agentSessionLoaded = true;
+            restoreAgentConversation(activeAgentConversationId);
+        }
+        agentPanel.bringToFront();
         final boolean reduced = SpringMotion.isReducedMotion();
-        if (voicePanel.getVisibility() != View.VISIBLE) {
-            voicePanel.setVisibility(View.VISIBLE);
-            voicePanel.setAlpha(0f);
-            voicePanel.setTranslationY(reduced ? 0f : -Ui.dp(this, 12));
-            voicePanel.setScaleX(reduced ? 1f : .985f);
-            voicePanel.setScaleY(reduced ? 1f : .985f);
+        if (agentNavItem != null && appRoot != null) {
+            int[] source = new int[2];
+            int[] root = new int[2];
+            agentNavItem.getLocationInWindow(source);
+            appRoot.getLocationInWindow(root);
+            agentPanel.setPivotX(source[0] - root[0] + agentNavItem.getWidth() * .5f);
+            agentPanel.setPivotY(source[1] - root[1] + agentNavItem.getHeight() * .5f);
         }
-        // Retarget from the current presentation state; voice updates can arrive rapidly while
-        // SpeechRecognizer moves through wake/listening/processing/result phases.
-        voicePanel.animate().cancel();
-        voicePanel.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+        if (agentPanel.getVisibility() != View.VISIBLE) {
+            agentPanel.setVisibility(View.VISIBLE);
+            agentPanel.setAlpha(0f);
+            agentPanel.setScaleX(reduced ? 1f : .94f);
+            agentPanel.setScaleY(reduced ? 1f : .94f);
+            agentPanel.setTranslationY(reduced ? 0f : Ui.dp(this, 30));
+        }
+        if (agentNavItem != null && !reduced) {
+            agentNavItem.animate().cancel();
+            agentNavItem.animate().scaleX(.93f).scaleY(.93f).setDuration(SpringMotion.pressDownDuration())
+                    .setInterpolator(SpringMotion.SNAPPY).withEndAction(() ->
+                    agentNavItem.animate().scaleX(1f).scaleY(1f).setDuration(SpringMotion.pressUpDuration())
+                            .setInterpolator(SpringMotion.PRESS).start()).start();
+        }
+        agentPanel.animate().cancel();
+        agentPanel.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
                 .setDuration(reduced ? SpringMotion.fadeDuration() : SpringMotion.sheetDuration())
                 .setInterpolator(reduced ? SpringMotion.TAB_PAGE : SpringMotion.SOFT).start();
     }
 
-    private void hideVoicePanel() {
-        if (voicePanel == null || voicePanel.getVisibility() != View.VISIBLE) return;
+    private void hideAgentPanel() {
+        stopAgentVoiceInput();
+        if (agentPanel == null || agentPanel.getVisibility() != View.VISIBLE) return;
         final boolean reduced = SpringMotion.isReducedMotion();
-        voicePanel.animate().cancel();
-        voicePanel.animate().alpha(0f).translationY(reduced ? 0f : -Ui.dp(this, 8))
-                .scaleX(reduced ? 1f : .992f).scaleY(reduced ? 1f : .992f)
-                .setDuration(SpringMotion.fadeDuration()).setInterpolator(SpringMotion.SNAPPY)
+        agentPanel.animate().cancel();
+        agentPanel.animate().alpha(0f).scaleX(reduced ? 1f : .965f).scaleY(reduced ? 1f : .965f)
+                .translationY(reduced ? 0f : Ui.dp(this, 24))
+                .setDuration(reduced ? SpringMotion.fadeDuration() : SpringMotion.selectionDuration() + 90L)
+                .setInterpolator(SpringMotion.SNAPPY)
                 .withEndAction(() -> {
-                    voicePanel.setVisibility(View.GONE);
-                    voicePanel.setTranslationY(0f);
-                    voicePanel.setScaleX(1f);
-                    voicePanel.setScaleY(1f);
-                    voicePanel.setAlpha(0f);
+                    agentPanel.setVisibility(View.GONE);
+                    agentPanel.setAlpha(0f);
+                    agentPanel.setScaleX(1f); agentPanel.setScaleY(1f); agentPanel.setTranslationY(0f);
                 }).start();
     }
 
-    private void handleVoiceLaunchIntent(Intent intent) {
+    private void handleAgentLaunchIntent(Intent intent) {
         if (intent == null) return;
-        if (intent.getBooleanExtra(VoiceAssistantContract.EXTRA_OPEN_VOICE_SETTINGS, false)) {
-            intent.removeExtra(VoiceAssistantContract.EXTRA_OPEN_VOICE_SETTINGS);
-            main.postDelayed(this::showVoiceAssistantSettings, 220L);
+        boolean open = intent.getBooleanExtra(AgentVoiceWakeService.EXTRA_OPEN_AGENT, false);
+        boolean voice = intent.getBooleanExtra(AgentVoiceWakeService.EXTRA_VOICE_INPUT, false);
+        String query = intent.getStringExtra(AgentVoiceWakeService.EXTRA_QUERY);
+        if (!open && !voice && (query == null || query.trim().isEmpty())) return;
+        intent.removeExtra(AgentVoiceWakeService.EXTRA_OPEN_AGENT);
+        intent.removeExtra(AgentVoiceWakeService.EXTRA_VOICE_INPUT);
+        intent.removeExtra(AgentVoiceWakeService.EXTRA_QUERY);
+        main.postDelayed(() -> {
+            showAgentPanel();
+            if (query != null && !query.trim().isEmpty()) {
+                agentPanel.setInputText(query.trim());
+                sendAgentMessage(query.trim(), true);
+            } else if (voice) startAgentVoiceInput();
+        }, 180L);
+    }
+
+    private void sendAgentMessage(String text) { sendAgentMessage(text, false); }
+
+    private String normalizeAgentUserCommand(String text) {
+        String clean = text == null ? "" : text.trim();
+        if (clean.isEmpty() || agentConversations == null) return clean;
+        List<AgentConversationStore.Turn> turns = agentConversations.turns(activeAgentConversationId);
+        // Only the immediately preceding assistant message can authorize a short reply;
+        // do not scan older sessions or infer consent from unrelated conversations.
+        if (turns.isEmpty()) return clean;
+        AgentConversationStore.Turn last = turns.get(turns.size() - 1);
+        return "assistant".equals(last.role)
+                ? com.xingyu.music.agent.AgentFollowUpAuthorization.contextualRequest(clean, last.content)
+                : clean;
+    }
+
+    private void sendAgentMessage(String text, boolean appendUser) {
+        String clean = text == null ? "" : text.trim();
+        if (clean.isEmpty()) return;
+        final String executableRequest = normalizeAgentUserCommand(clean);
+        if (agentPanel != null && appendUser) agentPanel.appendUser(clean);
+        if (agentConversations != null) {
+            agentConversations.addTurn(activeAgentConversationId, "user", clean);
+            updateAgentConversationList();
+        }
+        if (agentConfig == null || agentConfig.apiKey().trim().isEmpty()) {
+            if (agentPanel != null) agentPanel.showError("先在 Agent 设置中填入 Agnes API Key；工具层已经就绪。");
+            main.postDelayed(this::showAgentSettings, 220L);
             return;
         }
-        String query = intent.getStringExtra(VoiceAssistantContract.EXTRA_QUERY);
-        if (query == null || query.trim().isEmpty()) return;
-        final String q = query.trim();
-        intent.removeExtra(VoiceAssistantContract.EXTRA_QUERY);
-        main.postDelayed(() -> openVoiceSearch(q), 220L);
+        if (agentRuntime == null) return;
+        agentPendingTurns++;
+        updateAgentConversationList();
+        final String turnConversationId = activeAgentConversationId;
+        if (agentPanel != null) agentPanel.beginExecution();
+        final String[] pendingConsentTool = {""};
+        agentRuntime.send(executableRequest, new AgentRuntime.Listener() {
+            @Override public void onStatus(String label) { main.post(() -> { if (agentPanel != null) agentPanel.setStatus(label); }); }
+            @Override public void onToolStart(String toolName, String argsPreview) {
+                main.post(() -> { if (agentPanel != null) agentPanel.beginTool(toolName, argsPreview); });
+            }
+            @Override public void onToolResult(String toolName, boolean success, String preview) {
+                main.post(() -> {
+                    if (agentPanel != null) agentPanel.finishTool(toolName, success, preview);
+                    if (!success && isAgentConsentDenial(toolName, preview)) {
+                        pendingConsentTool[0] = toolName;
+                        maybeShowAgentPermissionPrompt(toolName, preview, turnConversationId);
+                    }
+                });
+            }
+            @Override public void onTrace(String title, String summary, String detail, boolean done) {
+                main.post(() -> { if (agentPanel != null) agentPanel.appendTrace(title, summary, detail, done); });
+            }
+            @Override public void onAssistant(String text) { main.post(() -> {
+                if (agentConversations != null) agentConversations.addTurn(turnConversationId, "assistant", text);
+                agentPendingTurns = Math.max(0, agentPendingTurns - 1);
+                updateAgentConversationList();
+                if (agentPanel != null && turnConversationId.equals(activeAgentConversationId)) {
+                    agentPanel.appendAssistant(text);
+                    if (!pendingConsentTool[0].isEmpty()) agentPanel.markPermissionPromptReady();
+                    agentPanel.setIdleStatus("完成 · 继续问我也可以");
+                }
+            }); }
+            @Override public void onError(String message) { main.post(() -> {
+                agentPendingTurns = Math.max(0, agentPendingTurns - 1);
+                updateAgentConversationList();
+                if (agentPanel != null && turnConversationId.equals(activeAgentConversationId)) {
+                    String tlsAdvice = com.xingyu.music.agent.AgentTlsDiagnostics.userMessage(new Exception(message));
+                    agentPanel.showError(tlsAdvice == null ? message : tlsAdvice);
+                    if (!pendingConsentTool[0].isEmpty()) agentPanel.markPermissionPromptReady();
+                }
+            }); }
+        });
     }
 
-    private void openVoiceSearch(String query) {
-        String clean = query == null ? "" : query.trim();
-        if (clean.isEmpty() || isFinishing()) return;
-        pendingSearchQuery = clean;
-        // Voice search is a new search intent, not a request to resurrect an old Search detail.
-        // Preserve the current tab context first, then land on Search root so the existing opaque
-        // adjacent-page transition still shows where the command took the user.
-        rememberRootTabContext();
-        clearRootTabDetailState(1);
-        tab = 1;
-        openPlaylist = null;
-        offlinePlaylistOpen = false;
-        openSmartCollection = null;
-        searchAllResultsOpen = false;
-        refreshNav();
-        renderTab();
-    }
-
-    private boolean voiceMicGranted() {
+    private boolean agentMicGranted() {
         return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void startVoiceAssistant(boolean testListen) {
-        if (!voiceMicGranted()) {
-            pendingVoiceEnable = true;
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_VOICE_AUDIO);
+    // V137: only V136's proven foreground dictation is backported onto V133.
+    // Keep V133's wake-service code and every other Player/Agent module unchanged.
+    private void startAgentVoiceInput() {
+        if (!agentMicGranted()) {
+            pendingAgentVoiceInput = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AGENT_AUDIO);
             return;
         }
-        VoiceAssistantContract.prefs(this).edit().putBoolean(VoiceAssistantContract.KEY_ENABLED, true).apply();
-        Intent service = VoiceAssistantContract.serviceIntent(this,
-                testListen ? VoiceAssistantContract.ACTION_TEST_LISTEN : VoiceAssistantContract.ACTION_START);
+        final int token = ++agentVoiceGeneration;
+        if (agentPanel != null) agentPanel.setStatus("正在准备中文语音输入");
+        prepareAgentVoiceMicrophone(token, () -> {
+            if (token != agentVoiceGeneration) return;
+            agentSpeechSession = new AgentSpeechRecognizer(this, new AgentSpeechRecognizer.Callback() {
+                @Override public void onState(String label) {
+                    if (token == agentVoiceGeneration && agentPanel != null) agentPanel.setStatus(label);
+                }
+                @Override public void onListening(boolean listening) {
+                    if (token != agentVoiceGeneration) return;
+                    agentVoiceListening = listening;
+                    if (agentPanel != null) agentPanel.setListening(listening);
+                }
+                @Override public void onLevel(float level) {
+                    if (token == agentVoiceGeneration && agentPanel != null) agentPanel.setVoiceLevel(level);
+                }
+                @Override public void onPartial(String text) {
+                    if (token == agentVoiceGeneration && agentPanel != null && text != null) agentPanel.setInputText(text);
+                }
+                @Override public void onFinal(String text) {
+                    if (token != agentVoiceGeneration) return;
+                    agentVoiceListening = false;
+                    agentSpeechSession = null;
+                    if (agentPanel != null) agentPanel.setListening(false);
+                    resumeAgentWakeAfterForegroundVoice();
+                    String clean = text == null ? "" : text.trim();
+                    if (!clean.isEmpty()) {
+                        if (agentPanel != null) { agentPanel.setInputText(""); agentPanel.appendUser(clean); }
+                        sendAgentMessage(clean);
+                    } else if (agentPanel != null) agentPanel.setIdleStatus("没有听清楚 · 点麦克风再试一次");
+                }
+                @Override public void onFailure(String message, int errorCode) {
+                    if (token != agentVoiceGeneration) return;
+                    agentVoiceListening = false;
+                    agentSpeechSession = null;
+                    if (agentPanel != null) {
+                        agentPanel.setListening(false);
+                        agentPanel.setIdleStatus(message + " · 点麦克风可重试");
+                    }
+                    resumeAgentWakeAfterForegroundVoice();
+                    if (errorCode != 6 && errorCode != 7) toast(message + " · " + errorCode);
+                }
+            }, true /* V136-proven default: bundled Vosk Chinese first; Android fallback */);
+            agentSpeechSession.start();
+        });
+    }
+
+    /** Release any previous local AudioRecord before opening a new one. Runs join off UI. */
+    private void prepareAgentVoiceMicrophone(int token, Runnable ready) {
+        AgentSpeechRecognizer old = agentSpeechSession;
+        agentSpeechSession = null;
+        if (old != null) old.cancel();
+        agentVoiceListening = true;
+        if (agentPanel != null) agentPanel.setListening(true);
+        new Thread(() -> {
+            boolean released = old == null || old.awaitStopped(4000L);
+            main.post(() -> {
+                if (token != agentVoiceGeneration) return;
+                if (!released) {
+                    agentVoiceListening = false;
+                    if (agentPanel != null) {
+                        agentPanel.setListening(false);
+                        agentPanel.setIdleStatus("上一次录音尚未释放，请稍后重试");
+                    }
+                    return;
+                }
+                if (agentConfig != null && agentConfig.wakeEnabled()) {
+                    // V133's original wake listener has no release acknowledgement API.
+                    // Pause it as before, with a conservative handoff delay.
+                    pauseAgentWakeForForegroundVoice();
+                    main.postDelayed(() -> { if (token == agentVoiceGeneration) ready.run(); }, 650L);
+                } else {
+                    ready.run();
+                }
+            });
+        }, "Lunaxy-V137-Voice-Mic-Release").start();
+    }
+
+    private void stopAgentVoiceInput() {
+        ++agentVoiceGeneration;
+        cancelAgentSpeechSession(true);
+        if (agentPanel != null) agentPanel.setListening(false);
+    }
+
+    private void cancelAgentSpeechSession(boolean resumeWake) {
+        agentVoiceListening = false;
+        AgentSpeechRecognizer session = agentSpeechSession;
+        agentSpeechSession = null;
+        if (session != null) session.cancel();
+        if (resumeWake) {
+            final int token = agentVoiceGeneration;
+            new Thread(() -> {
+                boolean released = session == null || session.awaitStopped(4000L);
+                main.post(() -> {
+                    if (token != agentVoiceGeneration) return;
+                    if (released) resumeAgentWakeAfterForegroundVoice();
+                    else { agentWakePausedForVoice = false; stopAgentWakeService(); }
+                });
+            }, "Lunaxy-V137-Voice-Cancel-Release").start();
+        }
+    }
+
+    /** Cancel foreground dictation on Activity teardown; leave old wake behavior intact. */
+    private void destroyAgentRecognizer() {
+        ++agentVoiceGeneration;
+        cancelAgentSpeechSession(true);
+    }
+
+    private boolean isAgentConsentDenial(String toolName, String preview) {
+        if (toolName == null || preview == null) return false;
+        if (!"add_songs_to_playlist".equals(toolName) && !"remove_songs_from_playlist".equals(toolName)
+                && !"edit_play_queue".equals(toolName) && !"add_to_queue".equals(toolName)
+                && !"build_smart_queue".equals(toolName)) return false;
+        // Only the app's specific intent-gate error can produce an authorization prompt.
+        // Catalog errors, failed writes, network errors and invalid arguments must NOT be retried as "permission".
         try {
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(service); else startService(service);
+            JSONObject result = new JSONObject(preview);
+            return !result.optBoolean("success", false)
+                    && result.optString("error", "").contains("用户本轮没有明确要求执行");
+        } catch (Exception ignored) { return false; }
+    }
+
+    private void maybeShowAgentPermissionPrompt(String toolName, String preview, String conversationId) {
+        if (agentPanel == null || !isAgentConsentDenial(toolName, preview)) return;
+        String title = "需要确认一次操作";
+        String body = "这一步将修改本地数据。你可以取消，也可以确认继续。";
+        String action = "确认继续";
+        if ("remove_songs_from_playlist".equals(toolName)) {
+            title = "确认移除歌曲";
+            body = "仅从刚才指定的本地歌单移除已选歌曲，不修改其他歌单。";
+            action = "确认移除";
+        } else if ("add_songs_to_playlist".equals(toolName)) {
+            title = "确认加入歌单";
+            body = "仅向刚才指定的本地歌单添加已核对的歌曲。";
+            action = "确认加入";
+        } else if ("edit_play_queue".equals(toolName) || "add_to_queue".equals(toolName) || "build_smart_queue".equals(toolName)) {
+            title = "确认编辑播放队列";
+            body = "仅修改刚才指定的接下来播放列表，不修改你的歌单。";
+            action = "确认编辑";
+        }
+        final String retry = authorizationRetryInstruction(toolName);
+        agentPanel.showPermissionPrompt(title, body, action, () -> {
+            if (agentPendingTurns > 0 || !conversationId.equals(activeAgentConversationId)) {
+                toast("本轮任务还未完成或会话已切换，请重新发起操作");
+                return;
+            }
+            sendAgentMessage(retry, true);
+        });
+    }
+
+    private String authorizationRetryInstruction(String toolName) {
+        if ("remove_songs_from_playlist".equals(toolName)) {
+            return "我明确确认从歌单移除上一条已列明的目标歌曲。只允许从上一条已经指定的那一个本地歌单移除那些歌曲，不得触碰其他歌单。请先读取目标歌单；若无法精确确认歌曲身份就停止，不得修改其他歌单。";
+        }
+        if ("add_songs_to_playlist".equals(toolName)) {
+            return "我明确授权执行本轮刚才计划的加入歌单操作。只允许向上一条已经指定的那一个本地歌单写入本轮已核对的歌曲。请严格核对歌曲再写入该歌单。";
+        }
+        if ("edit_play_queue".equals(toolName) || "add_to_queue".equals(toolName) || "build_smart_queue".equals(toolName)) {
+            return "我明确确认编辑刚才指定的待播队列。仅执行先前计划的那一步队列变更；如是增补请加入接下来，不得改动其他歌单。请调用相应队列工具。";
+        }
+        return "我明确授权执行上一条已经提议的本地写操作。请只执行那一项，不得扩大范围。";
+    }
+
+    private void pauseAgentWakeForForegroundVoice() {
+        if (agentConfig == null || !agentConfig.wakeEnabled()) return;
+        agentWakePausedForVoice = true;
+        try {
+            startService(new Intent(this, AgentVoiceWakeService.class).setAction(AgentVoiceWakeService.ACTION_PAUSE));
+        } catch (Throwable ignored) { }
+    }
+
+    private void resumeAgentWakeAfterForegroundVoice() {
+        if (!agentWakePausedForVoice) return;
+        agentWakePausedForVoice = false;
+        if (agentConfig == null || !agentConfig.wakeEnabled()) return;
+        try {
+            Intent i = new Intent(this, AgentVoiceWakeService.class).setAction(AgentVoiceWakeService.ACTION_RESUME);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+        } catch (Throwable ignored) { }
+    }
+
+    private void startAgentWakeService() {
+        if (!agentMicGranted()) {
+            pendingAgentWakeEnable = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AGENT_AUDIO);
+            return;
+        }
+        if (agentConfig != null) agentConfig.setWakeEnabled(true);
+        try {
+            Intent i = new Intent(this, AgentVoiceWakeService.class).setAction(AgentVoiceWakeService.ACTION_START);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
         } catch (Exception e) {
-            VoiceAssistantContract.prefs(this).edit().putBoolean(VoiceAssistantContract.KEY_ENABLED, false).apply();
-            toast("语音唤醒启动失败 · 请保持 Lunaxy 在前台后重试");
+            if (agentConfig != null) agentConfig.setWakeEnabled(false);
+            toast("后台语音唤醒启动失败 · 可继续使用 Agent 内语音输入");
         }
     }
 
-    private void stopVoiceAssistant() {
-        VoiceAssistantContract.prefs(this).edit().putBoolean(VoiceAssistantContract.KEY_ENABLED, false).apply();
-        try { stopService(new Intent(this, VoiceAssistantService.class)); } catch (Exception ignored) { }
-        hideVoicePanel();
-        toast("Lunaxy Voice 已关闭");
+    private void stopAgentWakeService() {
+        if (agentConfig != null) agentConfig.setWakeEnabled(false);
+        try { stopService(new Intent(this, AgentVoiceWakeService.class)); } catch (Exception ignored) { }
     }
 
-    private void showVoiceAssistantSettings() {
-        hideVoicePanel();
-        boolean enabled = VoiceAssistantContract.enabled(this);
-        boolean mic = voiceMicGranted();
-        boolean overlayAllowed = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this);
-        boolean overlayEnabled = VoiceAssistantContract.backgroundOverlayEnabled(this);
-        boolean localEngine = false;
-        if (Build.VERSION.SDK_INT >= 31) {
-            try { localEngine = SpeechRecognizer.isOnDeviceRecognitionAvailable(this); } catch (Throwable ignored) { }
+    /** V138: guided, diagnostic offline enrollment. Never touches working foreground dictation. */
+    private void enrollAgentPersonalWake() {
+        if (!agentMicGranted()) {
+            pendingAgentWakeEnrollment = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AGENT_AUDIO);
+            return;
         }
-        String mode = VoiceAssistantContract.recognitionMode(this);
+        // V137 stopAgentVoiceInput() schedules an asynchronous wake RESUME. That resume can
+        // grab AudioRecord again halfway through training! Cancel without re-arming the wake service.
+        ++agentVoiceGeneration;
+        final com.xingyu.music.agent.AgentSpeechRecognizer oldSession = agentSpeechSession;
+        agentSpeechSession = null;
+        agentVoiceListening = false;
+        if (agentPanel != null) agentPanel.setListening(false);
+        if (oldSession != null) oldSession.cancel();
+        pauseAgentWakeForForegroundVoice();
 
-        LinearLayout card = modalCard("Lunaxy Voice", "说一句，音乐就动起来");
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final android.app.Dialog dialog = new android.app.Dialog(this);
+        LinearLayout panel = modalCard("训练离线个人唤醒", "将录入 3 次“" + agentConfig.wakeWord()
+                + "”。录音仅用于本机匹配；失败不会覆盖已有模板。");
+        TextView progress = Ui.text(this, "准备麦克风…", 16f, Ui.TEXT, true);
+        progress.setGravity(Gravity.CENTER_VERTICAL);
+        panel.addView(progress, heightWithTop(62, 16));
+        TextView explanation = Ui.text(this, "等出现“麦克风已就绪”后再说话。每次说完请稍作停顿。", 12f, Ui.TEXT_2, false);
+        explanation.setLineSpacing(0f, 1.15f);
+        panel.addView(explanation, marginTop(8));
+        TextView close = modalButton("取消训练", false);
+        panel.addView(close, heightWithTop(48, 20));
+        close.setOnClickListener(v -> dialog.dismiss());
+        dialog.setContentView(panel);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams attr = dialog.getWindow().getAttributes();
+            attr.dimAmount = .70f;
+            dialog.getWindow().setAttributes(attr);
+        }
+        dialog.setOnDismissListener(ignored -> cancelled.set(true));
+        dialog.show();
+        if (dialog.getWindow() != null) dialog.getWindow().setLayout(
+                Math.min(getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 32), Ui.dp(this, 410)), -2);
+
+        new Thread(() -> {
+            java.util.ArrayList<float[]> fresh = new java.util.ArrayList<>();
+            String failure = "";
+            try {
+                // Wait for V137's proven recognizer to RELEASE its AudioRecord, not just cancel().
+                if (oldSession != null && !oldSession.awaitStopped(4000L)) {
+                    failure = "上一次语音输入仍占用麦克风。稍等后再训练。";
+                } else {
+                    // Wake service handles ACTION_PAUSE on main, then its reader releases the mic.
+                    try { Thread.sleep(550L); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+                    for (int i = 0; i < 3 && !cancelled.get(); i++) {
+                        final int index = i + 1;
+                        final int[] attempts = {0};
+                        com.xingyu.music.agent.PersonalWakeListener.CaptureResult sample = null;
+                        for (int retry = 0; retry < 2 && !cancelled.get(); retry++) {
+                            attempts[0] = retry + 1;
+                            main.post(() -> { if (dialog.isShowing()) {
+                                progress.setText("第 " + index + "/3 次 · 正在准备录音");
+                                explanation.setText("即将开始监听，请在麦克风就绪后说“" + agentConfig.wakeWord() + "”");
+                            }});
+                            sample = com.xingyu.music.agent.PersonalWakeListener.captureTemplate(message -> main.post(() -> {
+                                if (dialog.isShowing()) {
+                                    progress.setText("第 " + index + "/3 次 · " + message);
+                                    explanation.setText("第 " + attempts[0] + " 次尝试 · 说完整唤醒词并停顿一下");
+                                }
+                            }), cancelled);
+                            if (sample.ok()) break;
+                            final String issue = sample.message;
+                            main.post(() -> { if (dialog.isShowing()) explanation.setText(issue + " · 即将重试"); });
+                            try { Thread.sleep(900L); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); break; }
+                        }
+                        if (sample == null || !sample.ok()) {
+                            failure = sample == null ? "录音未启动" : sample.message;
+                            break;
+                        }
+                        fresh.add(sample.features);
+                        main.post(() -> { if (dialog.isShowing()) {
+                            progress.setText("第 " + index + "/3 次 · 录入成功");
+                            explanation.setText("已获取有效本地声学模板");
+                        }});
+                        if (i < 2) try { Thread.sleep(700L); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); break; }
+                    }
+                }
+                if (!cancelled.get() && fresh.size() == 3) {
+                    if (!agentConfig.saveWakeTemplates(fresh)) failure = "保存本地声学模板失败";
+                } else if (failure.isEmpty() && !cancelled.get()) failure = "录入不足 3 次，原模板未改变";
+            } catch (Throwable e) {
+                failure = "训练异常：" + e.getClass().getSimpleName();
+            } finally {
+                final String result = failure;
+                final boolean success = result.isEmpty() && fresh.size() == 3 && !cancelled.get();
+                main.post(() -> {
+                    // Release microphone first; resume the old wake service only AFTER capture finishes.
+                    resumeAgentWakeAfterForegroundVoice();
+                    if (dialog.isShowing() && !cancelled.get()) {
+                        progress.setText(success ? "3/3 · 离线个人唤醒训练成功" : "录入未完成 · 已保护原模板");
+                        explanation.setText(success ? "模板已保存到本机。开启后台唤醒后可尝试唤醒词。" : result);
+                        close.setText("完成 · 返回设置");
+                        close.setOnClickListener(v -> {
+                            dialog.dismiss();
+                            main.postDelayed(this::showAgentSettings, 180L);
+                        });
+                    }
+                });
+            }
+        }, "Lunaxy-Wake-Enroll-V138").start();
+    }
+
+    private void showAgentSettings() {
+        final boolean wake = agentConfig != null && agentConfig.wakeEnabled();
+        LinearLayout card = modalCard("Lunaxy Agent", "Agnes AI · 原生 Tool Calling");
+
+        // V119: model setup help only. Keep this separate from all Agent/Tool Calling
+        // state so dismissing the guide preserves the unsaved fields in this sheet.
+        card.removeViewAt(0); // Replace only this modal's title row, never modalCard().
+        FrameLayout agentConfigTitle = new FrameLayout(this);
+        TextView agentConfigHeading = Ui.text(this, "Lunaxy Agent", 18.5f, Ui.TEXT, true);
+        agentConfigHeading.setGravity(Gravity.CENTER_VERTICAL);
+        agentConfigTitle.addView(agentConfigHeading,
+                new FrameLayout.LayoutParams(-1, Ui.dp(this, 34)));
+        TextView agentConfigHelp = Ui.text(this, "?", 19f, Ui.CYAN, true);
+        agentConfigHelp.setGravity(Gravity.CENTER);
+        agentConfigHelp.setContentDescription("Agnes AI 注册及 API Key 获取说明");
+        agentConfigHelp.setClickable(true);
+        agentConfigHelp.setFocusable(true);
+        agentConfigHelp.setBackground(Ui.contentSurface(13, this));
+        FrameLayout.LayoutParams helpLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 38), Ui.dp(this, 34), Gravity.RIGHT | Gravity.TOP);
+        agentConfigTitle.addView(agentConfigHelp, helpLp);
+        card.addView(agentConfigTitle, 0, Ui.lp(-1, Ui.dp(this, 34)));
+        agentConfigHelp.setOnClickListener(v -> showAgnesKeyGuide());
 
         LinearLayout hero = Ui.row(this);
         hero.setGravity(Gravity.CENTER_VERTICAL);
         hero.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
-        hero.setBackground(Ui.tintedGlass(enabled ? Ui.GREEN : Ui.PURPLE, 20, this));
-        VoiceOrbView voiceOrb = new VoiceOrbView(this);
-        voiceOrb.setVoiceState(enabled ? VoiceAssistantContract.PHASE_ARMED : VoiceAssistantContract.PHASE_OFF);
-        voiceOrb.setAudioLevel(enabled ? .12f : .04f);
-        hero.addView(voiceOrb, Ui.lp(Ui.dp(this, 58), Ui.dp(this, 58)));
-        LinearLayout heroText = Ui.column(this);
-        heroText.setPadding(Ui.dp(this, 12), 0, 0, 0);
-        TextView state = Ui.text(this, enabled ? "后台待命中" : "语音唤醒已关闭", 16.2f, Ui.TEXT, true);
-        heroText.addView(state, Ui.lp(-1, Ui.dp(this, 29)));
-        String engineLine = VoiceAssistantContract.recognitionModeLabel(this)
-                + " · " + (localEngine ? "本机支持离线识别" : "未检测到本地识别引擎");
-        TextView engine = Ui.text(this, engineLine, 10.8f, Ui.TEXT_2, false);
-        engine.setSingleLine(true); engine.setEllipsize(TextUtils.TruncateAt.END);
-        heroText.addView(engine, Ui.lp(-1, Ui.dp(this, 25)));
+        hero.setBackground(Ui.tintedGlass(Ui.CYAN, 20, this));
+        com.xingyu.music.ui.AgentOrbView orb = new com.xingyu.music.ui.AgentOrbView(this);
+        hero.addView(orb, Ui.lp(Ui.dp(this, 58), Ui.dp(this, 58)));
+        LinearLayout heroText = Ui.column(this); heroText.setPadding(Ui.dp(this, 12), 0, 0, 0);
+        heroText.addView(Ui.text(this, agentConfig != null && !agentConfig.apiKey().trim().isEmpty() ? "Agent 工具层已连接" : "只差 Agnes API Key", 16.2f, Ui.TEXT, true), Ui.lp(-1, Ui.dp(this, 29)));
+        TextView endpoint = Ui.text(this, (agentConfig == null ? "" : agentConfig.model()) + " · " + (wake ? "语音唤醒已开启" : "按需语音输入"), 10.8f, Ui.TEXT_2, false);
+        endpoint.setSingleLine(true); endpoint.setEllipsize(TextUtils.TruncateAt.END);
+        heroText.addView(endpoint, Ui.lp(-1, Ui.dp(this, 25)));
         hero.addView(heroText, new LinearLayout.LayoutParams(0, Ui.dp(this, 58), 1f));
         card.addView(hero, marginTop(12));
 
-        TextView modeTitle = Ui.text(this, "识别方式", 11.2f, Ui.TEXT_2, true);
-        card.addView(modeTitle, marginTop(16));
-        LinearLayout modes = Ui.row(this);
-        TextView auto = voiceModeButton("本地优先", VoiceAssistantContract.MODE_AUTO, mode);
-        TextView local = voiceModeButton("仅本地", VoiceAssistantContract.MODE_LOCAL, mode);
-        TextView system = voiceModeButton("系统识别", VoiceAssistantContract.MODE_SYSTEM, mode);
-        modes.addView(auto, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f));
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f); mlp.leftMargin = Ui.dp(this, 7); modes.addView(local, mlp);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f); slp.leftMargin = Ui.dp(this, 7); modes.addView(system, slp);
-        card.addView(modes, marginTop(7));
-        TextView modeHint = Ui.text(this,
-                VoiceAssistantContract.MODE_LOCAL.equals(mode)
-                        ? "仅本地不会主动回退到联网识别；中文模型首次可能需要下载。"
-                        : VoiceAssistantContract.MODE_SYSTEM.equals(mode)
-                            ? "系统识别兼容性最高，但部分系统服务会联网处理语音。"
-                            : "默认先用设备本地识别；不可用时才临时回退系统识别。",
-                9.9f, Ui.DIM, false);
-        modeHint.setLineSpacing(0f, 1.14f);
-        card.addView(modeHint, marginTop(7));
-
-        LinearLayout primary = Ui.row(this);
-        TextView toggle = modalButton(enabled ? "关闭后台唤醒" : (mic ? "开启后台唤醒" : "授权并开启"), !enabled);
-        toggle.setTextSize(13.8f);
-        toggle.setOnClickListener(v -> {
-            boolean wasEnabled = VoiceAssistantContract.enabled(this);
-            dismissModalNow();
-            if (wasEnabled) {
-                stopVoiceAssistant();
-                main.postDelayed(this::showVoiceAssistantSettings, 320L);
-            } else if (voiceMicGranted()) {
-                startVoiceAssistant(false);
-                main.postDelayed(this::showVoiceAssistantSettings, 320L);
-            } else startVoiceAssistant(false);
+        EditText base = agentSettingInput("API Base URL", agentConfig == null ? "https://apihub.agnes-ai.com/v1" : agentConfig.baseUrl(), false);
+        // Official Agnes routes: switch only on an explicit tap; never redirect an API key silently.
+        TextView routeSwitch = Ui.text(this, "切换 Agnes 官方备用线路  ·  需手动保存", 11.6f, Ui.CYAN, true);
+        routeSwitch.setGravity(Gravity.CENTER_VERTICAL);
+        routeSwitch.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 12), 0);
+        routeSwitch.setBackground(Ui.contentSurface(14, this));
+        routeSwitch.setOnClickListener(v -> {
+            String current = base.getText() == null ? "" : base.getText().toString().trim();
+            if (!current.equals("https://apihub.agnes-ai.com/v1")
+                    && !current.equals("https://apihub.agnes-ai.cn/v1")) {
+                toast("当前为自定义接口，不自动覆盖；请先核对接入服务");
+                return;
+            }
+            String destination = current.endsWith("agnes-ai.cn/v1")
+                    ? "https://apihub.agnes-ai.com/v1" : "https://apihub.agnes-ai.cn/v1";
+            base.setText(destination);
+            base.setSelection(base.length());
+            toast("已填入官方线路，请点保存并测试；不会自动发送密钥");
         });
-        primary.addView(toggle, new LinearLayout.LayoutParams(0, Ui.dp(this, 56), 1f));
-        Space gap = new Space(this); primary.addView(gap, Ui.lp(Ui.dp(this, 8), 1));
-        TextView test = modalButton("测试一句", false);
-        test.setTextSize(13.8f);
-        test.setAlpha(enabled ? 1f : .42f);
-        test.setOnClickListener(v -> {
-            if (!VoiceAssistantContract.enabled(this)) { toast("请先开启后台唤醒"); return; }
-            dismissModalNow();
-            startVoiceAssistant(true);
-        });
-        primary.addView(test, new LinearLayout.LayoutParams(0, Ui.dp(this, 56), .78f));
-        card.addView(primary, marginTop(16));
+        card.addView(routeSwitch, heightWithTop(39, 5));
 
-        TextView wake = modalButton("唤醒词  ·  " + VoiceAssistantContract.wakeLabel(this), false);
-        wake.setGravity(Gravity.CENTER_VERTICAL); wake.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
-        wake.setOnClickListener(v -> {
-            dismissModalNow();
-            String current = VoiceAssistantContract.customWake(this);
-            showGlassInput("自定义唤醒词", "例如：小星同学", false, "保存", value -> {
-                VoiceAssistantContract.prefs(this).edit().putString(VoiceAssistantContract.KEY_CUSTOM_WAKE, value.trim()).apply();
-                toast("唤醒词已加入 · 默认 Lunaxy 唤醒词仍可用");
-                if (VoiceAssistantContract.enabled(this)) startVoiceAssistant(false);
-            }, view -> {
-                if (view instanceof EditText && current != null && !current.isEmpty()) {
-                    ((EditText) view).setText(current);
-                    ((EditText) view).setSelection(((EditText) view).length());
-                }
+        EditText model = agentSettingInput("模型", agentConfig == null ? "agnes-3.0-flash" : agentConfig.model(), false);
+        EditText key = agentSettingInput("Agnes API Key", agentConfig == null ? "" : agentConfig.apiKey(), true);
+        card.addView(base, heightWithTop(54, 14)); card.addView(model, heightWithTop(54, 8)); card.addView(key, heightWithTop(54, 8));
+
+        TextView save = modalButton("保存并测试连接", true);
+        save.setOnClickListener(v -> {
+            boolean saved = agentConfig.saveProvider(base.getText().toString(), model.getText().toString(), key.getText().toString());
+            if (!saved) { toast("系统安全存储不可用 · API Key 未保存"); return; }
+            toast("Agent 配置已保存 · API Key 已加密");
+            if (agentRuntime != null) agentRuntime.test(new AgentRuntime.Listener() {
+                @Override public void onStatus(String label) { }
+                @Override public void onToolStart(String toolName, String argsPreview) { }
+                @Override public void onToolResult(String toolName, boolean success, String preview) { }
+                @Override public void onAssistant(String text) { main.post(() -> toast("Agnes 连接成功")); }
+                @Override public void onError(String message) { main.post(() -> {
+                    String tlsAdvice = com.xingyu.music.agent.AgentTlsDiagnostics.userMessage(new Exception(message));
+                    if (tlsAdvice != null) showGlassMessage("Agnes 安全连接失败", tlsAdvice, "知道了", null, null, null);
+                    else toast("连接失败 · " + message);
+                }); }
             });
         });
-        card.addView(wake, heightWithTop(54, 9));
+        card.addView(save, heightWithTop(56, 12));
 
-        TextView offline = modalButton(localEngine ? "准备中文离线模型" : "本机未检测到离线识别引擎", false);
-        offline.setGravity(Gravity.CENTER_VERTICAL); offline.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
-        offline.setAlpha(localEngine && Build.VERSION.SDK_INT >= 33 ? 1f : .42f);
-        offline.setOnClickListener(v -> requestVoiceOfflineModel());
-        card.addView(offline, heightWithTop(54, 8));
-
-        TextView overlay = modalButton(overlayAllowed
-                ? (overlayEnabled ? "后台液态浮窗  ·  已开启" : "后台液态浮窗  ·  已关闭")
-                : "后台液态浮窗  ·  需要系统授权", false);
-        overlay.setGravity(Gravity.CENTER_VERTICAL); overlay.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
-        overlay.setOnClickListener(v -> {
-            if (!overlayAllowed && Build.VERSION.SDK_INT >= 23) {
-                try {
-                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
-                    toast("授权后，后台唤醒可显示液态语音浮窗");
-                } catch (Exception e) { toast("无法打开悬浮窗权限设置"); }
-            } else {
-                VoiceAssistantContract.prefs(this).edit().putBoolean(VoiceAssistantContract.KEY_OVERLAY, !overlayEnabled).apply();
-                dismissModalNow();
-                main.postDelayed(this::showVoiceAssistantSettings, 140L);
-            }
+        TextView wakeToggle = modalButton(wake ? "关闭后台唤醒 · “" + agentConfig.wakeWord() + "”" : "开启后台唤醒 · “" + agentConfig.wakeWord() + "”", false);
+        wakeToggle.setGravity(Gravity.CENTER_VERTICAL); wakeToggle.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+        wakeToggle.setOnClickListener(v -> {
+            dismissModalNow();
+            if (wake) stopAgentWakeService(); else startAgentWakeService();
+            main.postDelayed(this::showAgentSettings, 260L);
         });
-        card.addView(overlay, heightWithTop(54, 8));
+        card.addView(wakeToggle, heightWithTop(54, 9));
 
-        TextView help = Ui.text(this, "为什么有时需要联网？  ·  隐私与兼容说明", 10.5f, Ui.CYAN, true);
-        help.setGravity(Gravity.CENTER_VERTICAL);
-        help.setClickable(true); Ui.applyRipple(help, Color.TRANSPARENT);
-        help.setOnClickListener(v -> showGlassMessage("语音识别说明",
-                "Lunaxy 不保存原始录音。Android 的系统 SpeechRecognizer 由手机里的识别服务实现，部分厂商会把音频交给在线服务，因此“系统识别”可能需要联网。“本地优先”会先尝试设备本地引擎；“仅本地”不会主动回退到系统在线识别。首次使用中文离线识别时，系统可能需要下载语言模型。后台唤醒仍会持续占用麦克风并显示 Android 麦克风指示。",
-                "知道了", () -> {}, "", null));
-        card.addView(help, heightWithTop(38, 10));
+        // Required by Android for a visible wake card across other apps. User grants it in Settings.
+        boolean overlayAllowed = Settings.canDrawOverlays(this);
+        TextView overlayPermission = modalButton(overlayAllowed
+                ? "全局唤醒横幅  ·  已授权" : "授权全局唤醒横幅  ·  必须手动开启", overlayAllowed);
+        overlayPermission.setGravity(Gravity.CENTER_VERTICAL);
+        overlayPermission.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+        overlayPermission.setOnClickListener(v -> {
+            if (Settings.canDrawOverlays(this)) {
+                toast("全局悬浮窗已授权 · 唤醒后将在其他 App 上显示 Agent 卡片");
+                return;
+            }
+            try {
+                Intent permission = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(permission);
+                toast("请允许 Lunaxy 显示在其他应用上层，然后返回即可");
+            } catch (Exception error) { toast("无法打开悬浮窗设置，请在系统应用权限中手动开启"); }
+        });
+        card.addView(overlayPermission, heightWithTop(54, 8));
 
-        TextView done = modalButton("完成", true);
-        done.setTextSize(14f);
-        done.setOnClickListener(v -> hideModal());
-        card.addView(done, heightWithTop(56, 12));
+        // Diagnostic only: proves Android overlay permission/layout independent of wake matching.
+        TextView previewWake = modalButton("测试全局横幅显示  ·  不占麦克风", false);
+        previewWake.setOnClickListener(v -> {
+            if (!Settings.canDrawOverlays(this)) {
+                toast("请先授权全局悬浮窗"); return;
+            }
+            try {
+                startService(new Intent(this, AgentVoiceWakeService.class)
+                        .setAction(AgentVoiceWakeService.ACTION_PREVIEW_CARD));
+                toast("仅测试横幅显示；不会触发唤醒或执行 Agent 指令");
+            } catch (Exception e) { toast("测试横幅启动失败，请先开启后台唤醒"); }
+        });
+        card.addView(previewWake, heightWithTop(50, 7));
+
+        TextView wakeWord = modalButton("自定义唤醒词  ·  " + agentConfig.wakeWord(), false);
+        wakeWord.setGravity(Gravity.CENTER_VERTICAL); wakeWord.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+        wakeWord.setOnClickListener(v -> {
+            dismissModalNow();
+            showGlassInput("Agent 唤醒词", "例如：露娜希", false, "保存", value -> {
+                String before = agentConfig.wakeWord();
+                agentConfig.setWakeWord(value);
+                if (!agentConfig.wakeWord().equals(before) && agentConfig.wakeTemplateCount() > 0) {
+                    agentConfig.clearWakeTemplates();
+                    toast("唤醒词已更新 · 请重新训练 3 次个人唤醒");
+                } else {
+                    toast("唤醒词已更新");
+                }
+                if (agentConfig.wakeEnabled()) startAgentWakeService();
+            }, view -> {
+                if (view instanceof EditText) { ((EditText)view).setText(agentConfig.wakeWord()); ((EditText)view).setSelection(((EditText)view).length()); }
+            });
+        });
+        card.addView(wakeWord, heightWithTop(54, 8));
+
+        int wakeTemplates = agentConfig == null ? 0 : agentConfig.wakeTemplateCount();
+        TextView trainWake = modalButton("训练离线个人唤醒  ·  " + wakeTemplates + "/3", wakeTemplates >= 2);
+        trainWake.setGravity(Gravity.CENTER_VERTICAL); trainWake.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+        trainWake.setOnClickListener(v -> { dismissModalNow(); enrollAgentPersonalWake(); });
+        card.addView(trainWake, heightWithTop(54, 8));
+
+        if (wakeTemplates > 0) {
+            TextView clearWake = modalButton("清除个人唤醒模板", false);
+            clearWake.setGravity(Gravity.CENTER_VERTICAL); clearWake.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+            clearWake.setOnClickListener(v -> {
+                agentConfig.clearWakeTemplates();
+                if (agentConfig.wakeEnabled()) startAgentWakeService();
+                toast("个人唤醒模板已清除 · 将回退系统语音兼容模式");
+                dismissModalNow(); main.postDelayed(this::showAgentSettings, 260L);
+            });
+            card.addView(clearWake, heightWithTop(50, 7));
+        }
+
+        TextView privacy = Ui.text(this, "建议训练 3 次“" + agentConfig.wakeWord() + "”：之后后台唤醒使用本机 AudioRecord + 声学模板匹配，不依赖系统中文语音包；真正的指令转文字会自动尝试多种 Android 识别兼容模式。唤醒模板仅保存在本机。对话与工具结果会发送到你配置的模型端点。", 10.2f, Ui.DIM, false);
+        privacy.setLineSpacing(0f, 1.16f); card.addView(privacy, marginTop(12));
+        TextView done = modalButton("完成", false); done.setOnClickListener(v -> hideModal()); card.addView(done, heightWithTop(52, 10));
         presentModal(card);
     }
 
-    private TextView voiceModeButton(String label, String mode, String currentMode) {
-        boolean selected = mode.equals(currentMode);
-        TextView button = Ui.text(this, label, 11.4f, selected ? Ui.TEXT : Ui.TEXT_2, true);
-        button.setGravity(Gravity.CENTER);
-        button.setClickable(true); button.setFocusable(true);
-        button.setBackground(selected ? Ui.playerControlSurface(Ui.CYAN, 15, this) : Ui.contentSurface(15, this));
-        Ui.applyRipple(button, Color.TRANSPARENT);
-        button.setOnClickListener(v -> {
-            VoiceAssistantContract.prefs(this).edit().putString(VoiceAssistantContract.KEY_RECOGNITION_MODE, mode).apply();
-            if (VoiceAssistantContract.enabled(this)) {
-                try {
-                    Intent reload = VoiceAssistantContract.serviceIntent(this, VoiceAssistantContract.ACTION_RELOAD_ENGINE);
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(reload); else startService(reload);
-                } catch (Exception ignored) { }
-            }
-            dismissModalNow();
-            main.postDelayed(this::showVoiceAssistantSettings, 120L);
+    /** V120 glass guide: independent Dialog keeps unsaved Agent config inputs alive. */
+    private void showAgnesKeyGuide() {
+        final android.app.Dialog guide = new android.app.Dialog(this);
+        LinearLayout glass = Ui.column(this);
+        glass.setPadding(Ui.dp(this, 22), Ui.dp(this, 21), Ui.dp(this, 22), Ui.dp(this, 20));
+        glass.setBackground(Ui.transientGlass(27, this));
+        glass.setElevation(Ui.dp(this, 18));
+
+        LinearLayout titleRow = Ui.row(this);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = Ui.text(this, "Agnes AI · 开始使用", 19f, Ui.TEXT, true);
+        titleRow.addView(heading, new LinearLayout.LayoutParams(0, Ui.dp(this, 40), 1f));
+        TextView close = Ui.text(this, "×", 24f, Ui.TEXT_2, false);
+        close.setGravity(Gravity.CENTER);
+        close.setContentDescription("关闭说明，返回模型配置");
+        close.setBackground(Ui.contentSurface(15, this));
+        titleRow.addView(close, Ui.lp(Ui.dp(this, 40), Ui.dp(this, 40)));
+        close.setOnClickListener(v -> guide.dismiss());
+        glass.addView(titleRow, Ui.lp(-1, Ui.dp(this, 40)));
+        TextView sub = Ui.text(this, "首次使用只需完成以下三步", 12.5f, Ui.TEXT_2, false);
+        glass.addView(sub, marginTop(5));
+
+        String[] steps = {"注册或登录 Agnes AI", "在 API Keys 页面创建并复制密钥", "返回此处粘贴，保存并测试连接"};
+        for (int i = 0; i < steps.length; i++) {
+            LinearLayout line = Ui.row(this);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setPadding(Ui.dp(this, 13), 0, Ui.dp(this, 10), 0);
+            line.setBackground(Ui.contentSurface(17, this));
+            TextView number = Ui.text(this, String.format(java.util.Locale.ROOT, "%02d", i + 1), 13f, Ui.CYAN, true);
+            line.addView(number, Ui.lp(Ui.dp(this, 38), Ui.dp(this, 48)));
+            number.setGravity(Gravity.CENTER_VERTICAL);
+            TextView label = Ui.text(this, steps[i], 12.5f, Ui.TEXT, false);
+            label.setGravity(Gravity.CENTER_VERTICAL);
+            line.addView(label, new LinearLayout.LayoutParams(0, -1, 1f));
+            glass.addView(line, heightWithTop(48, i == 0 ? 18 : 8));
+        }
+        TextView note = Ui.text(this, "密钥只应保存在自己的设备上，请勿公开分享。", 11.5f, Ui.TEXT_2, false);
+        glass.addView(note, marginTop(16));
+
+        TextView open = modalButton("前往 Agnes AI 获取 API Key  ↗", true);
+        open.setContentDescription("在浏览器打开 Agnes AI API 平台");
+        open.setOnClickListener(v -> {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.agnes-ai.com/"))); }
+            catch (android.content.ActivityNotFoundException e) { toast("请在浏览器打开 platform.agnes-ai.com"); }
         });
-        return button;
+        glass.addView(open, heightWithTop(50, 18));
+        TextView back = modalButton("返回配置", false);
+        back.setOnClickListener(v -> guide.dismiss());
+        glass.addView(back, heightWithTop(46, 9));
+
+        guide.setContentView(glass);
+        if (guide.getWindow() != null) {
+            guide.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            guide.getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams attrs = guide.getWindow().getAttributes();
+            attrs.dimAmount = .67f;
+            guide.getWindow().setAttributes(attrs);
+        }
+        guide.show();
+        if (guide.getWindow() != null) {
+            guide.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            guide.getWindow().setLayout(getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 38), -2);
+        }
+        glass.setAlpha(0f); glass.setScaleX(.94f); glass.setScaleY(.94f);
+        glass.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(SpringMotion.sheetDuration()).setInterpolator(SpringMotion.PAGE).start();
+    }
+
+    private EditText agentSettingInput(String hint, String value, boolean password) {
+        EditText e = new EditText(this);
+        e.setHint(hint); e.setText(value == null ? "" : value); e.setTextColor(Ui.TEXT); e.setHintTextColor(Ui.DIM);
+        e.setTextSize(12.3f); e.setSingleLine(true); e.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
+        e.setBackground(Ui.contentSurface(17, this));
+        if (password) e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        return e;
     }
 
     private LinearLayout.LayoutParams heightWithTop(int heightDp, int topDp) {
         LinearLayout.LayoutParams p = Ui.lp(-1, Ui.dp(this, heightDp));
         p.topMargin = Ui.dp(this, topDp);
         return p;
-    }
-
-    private void requestVoiceOfflineModel() {
-        if (Build.VERSION.SDK_INT < 31) { toast("当前 Android 版本没有系统本地语音识别接口"); return; }
-        boolean available;
-        try { available = SpeechRecognizer.isOnDeviceRecognitionAvailable(this); }
-        catch (Throwable ignored) { available = false; }
-        if (!available) { toast("本机没有可用的系统本地语音识别引擎"); return; }
-        if (Build.VERSION.SDK_INT < 33) {
-            toast("请到系统语音设置中下载中文离线语言包");
-            return;
-        }
-        SpeechRecognizer local = null;
-        try {
-            local = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
-            Intent request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            local.triggerModelDownload(request);
-            toast("已请求系统准备中文离线模型");
-            final SpeechRecognizer cleanup = local;
-            main.postDelayed(() -> { try { cleanup.destroy(); } catch (Exception ignored) { } }, 8000L);
-        } catch (Throwable e) {
-            if (local != null) try { local.destroy(); } catch (Exception ignored) { }
-            toast("无法请求离线模型 · 请到系统语音设置中下载中文语言包");
-        }
     }
 
     private void installModalOutsideDismiss() {
@@ -2150,6 +2960,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 velocity[0] = VelocityTracker.obtain();
                 velocity[0].addMovement(e);
                 shell.animate().cancel();
+                Object revealTag = shell.getTag();
+                if (revealTag instanceof ValueAnimator) {
+                    // Clear ownership before cancel(): ValueAnimator dispatches onAnimationEnd after
+                    // onAnimationCancel, so the reveal listener must not snap the Sheet to its final
+                    // pose while the finger is taking control.
+                    shell.setTag(null);
+                    ((ValueAnimator) revealTag).cancel();
+                }
                 if (shell.getParent() != null) shell.getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
             }
@@ -2253,6 +3071,71 @@ public final class MainActivity extends Activity implements PlaybackService.List
         return card;
     }
 
+    /**
+     * Shared V92.9.21 bottom-Sheet entrance. Every bottom-origin modal uses the same visible
+     * slow -> fast -> slow growth, then one deliberately small rebound before exact settle.
+     * The animator is stored in the shell's ordinary tag so the drag grab-zone can cancel it and
+     * immediately hand presentation to the finger without any framework keyed-tag crash path.
+     */
+    private void startBottomSheetReveal(FrameLayout shell) {
+        if (shell == null) return;
+        shell.animate().cancel();
+        Object oldTag = shell.getTag();
+        if (oldTag instanceof ValueAnimator) ((ValueAnimator) oldTag).cancel();
+        shell.setTag(null);
+
+        if (SpringMotion.isReducedMotion()) {
+            shell.setPivotY(0f);
+            shell.setTranslationY(Ui.dp(this, 18));
+            shell.setScaleX(.992f); shell.setScaleY(.992f); shell.setAlpha(.90f);
+            shell.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                    .setInterpolator(SpringMotion.TAB_PAGE).setDuration(SpringMotion.sheetDuration()).start();
+            return;
+        }
+
+        // Establish a hidden/low-energy first pose immediately. The real bottom pivot and travel
+        // distance are resolved after layout so compact and tall Sheets share one physical grammar.
+        shell.setTranslationY(Ui.dp(this, 54));
+        shell.setScaleX(.988f); shell.setScaleY(.865f); shell.setAlpha(.72f);
+        shell.post(() -> {
+            if (shell.getParent() == null) return;
+            final float height = Math.max(Ui.dp(this, 140), shell.getHeight());
+            shell.setPivotX(shell.getWidth() * .5f);
+            shell.setPivotY(shell.getHeight());
+            final float startY = Math.max(Ui.dp(this, 52), Math.min(Ui.dp(this, 92), height * .16f));
+            final float startScaleY = height > Ui.dp(this, 420) ? .835f : .875f;
+            shell.setTranslationY(startY);
+            shell.setScaleX(.988f); shell.setScaleY(startScaleY); shell.setAlpha(.72f);
+
+            ValueAnimator reveal = ValueAnimator.ofFloat(0f, 1f);
+            reveal.setDuration(SpringMotion.bottomSheetRevealDuration());
+            reveal.setInterpolator(input -> input);
+            reveal.addUpdateListener(a -> {
+                float t = (Float) a.getAnimatedValue();
+                float motion = SpringMotion.bottomSheetRevealProgress(t);
+                float fadeT = Math.min(1f, t / .50f);
+                float fade = fadeT * fadeT * (3f - 2f * fadeT);
+                shell.setTranslationY(startY * (1f - motion));
+                shell.setScaleY(startScaleY + (1f - startScaleY) * motion);
+                shell.setScaleX(.988f + .012f * Math.min(1f, motion));
+                shell.setAlpha(.72f + .28f * fade);
+            });
+            reveal.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animation) {
+                    if (shell.getTag() != reveal) return;
+                    shell.setTranslationY(0f);
+                    shell.setScaleX(1f); shell.setScaleY(1f); shell.setAlpha(1f);
+                    shell.setTag(null);
+                }
+                @Override public void onAnimationCancel(android.animation.Animator animation) {
+                    if (shell.getTag() == reveal) shell.setTag(null);
+                }
+            });
+            shell.setTag(reveal);
+            reveal.start();
+        });
+    }
+
     private void presentModal(View card) {
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
@@ -2262,7 +3145,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         installModalOutsideDismiss();
         card.setOnClickListener(v -> {});
 
-        // V92: even compact bottom sheets share the same direct-manipulation physics as tall sheets.
         FrameLayout shell = new FrameLayout(this);
         shell.setClipChildren(false); shell.setClipToPadding(false);
         shell.addView(card, Ui.frame(-1, -2, Gravity.BOTTOM));
@@ -2270,14 +3152,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout.LayoutParams cp = Ui.frame(-1, -2, Gravity.BOTTOM);
         Ui.margins(cp, 14, 0, 14, 16, this);
         modalOverlay.addView(shell, cp);
-        shell.setTranslationY(Ui.dp(this, 28));
-        shell.setScaleX(.985f); shell.setScaleY(.985f); shell.setAlpha(.94f);
         modalOverlay.animate().alpha(1f).setDuration(SpringMotion.fadeDuration()).start();
-        shell.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                .setInterpolator(SpringMotion.SOFT).setDuration(SpringMotion.sheetDuration()).start();
+        startBottomSheetReveal(shell);
     }
 
     private void presentFractionModal(View card, float fraction) {
+        presentFractionModal(card, fraction, true);
+    }
+
+    private void presentFractionModal(View card, float fraction, boolean growFromBottom) {
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.bringToFront();
@@ -2295,11 +3178,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout.LayoutParams cp = Ui.frame(-1, height, Gravity.BOTTOM);
         Ui.margins(cp, 10, 0, 10, 8, this);
         modalOverlay.addView(shell, cp);
-        shell.setTranslationY(Ui.dp(this, 30));
-        shell.setScaleX(.985f); shell.setScaleY(.985f); shell.setAlpha(.94f);
         modalOverlay.animate().alpha(1f).setDuration(SpringMotion.fadeDuration()).start();
-        shell.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-                .setInterpolator(SpringMotion.SOFT).setDuration(SpringMotion.sheetDuration()).start();
+
+        // V92.9.21: all bottom-origin Sheets now share the same staged physical reveal. The legacy
+        // growFromBottom flag remains only for source compatibility with the queue call site.
+        startBottomSheetReveal(shell);
     }
 
     private TextView modalButton(String label, boolean primary) {
@@ -2378,8 +3261,126 @@ public final class MainActivity extends Activity implements PlaybackService.List
         card.animate().scaleX(1f).scaleY(1f).setDuration(180).start();
     }
 
+    /** FMV-SEG-RUBBER-001: small sliding/rubber mode thumb in current-track MORE sheet. */
+    private FrameLayout listeningModeCapsule() {
+        final FrameLayout shell = new FrameLayout(this);
+        shell.setBackground(Ui.contentSurface(17, this));
+        shell.setContentDescription("切换常规与沉浸听歌模式");
+        final int cell = Ui.dp(this, 56);
+        final FrameLayout thumb = new FrameLayout(this);
+        thumb.setBackground(Ui.round(0x7545809c, 16, this));
+        FrameLayout.LayoutParams thumbLp = Ui.frame(cell, Ui.dp(this, 31), Gravity.START | Gravity.CENTER_VERTICAL);
+        thumbLp.leftMargin = Ui.dp(this, 2);
+        shell.addView(thumb, thumbLp);
+        boolean isImmersive = agentIsImmersiveMode();
+        thumb.setTranslationX(isImmersive ? cell : 0f);
+        IconView normal = new IconView(this, IconView.Type.MUSIC, Ui.TEXT);
+        IconView immersive = new IconView(this, IconView.Type.SPARK, Ui.CYAN);
+        shell.addView(normal, Ui.frame(Ui.dp(this, 24), Ui.dp(this, 24), Gravity.START | Gravity.CENTER_VERTICAL));
+        FrameLayout.LayoutParams nlp = (FrameLayout.LayoutParams) normal.getLayoutParams();
+        nlp.leftMargin = Ui.dp(this, 18); normal.setLayoutParams(nlp);
+        shell.addView(immersive, Ui.frame(Ui.dp(this, 24), Ui.dp(this, 24), Gravity.END | Gravity.CENTER_VERTICAL));
+        FrameLayout.LayoutParams ilp = (FrameLayout.LayoutParams) immersive.getLayoutParams();
+        ilp.rightMargin = Ui.dp(this, 18); immersive.setLayoutParams(ilp);
+        shell.setOnClickListener(v -> {
+            boolean targetImmersive = !agentIsImmersiveMode();
+            if (playback != null) playback.setImmersiveMode(targetImmersive);
+            else {
+                // Service may be connecting: persist desired mode for onCreate restore.
+                getSharedPreferences(PlaybackService.LISTENING_MODE_PREFS, MODE_PRIVATE)
+                        .edit().putBoolean("enabled", targetImmersive).apply();
+            }
+            float start = thumb.getTranslationX();
+            float finish = targetImmersive ? cell : 0f;
+            thumb.animate().cancel();
+            Object running = shell.getTag();
+            if (running instanceof ValueAnimator) ((ValueAnimator)running).cancel();
+            // Directional stretch + settling squash. Interruption always restarts
+            // from the current position instead of snapping to an old animation.
+            ValueAnimator motion = ValueAnimator.ofFloat(start, finish);
+            motion.setDuration(SpringMotion.isReducedMotion() ? 90L : 330L);
+            motion.setInterpolator(SpringMotion.TAB_PAGE);
+            motion.addUpdateListener(a -> {
+                float t = a.getAnimatedFraction();
+                float wave = (float) Math.sin(Math.PI * t);
+                thumb.setTranslationX((Float)a.getAnimatedValue());
+                thumb.setScaleX(SpringMotion.isReducedMotion() ? 1f : 1f + .18f * wave);
+                thumb.setScaleY(SpringMotion.isReducedMotion() ? 1f : 1f - .07f * wave);
+            });
+            motion.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animation) {
+                    thumb.animate().scaleX(1f).scaleY(1f).setDuration(120L).start();
+                }
+            });
+            shell.setTag(motion);
+            motion.start();
+            immersive.setIconColor(targetImmersive ? Ui.CYAN : Ui.TEXT_2);
+            normal.setIconColor(targetImmersive ? Ui.TEXT_2 : Ui.CYAN);
+            shell.setContentDescription(targetImmersive ? "沉浸模式，" + selectedImmersiveTimeoutSeconds() + "秒无声跳过" : "常规模式，完整检索当前歌曲");
+            shell.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            // V121 explicit mode feedback: the mode thumb alone is too subtle.
+            showListeningModeFeedback(targetImmersive);
+        });
+        normal.setIconColor(isImmersive ? Ui.TEXT_2 : Ui.CYAN);
+        immersive.setIconColor(isImmersive ? Ui.CYAN : Ui.TEXT_2);
+        return shell;
+    }
+
+    private int selectedImmersiveTimeoutSeconds() {
+        return playback != null ? playback.getImmersiveTimeoutSeconds()
+                : PlaybackService.storedImmersiveTimeoutSeconds(this);
+    }
+
+    /** Only a listening policy; it never changes or resets the normal source matrix. */
+    private void showImmersiveTimeoutPicker() {
+        final int active = selectedImmersiveTimeoutSeconds();
+        int[] presets = {5, 10, 15, 20};
+        String[] options = new String[presets.length];
+        for (int i = 0; i < presets.length; i++) {
+            options[i] = presets[i] + " 秒" + (presets[i] == active ? "  · 当前" : "");
+        }
+        showGlassOptions("沉浸模式等待时间", "仅沉浸模式生效 · 未加载成功时自动切歌，不计作播放失败", options, which -> {
+            if (which < 0 || which >= presets.length) return;
+            int seconds = presets[which];
+            // Persist even if the playback service has not bound to the Activity yet.
+            getSharedPreferences(PlaybackService.LISTENING_MODE_PREFS, MODE_PRIVATE)
+                    .edit().putInt("timeout_seconds", seconds).apply();
+            if (playback != null) playback.setImmersiveTimeoutSeconds(seconds);
+            showModeToast("沉浸等待调整为 " + seconds + " 秒 · 超时自动跳过", Ui.CYAN);
+        });
+    }
+
     private void showGlassOptions(String title, String subtitle, String[] items, OptionAction action) {
+        showGlassOptions(title, subtitle, items, action, false);
+    }
+
+    private void showGlassOptions(String title, String subtitle, String[] items, OptionAction action, boolean listeningModeSelector) {
         LinearLayout card=modalCard(title,subtitle);
+        if (listeningModeSelector) {
+            // Only the full-player MORE sheet owns this tiny, independent toggle.
+            card.removeViewAt(0);
+            FrameLayout header = new FrameLayout(this);
+            TextView songName = Ui.text(this, title, 17.6f, Ui.TEXT, true);
+            songName.setGravity(Gravity.CENTER_VERTICAL);
+            songName.setSingleLine(true); songName.setEllipsize(TextUtils.TruncateAt.END);
+            FrameLayout.LayoutParams nameLp = Ui.frame(-1, Ui.dp(this, 38), Gravity.START);
+            nameLp.rightMargin = Ui.dp(this, 121);
+            header.addView(songName, nameLp);
+            FrameLayout toggle = listeningModeCapsule();
+            header.addView(toggle, Ui.frame(Ui.dp(this, 116), Ui.dp(this, 35), Gravity.END | Gravity.CENTER_VERTICAL));
+            card.addView(header, 0, Ui.lp(-1, Ui.dp(this, 38)));
+            // One setting row scoped to the full player MORE sheet, not a global control.
+            TextView budget = Ui.text(this, "沉浸等待时间  ·  " + selectedImmersiveTimeoutSeconds() + " 秒   ›", 13.5f, Ui.TEXT, true);
+            budget.setGravity(Gravity.CENTER_VERTICAL);
+            budget.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
+            budget.setBackground(Ui.glass(94, 16, 18, this));
+            Ui.applyRipple(budget, Color.TRANSPARENT);
+            budget.setContentDescription("设置沉浸模式等待时间：5、10、15、20秒");
+            LinearLayout.LayoutParams blp = Ui.lp(-1, Ui.dp(this, 48));
+            blp.topMargin = Ui.dp(this, 8);
+            card.addView(budget, blp);
+            budget.setOnClickListener(v -> { dismissModalNow(); showImmersiveTimeoutPicker(); });
+        }
         for(int i=0;i<items.length;i++){
             final int idx=i;
             TextView row=Ui.text(this,items[i],13.5f,Ui.TEXT,true); row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2945,7 +3946,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         hero.setBackground(Ui.tintedGlass(heroTint, 20, this));
         LinearLayout heroHead = Ui.row(this); heroHead.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout heroCopy = Ui.column(this);
-        heroCopy.addView(Ui.text(this, x.maturity >= 75 ? "画像已经比较成熟" : x.maturity >= 35 ? "Lunaxy 正在形成你的口味" : "正在认识你的音乐偏好", 16f, Ui.TEXT, true), Ui.lp(-1, Ui.dp(this, 28)));
+        heroCopy.addView(Ui.text(this, x.maturity >= 75 ? "画像数据较为充足" : x.maturity >= 35 ? "Lunaxy 正在形成你的口味" : "正在认识你的音乐偏好", 16f, Ui.TEXT, true), Ui.lp(-1, Ui.dp(this, 28)));
         heroCopy.addView(Ui.text(this, "已认识 " + x.learnedTracks + " 首歌 · 长短期画像持续更新", 10.7f, Ui.TEXT_2, false), Ui.lp(-1, Ui.dp(this, 22)));
         heroHead.addView(heroCopy, new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1f));
         TextView maturityValue = Ui.text(this, x.maturity + "%", 24f, heroTint, true);
@@ -3132,7 +4133,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void renderPersonalizationRecommendations(LinearLayout host, RecommendationEngine.PersonalizationInsights x) {
         host.addView(recommendationInsightCard("每日推荐", "发现优先 · 当天稳定", x.daily, Ui.PURPLE), marginTop(6));
         host.addView(recommendationInsightCard("私人电台", "Session 优先 · 每次动态重算", x.privateRadio, Ui.CYAN), marginTop(10));
-        TextView note = Ui.text(this, "“没听过”会同时检查收藏、歌单、最近播放和 Personalization 数据库里的历史歌曲；有足够候选时，日推会优先保留较高陌生歌曲比例，私人电台则更保守。", 10.7f, Ui.TEXT_2, false);
+        TextView note = Ui.text(this, "日推与私人雷达只展示未听过的候选，收藏和歌单只用于学习口味。歌曲数不足时不会用旧歌凑数；节奏和律动需要真实音频特征才能可靠识别。", 10.7f, Ui.TEXT_2, false);
         note.setLineSpacing(0f, 1.12f); host.addView(note, marginTop(14));
     }
 
@@ -3543,6 +4544,29 @@ public final class MainActivity extends Activity implements PlaybackService.List
         return measured.width() >= 2f && measured.height() >= 2f ? measured : new RectF(fallback);
     }
 
+    private void isolatePlaylistSourceCard(View root) {
+        restorePlaylistSourceViews();
+        // Preserve only the ancestor path to the tapped card while destination layout settles.
+        // INVISIBLE retains geometry/scroll position, including on a cancelled transition.
+        View branch = playlistHeroSourceRow;
+        while (branch != null && branch != root && branch.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) branch.getParent();
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View sibling = parent.getChildAt(i);
+                if (sibling != branch && sibling.getVisibility() == View.VISIBLE) {
+                    playlistSourceHiddenViews.add(sibling);
+                    sibling.setVisibility(View.INVISIBLE);
+                }
+            }
+            branch = parent;
+        }
+    }
+
+    private void restorePlaylistSourceViews() {
+        for (View view : playlistSourceHiddenViews) view.setVisibility(View.VISIBLE);
+        playlistSourceHiddenViews.clear();
+    }
+
     private void startPlaylistSharedTransition(View outgoing, View incoming, boolean push) {
         PlaylistHeroSnapshot snapshot = playlistHeroSnapshot;
         if (snapshot == null || outgoing == null || incoming == null || pageHost == null || appRoot == null) {
@@ -3574,6 +4598,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         pendingPlaylistHeroPop = false;
 
         if (push) {
+            isolatePlaylistSourceCard(outgoing);
             pageHost.addView(incoming);
             incoming.bringToFront();
             incoming.setClipBounds(null);
@@ -3584,7 +4609,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             // Root lives below the outgoing detail.  The reverse path reuses the same shared-object
             // progress rather than revealing a second full page from an edge.
             pageHost.addView(incoming, 0);
-            incoming.setAlpha(.12f);
+            incoming.setAlpha(0f);
+            incoming.setVisibility(View.INVISIBLE);
             outgoing.bringToFront();
         }
 
@@ -3655,6 +4681,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (activePlaylistHeroCard != null) activePlaylistHeroCard.setAlpha(0f);
             if (listRow != null) listRow.setAlpha(0f);
 
+            // The proxy now owns the card. Hide the source page in the SAME display turn,
+            // including its backgrounds; never leave a faint library beneath the detail.
+            View root = push ? outgoing : incoming;
+            root.setVisibility(View.INVISIBLE);
+            root.setAlpha(0f);
+            root.setLayerType(View.LAYER_TYPE_NONE, null);
+
             // The shared element owns the attention. Dense page content uses a non-alpha curtain so
             // old/new text never double-exposes while the card expands or contracts.
             activePlaylistSharedProgress = push ? 0f : 1f;
@@ -3676,6 +4709,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         outgoing.setClipBounds(null);
         incoming.setClipBounds(null);
         outgoing.setAlpha(1f); incoming.setAlpha(1f);
+        outgoing.setVisibility(View.VISIBLE); incoming.setVisibility(View.VISIBLE);
         outgoing.setTranslationX(0f); incoming.setTranslationX(0f);
         outgoing.setLayerType(View.LAYER_TYPE_NONE, null);
         incoming.setLayerType(View.LAYER_TYPE_NONE, null);
@@ -3725,14 +4759,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
         View incoming = activePlaylistTransitionIncoming;
         if (outgoing == null || incoming == null) return;
 
-        // The source library and detail page never cross-fade as two complete screens.  Instead the
-        // source recedes while individual detail elements arrive after the shared card is already
-        // moving.  This is what makes the transition readable even when destination data is late.
-        float rootExit = playlistStage(p, .16f, .78f);
         View root = activePlaylistTransitionPush ? outgoing : incoming;
         View detail = activePlaylistTransitionPush ? incoming : outgoing;
-        root.setAlpha(1f - .88f * rootExit);
-        root.setTranslationX(-Ui.dp(this, 20) * rootExit);
+        // Push: only the shared card survives. Pop: restore the library near the landing,
+        // after detail chrome has disappeared, so transparent surfaces never double-expose.
+        root.setAlpha(activePlaylistTransitionPush ? 0f : 1f - playlistStage(p, 0f, .22f));
+        root.setVisibility(root.getAlpha() == 0f ? View.INVISIBLE : View.VISIBLE);
+        root.setTranslationX(0f);
         detail.setAlpha(1f);
         detail.setTranslationX(0f);
         detail.setClipBounds(null);
@@ -3753,6 +4786,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             incoming.setTranslationX(0f);
             outgoing.setTranslationX(0f);
             if (outgoing.getParent() == pageHost) pageHost.removeView(outgoing);
+            outgoing.setVisibility(View.VISIBLE);
+            outgoing.setAlpha(1f);
             if (activePlaylistHeroCard != null) activePlaylistHeroCard.setAlpha(1f);
             if (playlistHeroSourceRow != null) playlistHeroSourceRow.setAlpha(1f);
             resetPlaylistDetailTransitionViews();
@@ -3774,6 +4809,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (detail.getParent() == pageHost) pageHost.removeView(detail);
             if (root.getParent() != pageHost) pageHost.addView(root);
             root.setLayerType(View.LAYER_TYPE_NONE, null);
+            root.setVisibility(View.VISIBLE);
             detail.setLayerType(View.LAYER_TYPE_NONE, null);
             if (playlistHeroSourceRow != null) playlistHeroSourceRow.setAlpha(1f);
             if (playlistHeroReturnRow != null) playlistHeroReturnRow.setAlpha(1f);
@@ -3797,6 +4833,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void clearPlaylistSharedOverlay(boolean nextFrame) {
+        restorePlaylistSourceViews();
         final PlaylistHeroMorphView morph = activePlaylistHeroMorph;
         activePlaylistHeroMorph = null;
         activePlaylistTransitionOutgoing = null;
@@ -3812,7 +4849,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private View buildCurrentPageNow() {
+        // Never expose empty-library edit actions while the authoritative snapshot is loading.
+        if (!libraryBootstrapReady && (tab != 0 || openPlaylist != null || openSmartCollection != null || offlinePlaylistOpen))
+            return navigationSkeletonPage(tab, openPlaylist != null || openSmartCollection != null || offlinePlaylistOpen ? 1 : 0);
         if (offlinePlaylistOpen) return offlinePlaylistPage();
+        if (openSmartCollection != null && "private".equals(openSmartCollection.kind)) return privateRadioDeckPage();
         if (openSmartCollection != null) return smartCollectionPage(openSmartCollection);
         if (openPlaylist != null) return playlistDetailPage(openPlaylist);
         if (searchAllResultsOpen && tab == 1) return searchAllResultsPage();
@@ -3831,7 +4872,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (targetDepth > 0) return true;
         if (targetTab == 2) return playlists != null && playlists.size() > 18;
         if (targetTab == 3) return favorites != null && favorites.size() > 72;
-        if (targetTab == 0) return (history != null && history.size() > 72) || (playlists != null && playlists.size() > 28);
+        if (targetTab == 0) return false;
         return false;
     }
 
@@ -3917,7 +4958,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 && playlistHeroSnapshot != null
                 && (pendingPlaylistHeroPush || pendingPlaylistHeroPop)
                 && tab == 2;
-        boolean deferNavigation = (lateralNavigation || depthNavigation)
+        boolean deferNavigation = startupComplete && (lateralNavigation || depthNavigation)
                 && !playlistSharedNavigation
                 && shouldDeferNavigationPage(tab, nextDepth);
         View page = deferNavigation
@@ -3992,6 +5033,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         lastRenderedMotionTab = tab;
         lastRenderedMotionDepth = nextDepth;
         updatePlaylistLocateButtonVisibility();
+        syncPrivateRadioChrome();
         restoreRootTabContext(page, tab, nextDepth);
         if (renderingHomeRoot && restoreHomePosition && page instanceof ScrollView) {
             final ScrollView homeScroll = (ScrollView) page;
@@ -4028,11 +5070,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void closeSmartCollectionToHome() {
+        // Remove the private radio overlay before rebuilding the ordinary page.
+        if (privateRadioDeckView != null && privateRadioDeckView.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup)privateRadioDeckView.getParent()).removeView(privateRadioDeckView);
+            privateRadioDeckView = null;
+        }
         openSmartCollection = null;
         tab = 0;
         restoreHomePosition = true;
         refreshNav();
         renderTab();
+        syncPrivateRadioChrome();
     }
 
     private void closePlaylistToLibrary() {
@@ -4171,47 +5219,179 @@ public final class MainActivity extends Activity implements PlaybackService.List
         body.addView(quick, Ui.lp(-1, Ui.dp(this, 54)));
 
         // V90: remove the permanent Smart Source card. Engine diagnostics live behind the title action.
-        List<Song> recent = history.subList(0, Math.min(10, history.size()));
-        View recentHeader = history.isEmpty()
-                ? sectionHeader("最近播放", "")
-                : sectionHeaderAction("最近播放", "全部播放", this::openRecentHistory);
-        onboardingRecentTarget = recentHeader;
-        body.addView(recentHeader, marginTop(18));
-        if (history.isEmpty()) {
-            body.addView(compactEmpty("播放过的歌曲会出现在这里"), marginTop(7));
-        } else {
-            body.addView(recentCarousel(recent), marginTop(8));
-        }
+        homeRecentSection = Ui.column(this);
+        body.addView(homeRecentSection, Ui.lp(-1, -2));
+        populateHomeRecentSection();
 
         View recommendationHeader = recommendationSectionHeader();
         onboardingRecommendationTarget = recommendationHeader;
         body.addView(recommendationHeader, marginTop(10));
         body.addView(recommendationCarousel(), marginTop(7));
 
-        if (!playlists.isEmpty()) {
-            body.addView(sectionHeader("最近导入", "歌单"), marginTop(24));
-            for (int i = 0; i < Math.min(3, playlists.size()); i++) body.addView(playlistCard(playlists.get(i)), marginTop(8));
-        }
+        homeImportedSection = Ui.column(this);
+        body.addView(homeImportedSection, Ui.lp(-1, -2));
+        populateHomeImportedSection();
 
         // V92.9.5: one quiet top-right hub owns secondary Home utilities. It grows vertically
         // from the touched source, so microphone and engine diagnostics do not crowd Search.
         FluidToolDock homeTools = new FluidToolDock(this, FluidToolDock.Direction.DOWN,
-                IconView.Type.GRID, Ui.CYAN, "首页工具，点击展开语音与引擎矩阵");
-        FrameLayout voiceTool = homeTools.addAction(IconView.Type.MIC,
-                VoiceAssistantContract.enabled(this) ? Ui.CYAN : Ui.PURPLE,
-                VoiceAssistantContract.enabled(this) ? "Lunaxy Voice，立即聆听" : "Lunaxy Voice 设置",
-                () -> { if (VoiceAssistantContract.enabled(this)) startVoiceAssistant(true); else showVoiceAssistantSettings(); });
-        voiceTool.setOnLongClickListener(v -> {
-            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-            showVoiceAssistantSettings();
-            return true;
-        });
+                IconView.Type.GRID, Ui.CYAN, "首页工具，点击展开引擎矩阵");
         FrameLayout engineTool = homeTools.addAction(IconView.Type.SCAN, Ui.CYAN, "引擎矩阵",
                 () -> showEngineMatrixCenter(0));
         onboardingSourceTarget = homeTools.hubView();
         View page = pageScaffold(greetingTitle(), "", body, homeTools, true);
         onboardingHomeScroll = page instanceof ScrollView ? (ScrollView) page : null;
         return page;
+    }
+
+    private void populateHomeRecentSection() {
+        if (homeRecentSection == null) return;
+        homeRecentSection.removeAllViews();
+        View header = !libraryBootstrapReady || history.isEmpty()
+                ? sectionHeader("最近播放", "")
+                : sectionHeaderAction("最近播放", "全部播放", this::openRecentHistory);
+        onboardingRecentTarget = header;
+        homeRecentSection.addView(header, marginTop(18));
+        if (!libraryBootstrapReady) {
+            // Reserve the carousel's actual height so hydration cannot push the page down. The
+            // cold-start placeholder is intentionally text-free: one rotating orbital arrow owns
+            // the center, then the resolved content reveals outward from that exact origin.
+            LinearLayout.LayoutParams slot = Ui.lp(-1, Ui.dp(this, 182));
+            slot.topMargin = Ui.dp(this, 8);
+            homeRecentSection.addView(startupRecentLoadingCard(), slot);
+        } else if (history.isEmpty()) {
+            LinearLayout.LayoutParams slot = Ui.lp(-1, Ui.dp(this, 182));
+            slot.topMargin = Ui.dp(this, 8);
+            homeRecentSection.addView(compactEmpty("播放过的歌曲会出现在这里"), slot);
+        } else {
+            homeRecentSection.addView(recentCarousel(history.subList(0, Math.min(10, history.size()))), marginTop(8));
+        }
+    }
+
+    private View startupRecentLoadingCard() {
+        FrameLayout card = new FrameLayout(this);
+        card.setBackground(Ui.glass(92, 17, 16, this));
+
+        // FMV-STATUS-001: the center mark owns the entire bootstrap lifecycle.  It begins as one
+        // indeterminate progress arc and, when Library hydration resolves, draws a check in the
+        // same geometry before the real recent surface grows out from that exact origin.
+        FrameLayout orbit = new FrameLayout(this);
+        orbit.setBackground(Ui.tintedGlass(Ui.CYAN, 26, this));
+        LifecycleStatusView status = new LifecycleStatusView(this, Ui.CYAN);
+        status.setDoneColor(Ui.CYAN);
+        status.setAccessibilityLabel("最近播放");
+        status.setRunningIndeterminate();
+        homeRecentBootstrapStatus = status;
+        orbit.addView(status, Ui.frame(Ui.dp(this, 34), Ui.dp(this, 34), Gravity.CENTER));
+        card.addView(orbit, Ui.frame(Ui.dp(this, 52), Ui.dp(this, 52), Gravity.CENTER));
+        return card;
+    }
+
+    /**
+     * V92.9.16: the bootstrap loader does not disappear into a second mechanical refresh. The
+     * resolved recent-played surface grows from the loading orbit's circumference, preserving the
+     * user's spatial focus while the already-mounted Home page stays completely still.
+     */
+    private void revealHydratedHomeRecentContent() {
+        if (homeRecentSection == null || homeRecentSection.getChildCount() < 2) return;
+        View content = homeRecentSection.getChildAt(1);
+        if (content == null || SpringMotion.isReducedMotion()) return;
+        content.animate().cancel();
+        content.setAlpha(1f);
+        content.setScaleX(1f);
+        content.setScaleY(1f);
+        content.setVisibility(View.INVISIBLE);
+        content.post(() -> {
+            if (!content.isAttachedToWindow() || content.getWidth() <= 0 || content.getHeight() <= 0) {
+                content.setVisibility(View.VISIBLE);
+                return;
+            }
+            int cx = content.getWidth() / 2;
+            int cy = content.getHeight() / 2;
+            float startRadius = Ui.dp(this, 26);
+            float endRadius = (float) Math.hypot(Math.max(cx, content.getWidth() - cx),
+                    Math.max(cy, content.getHeight() - cy));
+            content.setVisibility(View.VISIBLE);
+            content.setAlpha(.88f);
+            content.setScaleX(.985f);
+            content.setScaleY(.985f);
+            android.animation.Animator reveal = android.view.ViewAnimationUtils.createCircularReveal(
+                    content, cx, cy, startRadius, endRadius);
+            reveal.setDuration(620L);
+            reveal.setInterpolator(new DecelerateInterpolator(1.18f));
+            reveal.start();
+            content.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                    .setDuration(520L).setInterpolator(SpringMotion.SOFT).start();
+        });
+    }
+
+    private void populateHomeImportedSection() {
+        if (homeImportedSection == null) return;
+        homeImportedSection.removeAllViews();
+        if (!libraryBootstrapReady || playlists.isEmpty()) return;
+        homeImportedSection.addView(sectionHeader("最近导入", "歌单"), marginTop(24));
+        for (int i = 0; i < Math.min(3, playlists.size()); i++)
+            homeImportedSection.addView(playlistCard(playlists.get(i)), marginTop(8));
+    }
+
+    private void hydrateStartupHomeSections() {
+        boolean home = tab == 0 && openPlaylist == null && openSmartCollection == null && !offlinePlaylistOpen;
+        if (!home) {
+            // The user may have selected a tab while local data was loading. Replace its loading
+            // content once, honoring the current destination rather than jumping back to Home.
+            suppressNextPageAnimation = true;
+            renderTab();
+            return;
+        }
+        if (homeRecentSection == null || !homeRecentSection.isAttachedToWindow()) return;
+
+        LifecycleStatusView status = homeRecentBootstrapStatus;
+        if (!homeRecentHydrationPending && status != null && status.isAttachedToWindow()
+                && !SpringMotion.isReducedMotion()) {
+            homeRecentHydrationPending = true;
+            status.setDone(true);
+            // FMV-STATUS-001 draws the terminal glyph after a short delay. Keep the mark on screen
+            // just long enough to read the completion, then hand the same center point to the
+            // existing circular reveal instead of popping from spinner -> content.
+            main.postDelayed(() -> {
+                homeRecentHydrationPending = false;
+                if (tab != 0 || openPlaylist != null || openSmartCollection != null || offlinePlaylistOpen
+                        || homeRecentSection == null || !homeRecentSection.isAttachedToWindow()) return;
+                commitHydratedHomeSections();
+            }, 300L);
+            return;
+        }
+        commitHydratedHomeSections();
+    }
+
+    private void commitHydratedHomeSections() {
+        populateHomeRecentSection();
+        homeRecentBootstrapStatus = null;
+        populateHomeImportedSection();
+        revealHydratedHomeRecentContent();
+        growHydratedHomeChildren(homeImportedSection);
+        TextView quote = homeLyricQuoteView;
+        stopHomeLyricQuoteTicker();
+        startHomeLyricQuoteTicker(quote);
+    }
+
+    private void growHydratedHomeChildren(ViewGroup section) {
+        if (section == null || SpringMotion.isReducedMotion()) return;
+        for (int i = 0; i < section.getChildCount(); i++) {
+            View child = section.getChildAt(i);
+            child.setAlpha(0f);
+            child.setScaleX(.96f); child.setScaleY(.96f);
+            child.setTranslationY(Ui.dp(this, 8));
+            child.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                    .setStartDelay(Math.min(i, 3) * 25L).setDuration(260L)
+                    .setInterpolator(SpringMotion.SOFT).start();
+        }
+    }
+
+    private void refreshHomeRecentFromPlayback() {
+        if (homeRecentSection == null || !homeRecentSection.isAttachedToWindow()) return;
+        populateHomeRecentSection();
+        growHydratedHomeChildren(homeRecentSection);
     }
 
     private void maybeStartOnboarding() {
@@ -4255,7 +5435,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             case 3:
                 target = onboardingRecommendationTarget;
                 title = "推荐会越来越贴近你";
-                body = "每日推荐、私人电台和天气电台会结合你的收藏、歌单、播放习惯与时间天气生成。";
+                body = "日推与私人雷达用收藏、歌单和听歌行为学习口味，但只推荐未听过的新歌。无法确认 BPM 和律动时不会伪造标签。";
                 break;
             default:
                 target = navBar;
@@ -4405,9 +5585,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
         homeLyricQuotes.clear();
         if (target == null) return;
         target.setText("正在从你的音乐里找一句歌词…");
-        collectCachedHomeLyricQuotes(homeLyricQuotes, 28);
-        java.util.Collections.shuffle(homeLyricQuotes);
-        if (!homeLyricQuotes.isEmpty()) target.setText("“" + homeLyricQuotes.get(0) + "”");
+        if (!libraryBootstrapReady) return;
+        List<Song> quoteCandidates = new ArrayList<>(homeQuoteSongCandidates().values());
+        io.submit(() -> {
+            List<String> cachedQuotes = new ArrayList<>();
+            collectCachedHomeLyricQuotes(cachedQuotes, quoteCandidates, 28);
+            java.util.Collections.shuffle(cachedQuotes);
+            main.post(() -> {
+                if (generation != homeLyricQuoteGeneration || homeLyricQuoteView != target || isDestroyed()) return;
+                homeLyricQuotes.addAll(cachedQuotes);
+                if (!homeLyricQuotes.isEmpty()) target.setText("“" + homeLyricQuotes.get(0) + "”");
+                prefetchHomeLyricQuotes(generation, target);
+            });
+        });
 
         homeLyricQuoteTicker = new Runnable() {
             @Override public void run() {
@@ -4426,7 +5616,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
         };
         main.postDelayed(homeLyricQuoteTicker, 5000L);
-        prefetchHomeLyricQuotes(generation, target);
     }
 
     private void stopHomeLyricQuoteTicker() {
@@ -4436,9 +5625,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         homeLyricQuoteView = null;
     }
 
-    private void collectCachedHomeLyricQuotes(List<String> out, int max) {
+    private void collectCachedHomeLyricQuotes(List<String> out, List<Song> candidates, int max) {
         if (out == null || lyricCache == null || max <= 0) return;
-        List<Song> candidates = new ArrayList<>(homeQuoteSongCandidates().values());
         java.util.Collections.shuffle(candidates);
         int scan = Math.min(160, candidates.size());
         for (int i = 0; i < scan; i++) {
@@ -4998,7 +6186,21 @@ public final class MainActivity extends Activity implements PlaybackService.List
         renderTab();
     }
 
-    private void openDailyRecommendations() {
+    /** Lean R13 four-provider catalog verification, without mutating Agent chat link state. */
+    private List<Song> similarTrackCatalogSearch(String query, int count) {
+        Map<String,List<Song>> providers = agentSearchFourSources(query, 8, 5000L);
+        return SearchRanker.mergeAndRank(query, providers, Math.max(1, Math.min(12, count)));
+    }
+
+    private synchronized FavoriteTrackRadioV97 favoriteRadioV97() {
+        if (favoriteRadioV97 == null) favoriteRadioV97 = new FavoriteTrackRadioV97(
+                this, recommendations, personalizationStore, this::similarTrackCatalogSearch);
+        return favoriteRadioV97;
+    }
+
+    private void openDailyRecommendations() { openDailyRecommendations(false); }
+
+    private void openDailyRecommendations(boolean forceRefresh) {
         rememberHomePosition();
         resetSmartCollectionReveal("daily");
         if (recommendations == null || !recommendations.hasTaste(favorites, playlists, history)) {
@@ -5009,8 +6211,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         final List<Song> favSnapshot = new ArrayList<>(favorites);
         final List<ImportedPlaylist> playlistSnapshot = new ArrayList<>(playlists);
         final List<Song> historySnapshot = new ArrayList<>(history);
-        final List<Song> cached = recommendations.cachedDaily(20);
-        final boolean fresh = recommendations.hasFreshDailySnapshot();
+        final List<Song> cached = forceRefresh ? new ArrayList<>() : recommendations.cachedDaily(favSnapshot, playlistSnapshot, historySnapshot, 20);
+        final boolean fresh = !forceRefresh && recommendations.hasFreshDailySnapshot();
 
         if (!cached.isEmpty()) {
             String subtitle = fresh
@@ -5020,7 +6222,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (fresh) return;
         } else {
             openRecommendationSnapshot(token, "daily", "每日推荐", Ui.PURPLE, new ArrayList<>(),
-                    "正在读取本地画像 · 内容会原位生成", false);
+                    "正在跨平台发现你没听过的新歌", false);
         }
 
         io.submit(() -> {
@@ -5029,16 +6231,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 main.post(() -> {
                     if (token != recommendationOpenToken) return;
                     showBusy(false);
-                    String subtitle = "本地口味先出 · " + preview.size() + " 首 · 正在补充新发现";
-                    openRecommendationSnapshot(token, "daily", "每日推荐", Ui.PURPLE, preview, subtitle, false);
+                    if (!preview.isEmpty()) openRecommendationSnapshot(token, "daily", "每日推荐", Ui.PURPLE, preview,
+                            "先显示已发现的新歌 · 正在探索更多", false);
                 });
             }
+            if (forceRefresh) RecommendationRefreshV97.invalidateDailySnapshot(this);
             List<Song> songs = recommendations.daily(favSnapshot, playlistSnapshot, historySnapshot, 20);
             main.post(() -> {
                 if (token != recommendationOpenToken) return;
                 showBusy(false);
                 if (songs == null || songs.isEmpty()) {
-                    if (openSmartCollection == null || !"daily".equals(openSmartCollection.kind)) toast("今天暂时没有生成推荐");
+                    toast("这次没有找到可靠的新歌，未用收藏和历史记录凑数");
+                    refreshRecommendationSnapshot(token, "daily", "每日推荐", Ui.PURPLE,
+                            new ArrayList<>(), "暂无符合新歌筛选条件的结果 · 稍后再试");
                     return;
                 }
                 refreshRecommendationSnapshot(token, "daily", "每日推荐", Ui.PURPLE, songs,
@@ -5047,47 +6252,281 @@ public final class MainActivity extends Activity implements PlaybackService.List
         });
     }
 
-    private void openPrivateRadio() {
+    private void openPrivateRadio() { openPrivateRadio(false); }
+
+    /** V110: search fresh provider pages, not the same first page every swipe. */
+    private List<Song> privateRadioPageSearch(String artist, int count, int page) {
+        SearchPaginationApi api = new SearchPaginationApi();
+        List<Song> out = new ArrayList<>();
+        int p = Math.max(1, Math.min(80, page));
+        int n = Math.max(8, Math.min(30, count));
+        // Rotate provider priority to reduce persistent one-source first-page bias.
+        if (p % 2 == 0) {
+            out.addAll(api.kuwo(artist, p, n).songs);
+            out.addAll(api.qq(artist, p, n).songs);
+        } else {
+            out.addAll(api.qq(artist, p, n).songs);
+            out.addAll(api.kugou(artist, p, n).songs);
+        }
+        if (out.size() < 4) out.addAll(api.netease(artist, (p - 1) * n, n).songs);
+        return out;
+    }
+
+    /** V110: deck discovery is demand driven rather than refreshing one fixed thirty-song page. */
+    private void openPrivateRadio(boolean newBatchRequested) {
         rememberHomePosition();
         resetSmartCollectionReveal("private");
         if (recommendations == null || !recommendations.hasTaste(favorites, playlists, history)) {
-            toast("先收藏、导入歌单或听几首歌，再开启私人电台");
+            toast("收藏、导入歌单或听几首歌后，私人电台才能了解你的口味");
             return;
         }
-        final int token = ++recommendationOpenToken;
-        final List<Song> favSnapshot = new ArrayList<>(favorites);
-        final List<ImportedPlaylist> playlistSnapshot = new ArrayList<>(playlists);
-        final List<Song> historySnapshot = new ArrayList<>(history);
-        final List<Song> cached = recommendations.cachedPrivate(30);
-
-        if (!cached.isEmpty()) {
-            openRecommendationSnapshot(token, "private", "私人电台", Ui.CYAN, cached,
-                    "最近结果先出 · " + cached.size() + " 首 · 正在按本次 Session 更新", false);
-        } else {
-            openRecommendationSnapshot(token, "private", "私人电台", Ui.CYAN, new ArrayList<>(),
-                    "正在读取当前 Session · 内容会原位生成", false);
+        ++recommendationOpenToken;
+        if (privateRadioDeckSongs.isEmpty()) {
+            List<Song> cached = PrivateRadioSnapshotV981.read(this, 30);
+            if (cached.isEmpty() && recommendations != null) cached = recommendations.cachedPrivate(20);
+            cached = PrivateRadioFeedV110.rebalanceCached(cached, favorites, history);
+            if (!cached.isEmpty()) appendPrivateRadioDeck(cached);
         }
+        openSmartCollection = new SmartCollection("私人电台", "连续探索 · 向上滑动切下一首", "private", Ui.CYAN,
+                new ArrayList<>(privateRadioDeckSongs));
+        renderTab();
+        syncPrivateRadioChrome();
+        if (newBatchRequested || privateRadioDeckSongs.size() - privateRadioDeckPosition <= 5)
+            requestPrivateRadioDeckMore();
+    }
 
-        io.submit(() -> {
-            if (cached.isEmpty()) {
-                List<Song> preview = recommendations.privateLocalPreview(favSnapshot, playlistSnapshot, historySnapshot, 30);
-                main.post(() -> {
-                    if (token != recommendationOpenToken) return;
-                    showBusy(false);
-                    openRecommendationSnapshot(token, "private", "私人电台", Ui.CYAN, preview,
-                            "本地 Session 先出 · " + preview.size() + " 首 · 正在补充协同发现", false);
-                });
+    /** V111: this destination owns the full stage, without inherited tabs or mini player. */
+    private boolean privateRadioFullScreen() {
+        return openSmartCollection != null && "private".equals(openSmartCollection.kind);
+    }
+    private void updatePrivateRadioDiscoveryBackdrop(float progress) {
+        if (privateRadioDiscoveryBackdrop == null) return;
+        boolean open = privateRadioFullScreen() && progress > .001f;
+        if ((privateRadioDiscoveryBackdrop.getVisibility() == View.VISIBLE) != open) {
+            privateRadioDiscoveryBackdrop.setVisibility(open ? View.VISIBLE : View.GONE);
+            // Only touch system chrome on the two visibility edges, not at 60fps.
+            getWindow().setNavigationBarColor(open ? 0xff100f1d : Ui.BG);
+        }
+    }
+
+    private void syncPrivateRadioChrome() {
+        boolean full = privateRadioFullScreen();
+        if (!full && privateRadioDeckView != null) {
+            // Exit returns the root to normal navigation. Never leave an
+            // orphaned full-screen radio intercepting Home/Agent touches.
+            if (privateRadioDeckView.getParent() instanceof android.view.ViewGroup)
+                ((android.view.ViewGroup)privateRadioDeckView.getParent()).removeView(privateRadioDeckView);
+            privateRadioDeckView = null;
+        }
+        if (!full) updatePrivateRadioDiscoveryBackdrop(0f);
+        if (navHost != null) navHost.setVisibility(full ? View.GONE : View.VISIBLE);
+        if (miniBar != null) {
+            miniBar.animate().cancel();
+            miniBar.setVisibility(full || playback == null || playback.currentSong() == null ? View.GONE : View.VISIBLE);
+        }
+        if (full && playlistLocateButton != null) playlistLocateButton.setVisibility(View.GONE);
+    }
+
+    private View privateRadioDeckPage() {
+        // V115: this scene belongs directly to appRoot, NOT the inset-padded
+        // pageHost.  Rotating both top/bottom edges as one continuous plane
+        // avoids disconnected safe-area strips in the cube reveal.
+        if (privateRadioDeckView != null && privateRadioDeckView.getParent() instanceof android.view.ViewGroup)
+            ((android.view.ViewGroup)privateRadioDeckView.getParent()).removeView(privateRadioDeckView);
+        PrivateRadioDeckView deck = new PrivateRadioDeckView(this);
+        privateRadioDeckView = deck;
+        deck.setSystemInsets(systemTopInset, systemBottomInset);
+        deck.setListener(new PrivateRadioDeckView.Listener() {
+            @Override public void onExit() { closeSmartCollectionToHome(); }
+            @Override public void onPositionChanged(int index) {
+                privateRadioDeckPosition = index;
+                if (privateRadioDeckView != null && index >= 0 && index < privateRadioDeckSongs.size())
+                    privateRadioDeckView.setFavorite(isFavorite(privateRadioDeckSongs.get(index)));
+                // A deliberate swipe switches the actual radio track, not just its cover.
+                if (index >= 0 && index < privateRadioDeckSongs.size())
+                    playPickedSong(privateRadioDeckSongs.get(index));
+                if (privateRadioDeckSongs.size() - index <= 5) requestPrivateRadioDeckMore();
             }
-            List<Song> songs = recommendations.privateRadio(favSnapshot, playlistSnapshot, historySnapshot, 30);
-            main.post(() -> {
-                if (token != recommendationOpenToken) return;
-                showBusy(false);
-                if (songs == null || songs.isEmpty()) {
-                    if (openSmartCollection == null || !"private".equals(openSmartCollection.kind)) toast("私人电台还没有足够的歌曲");
-                    return;
+            @Override public void onNeedMore() { requestPrivateRadioDeckMore(); }
+            @Override public void onPlay(Song song) { playPickedSong(song); }
+            @Override public void onTogglePlayback() {
+                if (playback == null) return;
+                Song selected = privateRadioDeckSongs.isEmpty() ? null
+                        : privateRadioDeckSongs.get(Math.min(privateRadioDeckPosition, privateRadioDeckSongs.size()-1));
+                Song playing = playback.currentSong();
+                if (selected != null && (playing == null || !selected.key().equals(playing.key())))
+                    playPickedSong(selected);
+                else playback.toggle();
+            }
+            @Override public void onToggleFavorite(Song song) {
+                if (song == null || store == null) return;
+                favorites = store.toggleFavorite(song);
+                if (privateRadioDeckView != null) privateRadioDeckView.setFavorite(isFavorite(song));
+            }
+            @Override public void onSeek(long positionMs) { if (playback != null) playback.seekTo(positionMs); }
+            @Override public void onLyricsRequested(Song song, PrivateRadioDeckView.LyricsCallback callback) {
+                requestPrivateRadioLyrics(song, callback);
+            }
+            @Override public void onLyricSeek(Song song, long positionMs) {
+                seekPrivateRadioLyric(song, positionMs);
+            }
+            @Override public void onDiscoveryProgress(float progress) {
+                if (privateRadioDeckView == deck && privateRadioFullScreen())
+                    updatePrivateRadioDiscoveryBackdrop(progress);
+            }
+
+        });
+        // Mark busy before binding: binding may request more cards immediately.
+        deck.setLoading(privateRadioDeckLoading);
+        deck.setTracks(privateRadioDeckSongs, privateRadioDeckPosition);
+        if (!privateRadioDeckSongs.isEmpty()) deck.setFavorite(isFavorite(privateRadioDeckSongs.get(privateRadioDeckPosition)));
+        if (playback != null) deck.updatePlayback(playback.snapshot());
+        // A placeholder remains in normal navigation; ONLY the private radio
+        // is portaled over safeLayer, leaving all other screens untouched.
+        appRoot.addView(deck, Ui.frame(-1, -1, Gravity.FILL));
+        return new FrameLayout(this);
+    }
+
+    /** The lyric gesture must never seek an unrelated song still playing in the background. */
+    private void seekPrivateRadioLyric(Song target, long positionMs) {
+        if (target == null || playback == null || !privateRadioFullScreen()) return;
+        Song current = playback.currentSong();
+        if (current != null && current.key().equals(target.key())) {
+            playback.seekTo(positionMs);
+            return;
+        }
+        playPickedSong(target);
+        final int[] retries = {0};
+        final Runnable waitForTarget = new Runnable() {
+            @Override public void run() {
+                if (!privateRadioFullScreen() || privateRadioDeckPosition >= privateRadioDeckSongs.size()
+                        || !target.key().equals(privateRadioDeckSongs.get(privateRadioDeckPosition).key())) return;
+                Song playing = playback == null ? null : playback.currentSong();
+                if (playing != null && target.key().equals(playing.key())) {
+                    playback.seekTo(positionMs);
+                } else if (++retries[0] < 16) {
+                    main.postDelayed(this, 180L);
                 }
-                refreshRecommendationSnapshot(token, "private", "私人电台", Ui.CYAN, songs,
-                        recommendationSubtitle("private", songs, favSnapshot, playlistSnapshot, historySnapshot));
+            }
+        };
+        main.postDelayed(waitForTarget, 180L);
+    }
+
+    /** V112: read the same lyric cache/providers as Now Playing without mutating its lyric UI. */
+    private void requestPrivateRadioLyrics(Song song, PrivateRadioDeckView.LyricsCallback callback) {
+        if (song == null || callback == null) return;
+        String existing = lyricCache == null ? "" : lyricCache.get(song);
+        if (!existing.trim().isEmpty()) {
+            main.post(() -> callback.onLoaded(LyricParser.parse(existing), ""));
+            return;
+        }
+        io.submit(() -> {
+            String raw = "";
+            try {
+                com.xingyu.music.model.SourceVariant wy = song.variant("wy");
+                if (wy != null) raw = netease.lyricData(wy.sourceId).lrc;
+                if (raw == null || raw.isEmpty()) {
+                    com.xingyu.music.model.SourceVariant tx = song.variant("tx");
+                    if (tx != null) {
+                        String mapped = lyricMatches == null ? "" : lyricMatches.getNeteaseId(tx.sourceId);
+                        if (!mapped.isEmpty()) {
+                            try { raw = netease.lyricData(mapped).lrc; } catch (Exception ignored) { }
+                        }
+                        if (raw == null || raw.trim().isEmpty()) {
+                            try {
+                                List<Song> matches = netease.search(song.title + " " + primaryArtistForLyric(song.artist), 12);
+                                com.xingyu.music.model.SourceVariant match = LyricMatcher.bestNeteaseVariant(song, matches);
+                                if (match != null) {
+                                    raw = netease.lyricData(match.sourceId).lrc;
+                                    if (raw != null && !raw.trim().isEmpty() && lyricMatches != null)
+                                        lyricMatches.putNeteaseId(tx.sourceId, match.sourceId);
+                                }
+                            } catch (Exception ignored) { }
+                        }
+                        if (raw == null || raw.trim().isEmpty()) raw = qqLyrics.lyric(tx.sourceId);
+                    }
+                }
+            } catch (Exception ignored) { }
+            final String lyricsRaw = raw == null ? "" : raw;
+            final List<LyricLine> parsed = LyricParser.parse(lyricsRaw);
+            main.post(() -> {
+                if (!parsed.isEmpty() && lyricCache != null) lyricCache.put(song, lyricsRaw);
+                callback.onLoaded(parsed, parsed.isEmpty() ? "暂无匹配歌词" : "");
+            });
+        });
+    }
+
+    private void appendPrivateRadioDeck(List<Song> next) {
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (Song s : privateRadioDeckSongs) if (s != null) seen.add(com.xingyu.music.data.DiscoveryIdentity.key(s));
+        for (Song s : next) if (s != null && !com.xingyu.music.data.DiscoveryIdentity.isBadDiscoveryVersion(s)
+                && seen.add(com.xingyu.music.data.DiscoveryIdentity.key(s))) privateRadioDeckSongs.add(s);
+    }
+
+    private void requestPrivateRadioDeckMore() {
+        if (privateRadioDeckLoading || openSmartCollection == null || !"private".equals(openSmartCollection.kind)) return;
+        privateRadioDeckLoading = true;
+        final int generation = ++privateRadioDeckGeneration;
+        final int request = ++privateRadioDeckRequestId;
+        final List<Song> fs = new ArrayList<>(favorites);
+        final List<ImportedPlaylist> ps = new ArrayList<>(playlists);
+        final List<Song> hs = new ArrayList<>(history);
+        final java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (Song s : privateRadioDeckSongs) if (s != null)
+            seen.add(com.xingyu.music.data.DiscoveryIdentity.key(s));
+        if (privateRadioDeckView != null) privateRadioDeckView.setLoading(true);
+        io.submit(() -> {
+            // Only the initial refill uses the V97 neighbor model. Later batches bypass its
+            // increasingly exhausted 14-day exposure gate and search the real catalogue instead.
+            List<Song> found = new ArrayList<>();
+            if (generation == 1 && !fs.isEmpty()) {
+                try { found.addAll(favoriteRadioV97().discover(fs, ps, hs, 12, "")); }
+                catch (Exception ignored) { }
+            }
+            java.util.HashSet<String> batchSeen = new java.util.HashSet<>(seen);
+            for (Song s : found) if (s != null)
+                batchSeen.add(com.xingyu.music.data.DiscoveryIdentity.key(s));
+            // Related artists are grounded in collaborative listening metadata, not guessed BPM.
+            List<String> related = new ArrayList<>();
+            if (personalizationStore != null && !fs.isEmpty()) {
+                List<String> tasteSeeds = new ArrayList<>();
+                java.util.HashSet<String> artistKeys = new java.util.HashSet<>();
+                for (Song seed : fs) if (seed != null && artistKeys.add(seed.artist)) {
+                    tasteSeeds.add(seed.artist);
+                    if (tasteSeeds.size() == 3) break;
+                }
+                try {
+                    com.xingyu.music.data.ListenBrainzDiscoveryClient lb =
+                            new com.xingyu.music.data.ListenBrainzDiscoveryClient(personalizationStore);
+                    for (com.xingyu.music.data.ListenBrainzDiscoveryClient.RelatedArtist artist :
+                            lb.relatedArtists(tasteSeeds,
+                                    com.xingyu.music.data.ListenBrainzDiscoveryClient.Mode.MEDIUM, 12))
+                        related.add(artist.name);
+                } catch (Exception ignored) { }
+            }
+            List<String> recentArtists = new ArrayList<>();
+            for (int i = 0; i < Math.min(6, hs.size()); i++)
+                if (hs.get(i) != null) recentArtists.add(hs.get(i).artist);
+            try { found.addAll(PrivateRadioFeedV110.nextBatch(this::privateRadioPageSearch,
+                    fs, ps, hs, batchSeen, related, recentArtists, generation, 12)); }
+            catch (Exception ignored) { }
+            main.post(() -> {
+                if (request != privateRadioDeckRequestId) return;
+                privateRadioDeckLoading = false;
+                if (found.size() > 0) {
+                    appendPrivateRadioDeck(found);
+                    // Persist a bounded session window without overwriting Daily Recommendations.
+                    PrivateRadioSnapshotV981.write(this, privateRadioDeckSongs.size()<=30
+                            ? new ArrayList<>(privateRadioDeckSongs)
+                            : new ArrayList<>(privateRadioDeckSongs.subList(privateRadioDeckSongs.size()-30, privateRadioDeckSongs.size())));
+                }
+                if (privateRadioDeckView != null && openSmartCollection != null && "private".equals(openSmartCollection.kind)) {
+                    privateRadioDeckView.appendTracks(found.isEmpty() ? java.util.Collections.emptyList()
+                            : new ArrayList<>(privateRadioDeckSongs.subList(
+                                    Math.max(0, privateRadioDeckView.tracksSnapshot().size()), privateRadioDeckSongs.size())));
+                    privateRadioDeckView.setLoading(false);
+                    if (found.isEmpty()) privateRadioDeckView.setStatus("暂时没有更多可靠歌曲 · 点击重试");
+                }
             });
         });
     }
@@ -5096,7 +6535,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                                           List<ImportedPlaylist> playlistSnapshot, List<Song> historySnapshot) {
         RecommendationEngine.RecommendationSummary summary = recommendations.summaryFor(kind, songs, favSnapshot, playlistSnapshot, historySnapshot);
         String discovery = summary.total > 0 ? (" · " + summary.unheardPercent() + "% 新发现") : "";
-        if ("private".equals(kind)) return "实时口味与协同发现 · " + songs.size() + " 首" + discovery;
+        if ("private".equals(kind)) return "收藏歌曲相似发现 · " + songs.size() + " 首" + discovery;
         return "今天为你挑选 · " + songs.size() + " 首" + discovery;
     }
 
@@ -5263,15 +6702,16 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
             return;
         }
-        if (requestCode == REQ_VOICE_AUDIO) {
-            boolean wanted = pendingVoiceEnable;
-            pendingVoiceEnable = false;
-            if (wanted && granted) {
-                VoiceAssistantContract.prefs(this).edit().putBoolean(VoiceAssistantContract.KEY_ENABLED, true).apply();
-                startVoiceAssistant(false);
-                toast("Lunaxy Voice 已开启 · " + VoiceAssistantContract.wakeLabel(this));
-                main.postDelayed(this::showVoiceAssistantSettings, 220L);
-            } else if (wanted) toast("未授予麦克风权限 · 语音唤醒不会启动");
+        if (requestCode == REQ_AGENT_AUDIO) {
+            boolean wakeWanted = pendingAgentWakeEnable;
+            boolean voiceWanted = pendingAgentVoiceInput;
+            boolean enrollWanted = pendingAgentWakeEnrollment;
+            pendingAgentWakeEnable = false; pendingAgentVoiceInput = false; pendingAgentWakeEnrollment = false;
+            if (granted) {
+                if (wakeWanted) startAgentWakeService();
+                if (voiceWanted) startAgentVoiceInput();
+                if (enrollWanted) enrollAgentPersonalWake();
+            } else if (wakeWanted || voiceWanted || enrollWanted) toast("未授予麦克风权限 · Agent 仍可使用文字输入");
             return;
         }
         if (requestCode == REQ_LOCAL_AUDIO) {
@@ -5291,6 +6731,563 @@ public final class MainActivity extends Activity implements PlaybackService.List
         } else if (requestCode == REQ_IMPORT_LUNAXY_PLAYLIST) {
             readPlaylistBundle(uri);
         }
+    }
+
+    @Override public List<Song> agentRecent() { return new ArrayList<>(history); }
+    @Override public List<Song> agentFavorites() { return new ArrayList<>(favorites); }
+    @Override public List<ImportedPlaylist> agentPlaylists() {
+        LibraryStore current = store;
+        if (current != null) {
+            List<ImportedPlaylist> fresh = current.playlists();
+            main.post(() -> playlists = new ArrayList<>(fresh));
+            return fresh;
+        }
+        return new ArrayList<>(playlists);
+    }
+
+    @Override public RecommendationEngine.PersonalizationInsights agentInsights() {
+        return recommendations == null ? null : recommendations.insights(agentFavorites(), agentPlaylists(), agentRecent());
+    }
+
+    /** Music Intelligence 3.1: export bounded, evidence-based song-level taste analytics. */
+    @Override public JSONObject agentListeningAnalysis(int days, int limit) {
+        JSONObject output = new JSONObject();
+        PersonalizationStore local = personalizationStore;
+        try {
+            if (local == null) return output.put("ready", false).put("reason", "not_initialized");
+            local.awaitPendingWrites(650L);
+            com.xingyu.music.data.ListeningAnalytics.Report report =
+                    com.xingyu.music.data.ListeningAnalyticsReader.read(
+                            this, days, Math.min(12, Math.max(1, limit)));
+            JSONArray tracks = new JSONArray();
+            for (com.xingyu.music.data.ListeningAnalytics.Track t : report.topTracks) {
+                tracks.put(new JSONObject().put("title", t.title).put("artist", t.artist)
+                        .put("starts", t.starts).put("completes", t.completes)
+                        .put("skips", t.skips).put("replays", t.replays)
+                        .put("listened_minutes", Math.round(t.listenedMs / 60_000d * 10d) / 10d)
+                        .put("previous_period_starts", t.previousStarts)
+                        .put("previous_period_minutes", Math.round(t.previousListenedMs / 60_000d * 10d) / 10d)
+                        .put("trend", t.trend));
+            }
+            JSONArray artists = new JSONArray();
+            for (String artist : report.topArtists) artists.put(artist);
+            // User-named playlists provide *weak* genre evidence for actually listened songs.
+            // Never present these hints as verified audio/BPM features.
+            java.util.Map<String, Integer> styleCounts = new java.util.LinkedHashMap<>();
+            List<ImportedPlaylist> labeledPlaylists = agentPlaylists();
+            if (labeledPlaylists != null) for (ImportedPlaylist playlist : labeledPlaylists) {
+                if (playlist == null || playlist.songs == null) continue;
+                String style = com.xingyu.music.data.MusicStyleEvidence.normalizeTag(playlist.name);
+                if (style.isEmpty()) continue;
+                java.util.Set<String> known = new java.util.HashSet<>();
+                for (Song song : playlist.songs) if (song != null)
+                    known.add(com.xingyu.music.data.DiscoveryIdentity.key(song));
+                for (com.xingyu.music.data.ListeningAnalytics.Track track : report.topTracks)
+                    if (known.contains(com.xingyu.music.data.DiscoveryIdentity.key(track.title, track.artist)))
+                        styleCounts.put(style, styleCounts.getOrDefault(style, 0) + 1);
+            }
+            JSONArray groundedStyles = new JSONArray();
+            for (java.util.Map.Entry<String,Integer> style : styleCounts.entrySet()) {
+                groundedStyles.put(new JSONObject().put("style", style.getKey())
+                        .put("matched_recent_tracks", style.getValue())
+                        .put("evidence_source", "user_named_playlist_not_audio_verified"));
+                if (groundedStyles.length() >= 5) break;
+            }
+            return output.put("ready", true).put("window_days", report.days)
+                    .put("unique_listened_tracks", report.uniqueTracks)
+                    .put("play_starts", report.startCount)
+                    .put("listened_minutes", Math.round(report.listenedMs / 60_000d * 10d) / 10d)
+                    .put("event_rows", report.eventCount).put("raw_events_truncated", report.truncated)
+                    .put("evidence_level", report.evidenceLevel)
+                    .put("evidence_meaning", "样本充足度，不是推荐准确率；时长来自已记录的播放进度")
+                    .put("tempo_groove", "unknown_without_verified_audio_features")
+                    .put("genre_from_listened_playlists", groundedStyles)
+                    .put("artists", artists).put("top_tracks", tracks);
+        } catch (Exception error) {
+            try { return output.put("ready", false).put("reason", "local_analytics_error"); }
+            catch (Exception ignored) { return new JSONObject(); }
+        }
+    }
+
+    @Override public List<Song> agentRecommendations(String mode, int limit) throws Exception {
+        return agentRecommendations(mode, limit, "");
+    }
+
+    /** Agent and the UI share the same novelty-first Music Intelligence 3.0 engine. */
+    @Override public List<Song> agentRecommendations(String mode, int limit, String style) throws Exception {
+        if (recommendations == null) throw new IllegalStateException("个性化引擎仍在启动");
+        int safe = Math.max(1, Math.min(20, limit));
+        List<Song> out = "daily".equalsIgnoreCase(mode)
+                ? recommendations.daily(agentFavorites(), agentPlaylists(), agentRecent(), safe, style)
+                : favoriteRadioV97().discover(agentFavorites(), agentPlaylists(), agentRecent(), safe, style);
+        rememberAgentLinkSongs(out);
+        return out;
+    }
+
+    /**
+     * R10 Agent Search Core. The R5 AgentRuntime / AgentToolRegistry loop stays byte-identical.
+     * This bridge now reuses the same canonical SearchRanker used by the manual search screen:
+     * four sources run concurrently, a small first pass returns early on a high-confidence hit,
+     * and only weak/ambiguous retrieval widens to a second pass. Only the ranked Top-K leaves
+     * this method, so Agnes request count and context size do not grow with provider fan-out.
+     */
+    private static String agentDiscoveryIdentity(Song s) {
+        if(s==null)return "";
+        return (s.title+"|"+s.artist).toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\p{Punct}，。！？：；、《》【】（）]+", "");
+    }
+
+    /** V96: lyric index is a different retrieval mode, not free-text catalog matching. */
+    @Override public List<Song> agentSearchByLyric(String snippet, int limit) throws Exception {
+        String q = snippet == null ? "" : snippet.trim();
+        if (q.length() < 2) return new ArrayList<>();
+        if (q.length() > 160) q = q.substring(0, 160);
+        final String lyric = q;
+        final int take = Math.max(1, Math.min(12, limit));
+        Future<List<NeteaseLyricSearchApi.Hit>> wyJob = io.submit(() -> neteaseLyricSearch.search(lyric, take + 4));
+        Future<List<QQMusicLyricSearchApi.Hit>> qqJob = io.submit(() -> qqLyricSearch.search(lyric, take + 4));
+        LinkedHashMap<String, Song> found = new LinkedHashMap<>();
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(7200L);
+        try {
+            long ms = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime()));
+            for (NeteaseLyricSearchApi.Hit hit : wyJob.get(ms, TimeUnit.MILLISECONDS)) {
+                if (hit != null && hit.song != null) found.putIfAbsent(agentDiscoveryIdentity(hit.song), hit.song);
+            }
+        } catch (Exception ignored) { wyJob.cancel(true); }
+        try {
+            long ms = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime()));
+            for (QQMusicLyricSearchApi.Hit hit : qqJob.get(ms, TimeUnit.MILLISECONDS)) {
+                if (hit != null && hit.song != null) found.putIfAbsent(agentDiscoveryIdentity(hit.song), hit.song);
+            }
+        } catch (Exception ignored) { qqJob.cancel(true); }
+        wyJob.cancel(true); qqJob.cancel(true);
+        List<Song> out = new ArrayList<>();
+        for (Song hit : found.values()) { out.add(hit); if (out.size() >= take) break; }
+        rememberAgentLinkSongs(out);
+        return out;
+    }
+
+    /** Approximate similar-track discovery: real catalog hits, no fictitious BPM/groove values. */
+    @Override public List<Song> agentFindSimilarSongs(Song seed, String style, int limit) throws Exception {
+        if (seed == null) return new ArrayList<>();
+        final int take = Math.max(1, Math.min(12, limit));
+        // V97: real recording-level neighbors first; legacy artist/private-radar remains fallback.
+        if (recommendations != null && personalizationStore != null) {
+            List<Song> verified = favoriteRadioV97().confirmedSimilarTo(
+                    seed, agentFavorites(), agentPlaylists(), agentRecent(), take);
+            if (!verified.isEmpty()) {
+                rememberAgentLinkSongs(verified);
+                return verified;
+            }
+        }
+        final String artist = seed.artist == null ? "" : seed.artist.trim();
+        final String safeStyle = style == null ? "" : style.trim();
+        Future<List<Song>> sameArtist = io.submit(() -> artist.isEmpty() ? new ArrayList<>() : agentSearchCatalog(artist, Math.min(16, take * 2)));
+        Future<List<Song>> taste = io.submit(() -> agentRecommendations("private", Math.min(16, take * 2), safeStyle));
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(8000L);
+        LinkedHashMap<String,Song> selected = new LinkedHashMap<>();
+        List<Song> familiar = new ArrayList<>();
+        try {
+            long ms = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime()));
+            familiar = sameArtist.get(ms, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) { sameArtist.cancel(true); }
+        List<Song> discovery = new ArrayList<>();
+        try {
+            long ms = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime()));
+            discovery = taste.get(ms, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) { taste.cancel(true); }
+        sameArtist.cancel(true); taste.cancel(true);
+        // Familiar artist is supporting evidence, not the only similarity criterion.
+        // Prefer a mix of less-familiar discoveries and same-artist catalog hits.
+        if (discovery != null) for (Song item : discovery) {
+            if (item != null && !agentDiscoveryIdentity(item).equals(agentDiscoveryIdentity(seed))) selected.putIfAbsent(agentDiscoveryIdentity(item), item);
+            if (selected.size() >= take) break;
+        }
+        if (familiar != null) for (Song item : familiar) {
+            if (item != null && !agentDiscoveryIdentity(item).equals(agentDiscoveryIdentity(seed))) selected.putIfAbsent(agentDiscoveryIdentity(item), item);
+            if (selected.size() >= take) break;
+        }
+        List<Song> out = new ArrayList<>(selected.values());
+        rememberAgentLinkSongs(out);
+        return out;
+    }
+
+    @Override public List<Song> agentSearchCatalog(String query, int limit) throws Exception {
+        final int safeLimit = Math.max(1, Math.min(20, limit));
+        final String providerQuery = cleanAgentCatalogQuery(query);
+        final int firstPerSource = Math.max(8, Math.min(10, safeLimit + 3));
+
+        Map<String,List<Song>> first = agentSearchFourSources(providerQuery, firstPerSource, 7200L);
+        List<Song> ranked = rankAgentCatalog(query, first, Math.max(safeLimit, 12));
+
+        // Most exact title/artist requests stop here. Widen only when the first page does not
+        // contain a convincing canonical recording, keeping ordinary Agent latency near R5.
+        if (!hasHighConfidenceAgentMatch(query, ranked)) {
+            String wideQuery = widenAgentCatalogQuery(providerQuery);
+            Map<String,List<Song>> wide = agentSearchFourSources(wideQuery, 20, 7200L);
+            ranked = rankAgentCatalog(query, wide, Math.max(safeLimit, 16));
+        }
+
+        ArrayList<Song> out = new ArrayList<>();
+        for (Song song : ranked) {
+            if (song == null) continue;
+            out.add(song);
+            if (out.size() >= safeLimit) break;
+        }
+        rememberAgentLinkSongs(out);
+        return out;
+    }
+
+    private Map<String,List<Song>> agentSearchFourSources(String query, int perSource, long budgetMs) {
+        LinkedHashMap<String,Future<List<Song>>> jobs = new LinkedHashMap<>();
+        jobs.put("wy", io.submit(() -> netease.search(query, perSource)));
+        jobs.put("tx", io.submit(() -> qq.search(query, perSource)));
+        jobs.put("kw", io.submit(() -> kuwo.search(query, perSource)));
+        jobs.put("kg", io.submit(() -> kugou.search(query, perSource)));
+        LinkedHashMap<String,List<Song>> catalogs = new LinkedHashMap<>();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(1200L, budgetMs));
+        for (Map.Entry<String,Future<List<Song>>> entry : jobs.entrySet()) {
+            Future<List<Song>> future = entry.getValue();
+            List<Song> songs = new ArrayList<>();
+            try {
+                long remaining = deadline - System.nanoTime();
+                if (future.isDone()) {
+                    List<Song> result = future.get();
+                    if (result != null) songs.addAll(result);
+                } else if (remaining > 0L) {
+                    List<Song> result = future.get(remaining, TimeUnit.NANOSECONDS);
+                    if (result != null) songs.addAll(result);
+                } else future.cancel(true);
+            } catch (Exception ignored) { future.cancel(true); }
+            catalogs.put(entry.getKey(), songs);
+        }
+        for (Future<List<Song>> future : jobs.values()) if (!future.isDone()) future.cancel(true);
+        return catalogs;
+    }
+
+    private List<Song> rankAgentCatalog(String rawQuery, Map<String,List<Song>> catalogs, int limit) {
+        int count = 0;
+        if (catalogs != null) for (List<Song> songs : catalogs.values()) if (songs != null) count += songs.size();
+        List<Song> base = SearchRanker.mergeAndRank(cleanAgentCatalogQuery(rawQuery), catalogs, Math.max(Math.max(1, limit), count));
+        final LinkedHashMap<String,Integer> baseOrder = new LinkedHashMap<>();
+        for (int i = 0; i < base.size(); i++) if (base.get(i) != null) baseOrder.put(base.get(i).key(), i);
+        base.sort((a, b) -> {
+            int sa = agentIntentMatchScore(rawQuery, a);
+            int sb = agentIntentMatchScore(rawQuery, b);
+            int c = Integer.compare(sb, sa);
+            if (c != 0) return c;
+            return Integer.compare(baseOrder.getOrDefault(a == null ? "" : a.key(), 9999),
+                    baseOrder.getOrDefault(b == null ? "" : b.key(), 9999));
+        });
+        if (base.size() > limit) return new ArrayList<>(base.subList(0, limit));
+        return base;
+    }
+
+    private int agentIntentMatchScore(String rawQuery, Song song) {
+        if (song == null) return Integer.MIN_VALUE / 4;
+        String q = normalizeSuggestion(cleanAgentCatalogQuery(rawQuery));
+        String title = normalizeSuggestion(song.title);
+        String artist = normalizeSuggestion(song.artist);
+        int score = SearchRanker.recordingQualityBias(song);
+        if (!title.isEmpty()) {
+            if (q.equals(title)) score += 16000;
+            else if (q.contains(title)) score += 10500;
+            else if (title.contains(q) && q.length() >= 2) score += 7200;
+        }
+        // Chinese natural requests often arrive as “周杰伦的我不配” or “周杰伦 我不配”.
+        // Reward explicit artist evidence independently of token order.
+        if (!artist.isEmpty() && q.contains(artist)) score += 11500;
+        if (!title.isEmpty() && !artist.isEmpty() && q.contains(title) && q.contains(artist)) score += 9000;
+        if (!song.album.isEmpty()) score += 180;
+        return score;
+    }
+
+    private boolean hasHighConfidenceAgentMatch(String rawQuery, List<Song> ranked) {
+        if (ranked == null || ranked.isEmpty()) return false;
+        Song best = ranked.get(0);
+        if (best == null) return false;
+        String q = normalizeSuggestion(cleanAgentCatalogQuery(rawQuery));
+        String title = normalizeSuggestion(best.title);
+        String artist = normalizeSuggestion(best.artist);
+        boolean titleStrong = !title.isEmpty() && (q.equals(title) || q.contains(title));
+        boolean artistRequested = !artist.isEmpty() && q.contains(artist);
+        boolean poorVersion = SearchRanker.recordingQualityBias(best) <= -1500;
+        if (artistRequested) return titleStrong && !poorVersion;
+        return titleStrong && !poorVersion && (ranked.size() == 1 || agentIntentMatchScore(rawQuery, best) >= agentIntentMatchScore(rawQuery, ranked.get(1)) + 900);
+    }
+
+    private String widenAgentCatalogQuery(String clean) {
+        String q = clean == null ? "" : clean.trim();
+        int first = q.indexOf('的');
+        if (first > 1 && first == q.lastIndexOf('的') && first < q.length() - 1) {
+            String possibleArtist = q.substring(0, first).trim();
+            String possibleTitle = q.substring(first + 1).trim();
+            if (possibleArtist.length() <= 12 && possibleTitle.length() <= 32)
+                return possibleTitle + " " + possibleArtist;
+        }
+        return q;
+    }
+
+    private String cleanAgentCatalogQuery(String raw) {
+        String q = raw == null ? "" : raw.trim();
+        q = q.replace('《', ' ').replace('》', ' ').replace('“', ' ').replace('”', ' ');
+        q = q.replaceAll("(?i)(原唱版|原唱|原版|正版|正式版|录音室版|studio\s*version|official\s*audio|official\s*version)", " ");
+        q = q.replaceAll("^(请帮我|麻烦帮我|帮我|给我|我要听|想听|有没有|有无|找一下|搜索一下|搜一下|播放一下|请播放|请搜索)+", "");
+        q = q.replaceAll("(这首歌|这首|歌曲)$", "");
+        q = q.replaceAll("\s+", " ").trim();
+        return q.isEmpty() ? (raw == null ? "" : raw.trim()) : q;
+    }
+
+    private void rememberAgentLinkSongs(List<Song> songs) {
+        if (songs == null || songs.isEmpty()) return;
+        ArrayList<Song> snapshot;
+        synchronized (agentLinkSongsLock) {
+            // New results take priority, while older recommendations remain clickable for follow-ups.
+            ArrayList<Song> next = new ArrayList<>();
+            for (Song incoming : songs) {
+                if (incoming == null || incoming.title == null || incoming.title.trim().isEmpty()) continue;
+                boolean duplicate = false;
+                for (Song existing : next) {
+                    if (normalizeSuggestion(existing.title).equals(normalizeSuggestion(incoming.title))
+                            && normalizeSuggestion(existing.artist).equals(normalizeSuggestion(incoming.artist))) { duplicate = true; break; }
+                }
+                if (!duplicate) next.add(incoming);
+            }
+            for (Song existing : agentLinkSongs) {
+                if (next.size() >= 48) break;
+                boolean duplicate = false;
+                for (Song incoming : next) {
+                    if (normalizeSuggestion(existing.title).equals(normalizeSuggestion(incoming.title))
+                            && normalizeSuggestion(existing.artist).equals(normalizeSuggestion(incoming.artist))) { duplicate = true; break; }
+                }
+                if (!duplicate) next.add(existing);
+            }
+            agentLinkSongs.clear();
+            agentLinkSongs.addAll(next);
+            snapshot = new ArrayList<>(agentLinkSongs);
+        }
+        final ArrayList<Song> visible = snapshot;
+        main.post(() -> { if (agentPanel != null) agentPanel.setSongCandidates(visible); });
+    }
+
+    private List<ImportedPlaylist> requireAgentLibrary() {
+        LibraryStore current = store;
+        if (current == null) throw new IllegalStateException("本地曲库仍在启动");
+        return current.playlists();
+    }
+
+    private List<ImportedPlaylist> publishAgentPlaylists(List<ImportedPlaylist> updated) {
+        List<ImportedPlaylist> safe = updated == null ? new ArrayList<>() : new ArrayList<>(updated);
+        main.post(() -> playlists = new ArrayList<>(safe));
+        return safe;
+    }
+
+    @Override public List<ImportedPlaylist> agentCreatePlaylist(String name) {
+        LibraryStore current = store;
+        if (current == null) throw new IllegalStateException("本地曲库仍在启动");
+        return publishAgentPlaylists(current.createPlaylist(name));
+    }
+
+    @Override public List<ImportedPlaylist> agentRenamePlaylist(String playlistId, String newName) {
+        LibraryStore current = store;
+        if (current == null) throw new IllegalStateException("本地曲库仍在启动");
+        return publishAgentPlaylists(current.renamePlaylist(playlistId, newName));
+    }
+
+    @Override public List<ImportedPlaylist> agentDeletePlaylist(String playlistId) {
+        LibraryStore current = store;
+        if (current == null) throw new IllegalStateException("本地曲库仍在启动");
+        return publishAgentPlaylists(current.removePlaylist(playlistId));
+    }
+
+    @Override public List<ImportedPlaylist> agentAddSongsToPlaylist(String playlistId, List<Song> songs) {
+        LibraryStore current = store;
+        if (current == null) throw new IllegalStateException("本地曲库仍在启动");
+        return publishAgentPlaylists(current.addSongsToPlaylist(playlistId, songs));
+    }
+
+    @Override public List<ImportedPlaylist> agentRemoveSongsFromPlaylist(String playlistId, List<String> songKeys) {
+        LibraryStore current = store;
+        if (current == null) throw new IllegalStateException("本地曲库仍在启动");
+        return publishAgentPlaylists(current.removeSongsFromPlaylist(playlistId, songKeys));
+    }
+
+    @Override public List<ImportedPlaylist> agentSetPlaylistOrder(String playlistId, List<Song> ordered) {
+        LibraryStore current = store;
+        if (current == null) throw new IllegalStateException("本地曲库仍在启动");
+        return publishAgentPlaylists(current.setPlaylistSongOrder(playlistId, ordered));
+    }
+
+    @Override public org.json.JSONObject agentPlaybackState() {
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            PlaybackSnapshot snap = playback == null ? null : playback.snapshot();
+            if (snap == null) return out.put("connected", false);
+            out.put("connected", true).put("playing", snap.playing).put("position_ms", snap.positionMs)
+                    .put("duration_ms", snap.durationMs).put("queue_index", snap.queueIndex).put("queue_size", snap.queueSize);
+            if (snap.song != null) out.put("song", new org.json.JSONObject().put("title", snap.song.title)
+                    .put("artist", snap.song.artist).put("album", snap.song.album).put("source", snap.song.sourceLabel()));
+            out.put("listening_mode", agentIsImmersiveMode() ? "immersive" : "normal");
+            out.put("sleep_timer_remaining_ms", agentSleepTimerRemainingMs());
+            if (snap.error != null && !snap.error.isEmpty()) out.put("error", snap.error);
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    @Override public List<Song> agentQueueSnapshot() {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            return playback == null ? new ArrayList<>() : playback.queueSnapshot();
+        }
+        java.util.concurrent.atomic.AtomicReference<List<Song>> result =
+                new java.util.concurrent.atomic.AtomicReference<>(new ArrayList<>());
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        main.post(() -> {
+            try { result.set(playback == null ? new ArrayList<>() : playback.queueSnapshot()); }
+            finally { latch.countDown(); }
+        });
+        try { latch.await(1200L, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        return new ArrayList<>(result.get());
+    }
+
+    private void runAgentPlayerAction(Runnable action) {
+        if (action == null) return;
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            action.run();
+            return;
+        }
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        main.post(() -> {
+            try { action.run(); } finally { latch.countDown(); }
+        });
+        try { latch.await(1500L, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
+    @Override public void agentPlaySong(Song song) {
+        if (song == null) return;
+        runAgentPlayerAction(() -> playPickedSong(song));
+    }
+
+    @Override public void agentPlayQueue(List<Song> songs, int startIndex) {
+        if (songs == null || songs.isEmpty()) return;
+        List<Song> copy = new ArrayList<>(songs);
+        int safe = Math.max(0, Math.min(startIndex, copy.size() - 1));
+        runAgentPlayerAction(() -> playQueue(copy, safe));
+    }
+
+    @Override public void agentQueueAdd(List<Song> songs, String position) {
+        if (songs == null || songs.isEmpty()) return;
+        List<Song> copy = new ArrayList<>(songs);
+        boolean next = "next".equalsIgnoreCase(position);
+        runAgentPlayerAction(() -> {
+            ensurePlaybackServiceStarted();
+            if (playback == null) {
+                // No live queue yet: the requested tracks become the pending queue and will start
+                // when PlaybackService binds. This preserves the command instead of silently dropping it.
+                pendingQueue = new ArrayList<>(copy);
+                pendingIndex = 0;
+                return;
+            }
+            if (next) {
+                // enqueueNext inserts at the same slot, so reverse to preserve the user's requested order.
+                for (int i = copy.size() - 1; i >= 0; i--) playback.enqueueNext(copy.get(i));
+            } else {
+                for (Song song : copy) playback.enqueueEnd(song);
+            }
+        });
+    }
+
+    @Override public void agentQueueInsertAt(List<Song> songs, int insertIndex) {
+        if (songs == null || songs.isEmpty()) return;
+        final List<Song> copy = new ArrayList<>(songs);
+        runAgentPlayerAction(() -> {
+            ensurePlaybackServiceStarted();
+            if (playback == null) {
+                // The unbound player has no existing queue positions to reference.
+                pendingQueue = new ArrayList<>(copy);
+                pendingIndex = 0;
+                return;
+            }
+            AgentQueueInsertion.insert(copy, insertIndex, new AgentQueueInsertion.Port<Song>() {
+                @Override public List<Song> snapshot() { return playback.queueSnapshot(); }
+                @Override public int currentIndex() { return playback.currentQueueIndex(); }
+                @Override public String key(Song song) { return song == null ? null : song.key(); }
+                @Override public void enqueueEnd(Song song) { playback.enqueueEnd(song); }
+                @Override public void move(int from, int to) { playback.moveQueueItem(from, to); }
+            });
+        });
+    }
+
+    @Override public void agentQueueRemove(int index) {
+        runAgentPlayerAction(() -> { if (playback != null) playback.removeAt(index); });
+    }
+
+    @Override public void agentQueueMove(int from, int to) {
+        runAgentPlayerAction(() -> { if (playback != null) playback.moveQueueItem(from, to); });
+    }
+
+    @Override public void agentQueuePlayAt(int index) {
+        runAgentPlayerAction(() -> { if (playback != null) playback.playAt(index); });
+    }
+
+    @Override public void agentSetListeningMode(boolean immersive) {
+        runAgentPlayerAction(() -> {
+            // Persist even when ServiceConnection is asynchronous.
+            getSharedPreferences(PlaybackService.LISTENING_MODE_PREFS, MODE_PRIVATE)
+                    .edit().putBoolean("enabled", immersive).apply();
+            ensurePlaybackServiceStarted();
+            if (playback != null) playback.setImmersiveMode(immersive);
+            // Reuse the manual toggle feedback; do not interrupt songs or change tool semantics.
+            showListeningModeFeedback(immersive);
+        });
+    }
+    @Override public boolean agentIsImmersiveMode() {
+        if (playback != null) return playback.isImmersiveMode();
+        return getSharedPreferences(PlaybackService.LISTENING_MODE_PREFS, MODE_PRIVATE)
+                .getBoolean("enabled", false);
+    }
+    @Override public void agentSetSleepTimerMinutes(int minutes) {
+        runAgentPlayerAction(() -> {
+            if (playback == null) pendingAgentSleepTimerMinutes = minutes;
+            ensurePlaybackServiceStarted();
+            if (playback != null) {
+                playback.setSleepTimerMinutes(minutes);
+                pendingAgentSleepTimerMinutes = null;
+            }
+        });
+    }
+    @Override public long agentSleepTimerRemainingMs() {
+        if (playback != null) return playback.sleepTimerRemainingMs();
+        Integer pending = pendingAgentSleepTimerMinutes;
+        return pending == null ? 0L : Math.max(0, pending) * 60_000L;
+    }
+
+    @Override public void agentPlaybackAction(String action) {
+        String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
+        main.post(() -> {
+            if (playback == null) return;
+            switch (a) {
+                case "play_pause": playback.toggle(); break;
+                case "next": playback.next(); break;
+                case "previous": playback.previous(); break;
+                case "pause": playback.pause(); break;
+                case "resume": if (!playback.snapshot().playing) playback.toggle(); break;
+                default: break;
+            }
+        });
+    }
+
+    @Override public void agentOpenExternalBrowser(String target) {
+        main.post(() -> {
+            try {
+                String raw = target == null ? "" : target.trim();
+                Uri uri = raw.startsWith("http://") || raw.startsWith("https://")
+                        ? Uri.parse(raw)
+                        : Uri.parse("https://www.google.com/search?q=" + Uri.encode(raw));
+                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            } catch (Exception e) { toast("无法打开外部浏览器"); }
+        });
     }
 
     private String greetingTitle() {
@@ -5331,7 +7328,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
             FrameLayout.LayoutParams coverLp = Ui.frame(Ui.dp(this, 118), Ui.dp(this, 118), Gravity.CENTER);
             artwork.addView(cover, coverLp);
             card.addView(artwork, Ui.lp(Ui.dp(this, 124), Ui.dp(this, 124)));
-            ImageLoader.load(song.coverUrl, cover, (bitmap, accentColor) -> ambient.setAccent(recentCoverAmbientAccent(bitmap, accentColor)));
+            // Cached art stays fully visible on warm entry. A disk/network miss fades in once,
+            // instead of flashing a grey tile and then replacing it with a full-opacity bitmap.
+            boolean awaitingCover = song.coverUrl != null && !song.coverUrl.trim().isEmpty()
+                    && ImageLoader.peek(song.coverUrl) == null;
+            cover.setAlpha(awaitingCover ? 0f : 1f);
+            ImageLoader.load(song.coverUrl, cover, (bitmap, accentColor) -> {
+                ambient.setAccent(recentCoverAmbientAccent(bitmap, accentColor));
+                if (awaitingCover && !SpringMotion.isReducedMotion())
+                    cover.animate().alpha(1f).setDuration(220L).setInterpolator(SpringMotion.SOFT).start();
+                else cover.setAlpha(1f);
+            });
 
             TextView title = Ui.text(this, song.title, 13, Ui.TEXT, true);
             title.setSingleLine(true);
@@ -7210,12 +9217,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if (!coverKey.trim().isEmpty()) ImageLoader.load(coverKey, holder.cover, null);
             }
 
-            holder.favoriteIcon.setIconColor(isFavorite(song) ? Ui.PINK : Ui.DIM);
+            boolean favorite = isFavorite(song);
+            holder.favoriteIcon.setIconColor(favorite ? Ui.PINK : Ui.DIM);
+            holder.favoriteIcon.setFavoriteState(favorite, false);
 
             SearchAllHolder bound = holder;
             holder.favorite.setOnClickListener(v -> {
                 favorites = store.toggleFavorite(song);
-                bound.favoriteIcon.setIconColor(isFavorite(song) ? Ui.PINK : Ui.DIM);
+                boolean nowFavorite = isFavorite(song);
+                bound.favoriteIcon.setIconColor(nowFavorite ? Ui.PINK : Ui.DIM);
+                bound.favoriteIcon.setFavoriteState(nowFavorite, true);
+                if (nowFavorite) animateHeartBurst(bound.favorite, Ui.PINK);
             });
             holder.next.setOnClickListener(v -> {
                 ensurePlaybackServiceStarted();
@@ -9342,6 +11354,22 @@ public final class MainActivity extends Activity implements PlaybackService.List
         sub.setSingleLine(true); sub.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(sub, new LinearLayout.LayoutParams(-1, 0, 1f));
         top.addView(texts, new LinearLayout.LayoutParams(0, Ui.dp(this, 78), 1f));
+        if ("daily".equals(collection.kind) || "private".equals(collection.kind)) {
+            FrameLayout refresh = new FrameLayout(this);
+            refresh.setForeground(Ui.playerIconRipple(collection.accent, 22, this));
+            refresh.setContentDescription("刷新" + collection.title + "推荐");
+            IconView refreshIcon = new IconView(this, IconView.Type.REFRESH, collection.accent);
+            refresh.addView(refreshIcon, Ui.frame(Ui.dp(this, 29), Ui.dp(this, 29), Gravity.CENTER));
+            top.addView(refresh, Ui.lp(Ui.dp(this, 44), Ui.dp(this, 44)));
+            refresh.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                refresh.animate().cancel();
+                if (!SpringMotion.isReducedMotion()) refreshIcon.animate().rotationBy(180f)
+                        .setDuration(420L).setInterpolator(SpringMotion.SOFT).start();
+                if ("daily".equals(collection.kind)) openDailyRecommendations(true);
+                else openPrivateRadio(true);
+            });
+        }
         hero.addView(top, Ui.lp(-1, Ui.dp(this, 78)));
 
         TextView play = filledAction("从第一首播放", collection.accent, Color.rgb(12, 12, 18));
@@ -9386,7 +11414,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
 
         String posture;
-        if ("private".equals(collection.kind)) posture = "私人电台会继续读取当前 Session 的听完、跳过和收藏反馈，后续队列会随你此刻的选择改变。";
+        if ("private".equals(collection.kind)) posture = "私人电台以你收藏的具体歌曲为种子，优先寻找有真实录音关联的新作品；无法获取关联数据时使用原推荐能力兜底。";
         else posture = "每日推荐偏向发现：在长期口味和近期兴趣之间保留一部分陌生候选，同时避免让同一歌手霸屏。";
         TextView state = Ui.text(this, posture, 10.8f, Ui.TEXT_2, false);
         state.setLineSpacing(0f, 1.18f);
@@ -9554,7 +11582,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout add = Ui.iconButton(this, IconView.Type.PLUS, 42, Ui.GREEN,
                 Color.argb(22, Color.red(Ui.GREEN), Color.green(Ui.GREEN), Color.blue(Ui.GREEN)));
         add.setContentDescription("向歌单添加歌曲");
-        add.setOnClickListener(v -> showAddSongsToPlaylist(p));
+        add.setOnClickListener(v -> { animatePlayerAddTap(add); showAddSongsToPlaylist(p); });
         playlistActions.addView(add, Ui.lp(Ui.dp(this, 42), Ui.dp(this, 42)));
         Space actionGap2 = new Space(this); playlistActions.addView(actionGap2, Ui.lp(Ui.dp(this, 7), 1));
         FrameLayout playlistSearch = Ui.iconButton(this, IconView.Type.SEARCH, 42, Ui.CYAN,
@@ -9661,7 +11689,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout add = Ui.iconButton(this, IconView.Type.PLUS, 42, Ui.GREEN,
                 Color.argb(22, Color.red(Ui.GREEN), Color.green(Ui.GREEN), Color.blue(Ui.GREEN)));
         add.setContentDescription("向歌单添加歌曲");
-        add.setOnClickListener(v -> showAddSongsToPlaylist(p));
+        add.setOnClickListener(v -> { animatePlayerAddTap(add); showAddSongsToPlaylist(p); });
         playlistActions.addView(add, Ui.lp(Ui.dp(this, 42), Ui.dp(this, 42)));
         Space actionGap2 = new Space(this); playlistActions.addView(actionGap2, Ui.lp(Ui.dp(this, 5), 1));
         FrameLayout playlistSearch = Ui.iconButton(this, IconView.Type.SEARCH, 42, Ui.CYAN,
@@ -10327,12 +12355,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
         boolean downloadActive = OfflineDownloadService.active(this, song);
         Song currentSong = playback == null ? null : playback.currentSong();
         boolean isCurrentSong = currentSong != null && currentSong.key().equals(song.key());
+        final boolean fullPlayerActionSheet = sourceRow == playerOverlay && isCurrentSong;
         ArrayList<String> rows = new ArrayList<>();
         rows.add(favText);
         rows.add("下一首播放");
         rows.add("加入播放列表");
         rows.add("添加到歌单");
-        rows.add("歌曲信息");
+        rows.add(fullPlayerActionSheet
+                ? (nowFullControlsMode ? "切换收纳模式" : "切换全览模式")
+                : "歌曲信息");
         if (explainableRecommendation) rows.add("为什么推荐这首");
         if (isCurrentSong) {
             rows.add("歌词显示设置");
@@ -10363,6 +12394,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 else { playQueue(java.util.Collections.singletonList(song), 0); toast("播放器启动中"); }
             } else if ("添加到歌单".equals(action)) {
                 showAddToPlaylist(song);
+            } else if ("切换全览模式".equals(action) && fullPlayerActionSheet) {
+                setNowPlayingControlsMode(true, true);
+            } else if ("切换收纳模式".equals(action) && fullPlayerActionSheet) {
+                setNowPlayingControlsMode(false, true);
             } else if ("歌曲信息".equals(action)) {
                 showSongInfo(song);
             } else if ("为什么推荐这首".equals(action)) {
@@ -10382,7 +12417,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             } else if ("从该歌单删除".equals(action) && removableFromPlaylist) {
                 removeSongFromPlaylistSmooth(playlistId, song, sourceRow);
             }
-        });
+        }, sourceRow == playerOverlay && isCurrentSong);
     }
 
     private void showSongInfo(Song song) {
@@ -10653,6 +12688,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         for (PlaybackHighlightState state : songHighlights.values()) state.setPlaying(state == current && playing, now);
         current.setAccent(playlistPlaybackAccent, now);
         for (FluidTrackHaloDrawable renderer : highlightRenderers.keySet()) renderer.refreshState();
+        if (nowSeekFlow != null) nowSeekFlow.refreshState();
     }
 
     private void bindPlaybackHalo(FluidTrackHaloDrawable halo, View row) {
@@ -11528,7 +13564,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             modeIcon.setIconColor(Ui.playerControlIconColor(accent));
             modeButton.setBackground(Ui.playerControlSurface(accent, 22, this));
             modeButton.setContentDescription(playModeLabel(nextMode));
-            if (nowModeIcon != null) { nowModeIcon.setType(playModeIcon(nextMode)); nowModeIcon.setIconColor(Ui.playerControlIconColor(accent)); }
+            if (nowModeIcon != null) { nowModeIcon.setImageResource(nowModeDrawable(nextMode)); nowModeIcon.setColorFilter(Ui.playerControlIconColor(accent)); }
             if (nowModeButton != null) nowModeButton.setBackground(Ui.playerIconRipple(accent, 23, this));
             showModeToast(playModeLabel(nextMode), accent);
         });
@@ -11579,12 +13615,33 @@ public final class MainActivity extends Activity implements PlaybackService.List
         lp.topMargin = Ui.dp(this, 8);
         card.addView(list, lp);
 
-        presentFractionModal(card, .50f);
+        presentFractionModal(card, .50f, true);
         list.post(() -> {
             if (playback == null || adapter.getCount() == 0) return;
             int current = Math.max(0, Math.min(playback.currentQueueIndex(), adapter.getCount() - 1));
             list.setSelection(Math.max(0, current - 2));
         });
+    }
+
+    /** MingCute Regular icons for the V122 five-action player dock only. */
+    private int nowModeDrawable(int mode) {
+        if (mode == PlaybackService.MODE_SHUFFLE) return R.drawable.mc_shuffle;
+        if (mode == PlaybackService.MODE_REPEAT_ONE) return R.drawable.mc_repeat_one;
+        return R.drawable.mc_repeat;
+    }
+
+    private FrameLayout nowPlayingVectorButton(int drawable, int iconSizeDp, int hitSizeDp,
+                                                int tint, String description) {
+        FrameLayout host = new FrameLayout(this);
+        host.setClickable(true);
+        host.setFocusable(true);
+        host.setContentDescription(description);
+        host.setBackground(Ui.playerIconRipple(tint, hitSizeDp / 2, this));
+        ImageView art = new ImageView(this);
+        art.setImageResource(drawable);
+        art.setColorFilter(Ui.playerControlIconColor(tint));
+        host.addView(art, Ui.frame(Ui.dp(this, iconSizeDp), Ui.dp(this, iconSizeDp), Gravity.CENTER));
+        return host;
     }
 
     private int playModeAccent(int mode) {
@@ -11635,21 +13692,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
                         .setDuration(155L).setInterpolator(SpringMotion.PRESS).start()).start();
     }
 
-    private void animatePlayerQueueTap(FrameLayout control) {
-        if (control == null || control.getChildCount() == 0) return;
-        View glyph = control.getChildAt(0);
-        glyph.animate().cancel();
-        if (SpringMotion.isReducedMotion()) {
-            glyph.setAlpha(.74f);
-            glyph.animate().alpha(1f).setDuration(SpringMotion.fadeDuration()).start();
-            return;
-        }
-        glyph.animate().translationY(-Ui.dp(this, 2.5f)).scaleX(1.065f).scaleY(.94f)
-                .setDuration(82L).setInterpolator(SpringMotion.SNAPPY)
-                .withEndAction(() -> glyph.animate().translationY(0f).scaleX(1f).scaleY(1f)
-                        .setDuration(150L).setInterpolator(SpringMotion.PRESS).start()).start();
-    }
-
     private void animatePlayerAddTap(FrameLayout control) {
         if (control == null || control.getChildCount() == 0) return;
         View glyph = control.getChildAt(0);
@@ -11659,10 +13701,16 @@ public final class MainActivity extends Activity implements PlaybackService.List
             glyph.animate().alpha(1f).setDuration(SpringMotion.fadeDuration()).start();
             return;
         }
-        glyph.animate().translationY(-Ui.dp(this, 3)).scaleX(1.10f).scaleY(1.10f)
-                .setDuration(82L).setInterpolator(SpringMotion.SNAPPY)
-                .withEndAction(() -> glyph.animate().translationY(0f).scaleX(1f).scaleY(1f)
-                        .setDuration(160L).setInterpolator(SpringMotion.PRESS).start()).start();
+        // PLUS is rotationally symmetric at every 90°. Advancing to the next quarter-turn instead
+        // of snapping back makes the intermediate 45° frame visible; a tiny squash prevents the
+        // motion from reading as a one-frame state replacement.
+        float start = glyph.getRotation();
+        float target = start + 90f;
+        glyph.animate().rotation(target + 5f).translationY(-Ui.dp(this, 1.5f))
+                .scaleX(.95f).scaleY(1.05f)
+                .setDuration(390L).setInterpolator(SpringMotion.CONTROL_MORPH)
+                .withEndAction(() -> glyph.animate().rotation(target).translationY(0f).scaleX(1f).scaleY(1f)
+                        .setDuration(170L).setInterpolator(SpringMotion.PRESS).start()).start();
     }
 
     private void animateDesktopLyricTap(FrameLayout control) {
@@ -12155,6 +14203,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void showAddToPlaylist(Song song) {
+        if (!libraryBootstrapReady) { toast("正在读取歌单，请稍后再添加"); return; }
         List<ImportedPlaylist> locals = new ArrayList<>();
         for (ImportedPlaylist p : playlists) if ("local".equals(p.source)) locals.add(p);
         if (locals.isEmpty()) {
@@ -13013,29 +15062,72 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void animateHeartBurst(View anchor, int color) {
-        if (anchor == null || appRoot == null || !anchor.isShown()) return;
+        if (anchor == null || appRoot == null || !anchor.isShown() || SpringMotion.isReducedMotion()) return;
         int[] root = new int[2], loc = new int[2];
-        appRoot.getLocationOnScreen(root); anchor.getLocationOnScreen(loc);
-        float cx = loc[0] - root[0] + anchor.getWidth() * .5f;
-        float cy = loc[1] - root[1] + anchor.getHeight() * .5f;
-        final int count = 6;
-        for (int i = 0; i < count; i++) {
-            View dot = new View(this);
-            int size = Ui.dp(this, i % 2 == 0 ? 4f : 3f);
-            dot.setBackground(Ui.round(Color.argb(185, Color.red(color), Color.green(color), Color.blue(color)), 8, this));
-            FrameLayout.LayoutParams lp = Ui.frame(size, size, Gravity.TOP | Gravity.START);
-            appRoot.addView(dot, lp);
-            dot.setX(cx - size * .5f); dot.setY(cy - size * .5f);
-            double angle = Math.PI * 2d * i / count - Math.PI / 2d;
-            float radius = Ui.dp(this, 16f + (i % 3) * 3f);
-            dot.setScaleX(.55f); dot.setScaleY(.55f); dot.setAlpha(.95f);
-            dot.animate().translationX((float)Math.cos(angle) * radius)
-                    .translationY((float)Math.sin(angle) * radius)
-                    .scaleX(1.05f).scaleY(1.05f).alpha(0f)
-                    .setDuration(330L).setInterpolator(SpringMotion.SOFT)
-                    .withEndAction(() -> { if (dot.getParent() instanceof ViewGroup) ((ViewGroup)dot.getParent()).removeView(dot); })
-                    .start();
-        }
+        appRoot.getLocationOnScreen(root);
+        anchor.getLocationOnScreen(loc);
+        final float cx = loc[0] - root[0] + anchor.getWidth() * .5f;
+        final float cy = loc[1] - root[1] + anchor.getHeight() * .5f;
+        final float edge = Math.min(anchor.getWidth(), anchor.getHeight()) * .26f;
+        final float travel = Math.max(Ui.dp(this, 34f), Math.min(anchor.getWidth(), anchor.getHeight()) * .82f);
+        final int count = 8;
+        final long duration = 900L;
+        final float[] progress = {0f};
+
+        // One full-screen drawing layer is more reliable than eight tiny child Views: it cannot be
+        // clipped by the heart/button hierarchy, and a high Z keeps the wave visible above player
+        // controls. Exactly eight particles travel along the eight compass directions.
+        View rippleLayer = new View(this) {
+            private final android.graphics.Paint particlePaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float t = Math.max(0f, Math.min(1f, progress[0]));
+                // Fast propagation through the first half, then a long water-ripple-like coast.
+                float fastT = Math.min(1f, t / .48f);
+                float fast = 1f - (float)Math.pow(1f - fastT, 3.2d);
+                float tailT = Math.max(0f, Math.min(1f, (t - .48f) / .52f));
+                float coast = tailT * tailT * (3f - 2f * tailT);
+                float move = t < .48f ? .78f * fast : .78f + .22f * coast;
+
+                // Stay fully legible while moving; only the latter half gradually dissolves.
+                float fadeT = Math.max(0f, Math.min(1f, (t - .52f) / .48f));
+                float alpha = 1f - fadeT * fadeT * (3f - 2f * fadeT);
+                float growT = Math.min(1f, t / .18f);
+                float radius = Ui.dp(MainActivity.this, 2.15f + 1.05f * growT - .55f * fadeT);
+
+                particlePaint.setStyle(android.graphics.Paint.Style.FILL);
+                particlePaint.setColor(Color.argb(Math.max(0, Math.min(255, Math.round(242f * alpha))),
+                        Color.red(color), Color.green(color), Color.blue(color)));
+                for (int i = 0; i < count; i++) {
+                    double angle = -Math.PI / 2d + Math.PI * 2d * i / count;
+                    float ux = (float)Math.cos(angle);
+                    float uy = (float)Math.sin(angle);
+                    float distance = edge + travel * move;
+                    canvas.drawCircle(cx + ux * distance, cy + uy * distance, Math.max(Ui.dp(MainActivity.this, 1.4f), radius), particlePaint);
+                }
+            }
+        };
+        rippleLayer.setClickable(false);
+        rippleLayer.setFocusable(false);
+        if (Build.VERSION.SDK_INT >= 21) rippleLayer.setElevation(Ui.dp(this, 64));
+        appRoot.addView(rippleLayer, Ui.frame(-1, -1, Gravity.FILL));
+        rippleLayer.bringToFront();
+
+        ValueAnimator ripple = ValueAnimator.ofFloat(0f, 1f);
+        ripple.setDuration(duration);
+        ripple.setInterpolator(input -> input);
+        ripple.addUpdateListener(a -> {
+            progress[0] = (Float)a.getAnimatedValue();
+            rippleLayer.invalidate();
+        });
+        ripple.addListener(new android.animation.AnimatorListenerAdapter() {
+            private void remove() {
+                if (rippleLayer.getParent() instanceof ViewGroup) ((ViewGroup)rippleLayer.getParent()).removeView(rippleLayer);
+            }
+            @Override public void onAnimationEnd(android.animation.Animator animation) { remove(); }
+            @Override public void onAnimationCancel(android.animation.Animator animation) { remove(); }
+        });
+        ripple.start();
     }
 
     private boolean isFavorite(Song s) {
@@ -13072,6 +15164,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         runOnUiThread(() -> {
             if (playbackBehaviorTracker != null) playbackBehaviorTracker.onSnapshot(snapshot);
             syncPlaybackHighlightState();
+            if (privateRadioFullScreen() && privateRadioDeckView != null)
+                privateRadioDeckView.updatePlayback(snapshot);
             QueueAdapter queueAdapter = visibleQueueAdapter.get();
             if (queueAdapter != null && playback != null && !reorderGestureActive)
                 queueAdapter.refresh(playback.queueSnapshot(), playback.currentQueueIndex());
@@ -13092,7 +15186,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 }
             }
             boolean playerPageOpen = playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE;
-            miniBar.setVisibility(playerPageOpen ? View.GONE : View.VISIBLE);
+            showMiniPlayerForPlayback(playerPageOpen);
             miniTitle.setText(snapshot.song.title);
             miniArtist.setText(snapshot.song.artist);
             miniPlayIcon.setPlaybackState(snapshot.playing, true);
@@ -13103,11 +15197,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
             FrameLayout.LayoutParams pp = (FrameLayout.LayoutParams) miniProgress.getLayoutParams();
             pp.width = (int) (available * (snapshot.durationMs > 0 ? Math.min(1d, (double) snapshot.positionMs / snapshot.durationMs) : 0));
             miniProgress.setLayoutParams(pp);
+            miniProgress.bindState(currentHighlightState());
 
             String artworkKey = snapshot.song.key() + "|" + snapshot.song.coverUrl;
             if (!artworkKey.equals(miniArtworkKey)) {
                 miniArtworkKey = artworkKey;
-                miniProgress.setBackground(Ui.round(Ui.PURPLE, 1.5f, this));
+                miniProgress.invalidate();
                 ImageLoader.load(snapshot.song.coverUrl, miniCover, (bmp, color) -> {
                     stars.setAccentColor(color);
                     DesktopLyricService.setAccent(this, color);
@@ -13116,7 +15211,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     playlistPlaybackAccentKey = artworkKey;
                     retintProgressiveLoadingRows(pageHost, color);
                     syncPlaybackHighlightState();
-                    miniProgress.setBackground(Ui.round(color, 1.5f, this));
+                    miniProgress.bindState(currentHighlightState());
                     updatePlaylistLocateButtonAccent();
                     refreshActivePlaylistHighlights();
                     if (playback != null) playback.setArtwork(bmp);
@@ -13132,7 +15227,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 // Smart collections (最近播放 / 每日推荐 / 私人电台 / 天气电台) are
                 // playlist-like detail pages. Playing a row must not rebuild the page or reset
                 // its ScrollView to the top merely because history received the newly played song.
-                if (tab == 0 && openSmartCollection == null && !modalOpen && !playerOpen && onboardingOverlay == null) renderTab();
+                if (startupComplete && !restoringPlaybackConnection && tab == 0 && openSmartCollection == null && !modalOpen && !playerOpen && onboardingOverlay == null) refreshHomeRecentFromPlayback();
             }
             if (snapshot.error == null || snapshot.error.trim().isEmpty()) {
                 lastErrorShown = null;
@@ -13438,6 +15533,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void closeNowPlaying() {
+        if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
+        if (nowActionDock != null) nowActionDock.collapse(false);
         if (artworkFlip != null) artworkFlip.reset();
         playerOpenGeneration++;
         cancelPlayerOpenMotion();
@@ -13624,6 +15721,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if (target >= .999f) finalizePlayerOpen();
                 else {
                     if (playerOverlay != null) playerOverlay.setVisibility(View.GONE);
+                    if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
                     resetMiniFullMorphTransforms();
                     miniBar.setAlpha(1f); miniBar.setTranslationY(0f); miniBar.setScaleX(1f); miniBar.setScaleY(1f);
                     if (pageHost != null) pageHost.setAlpha(1f);
@@ -13914,6 +16012,185 @@ public final class MainActivity extends Activity implements PlaybackService.List
         loadVinylStackNeighbours();
     }
 
+    /**
+     * V125 original/full versus V122 compact presentation. This method only
+     * reparents the SAME mode and queue buttons into edge slots in full mode.
+     * Previous/play/next stay inside their original centered three-key row.
+     */
+    private void setNowPlayingControlsMode(boolean full, boolean animate) {
+        if (nowActionDock == null || nowFullTransportHost == null
+                || nowFullModeButton == null || nowFullQueueButton == null) return;
+        // V129: apply vertical density EVEN when the initial compact state is the
+        // same as the dock default. Otherwise first opening still uses full-mode
+        // spacing and only later switches become compact.
+        updateNowPlayingVerticalDensity(full);
+        if (nowFullControlsMode == full && (full == nowActionDock.isFullMode())) return;
+        nowFullControlsMode = full;
+        // Full overview restores the close-spaced transports; compact disclosure
+        // retains the V122 private-radio spacing (no change to button shapes).
+        updateNowPlayingTransportSpacing(full, animate);
+        // Stop ongoing cascade first, at its current state, and then settle it.
+        // Never rebuild the entire player (that would reset cover/lyrics/seekbar).
+        nowActionDock.collapse(false);
+        detachNowPlayingAction(nowFullModeButton);
+        detachNowPlayingAction(nowFullQueueButton);
+        if (full) {
+            nowActionDock.setFullMode(true);
+            // Edge positions correspond to the pre-V122 five-control distribution.
+            nowFullTransportHost.addView(nowFullModeButton,
+                    Ui.frame(Ui.dp(this, 48), Ui.dp(this, 90), Gravity.START | Gravity.CENTER_VERTICAL));
+            nowFullTransportHost.addView(nowFullQueueButton,
+                    Ui.frame(Ui.dp(this, 48), Ui.dp(this, 90), Gravity.END | Gravity.CENTER_VERTICAL));
+            prepareNowPlayingEdgeAction(nowFullModeButton);
+            prepareNowPlayingEdgeAction(nowFullQueueButton);
+            // Float the actual center three-key row above any edge touch surfaces.
+            // It has only three listeners and its unchanged geometry wins overlaps.
+            View centerTransport = nowFullTransportHost.getChildAt(0);
+            if (centerTransport != null) centerTransport.bringToFront();
+            if (animate) animateNowPlayingModeEntry(true);
+        } else {
+            nowActionDock.addView(nowFullModeButton, 0,
+                    Ui.frame(Ui.dp(this, 48), Ui.dp(this, 48), Gravity.CENTER));
+            nowActionDock.addView(nowFullQueueButton, 0,
+                    Ui.frame(Ui.dp(this, 48), Ui.dp(this, 48), Gravity.CENTER));
+            nowActionDock.setFullMode(false);
+            if (animate) animateNowPlayingModeEntry(false);
+        }
+        getSharedPreferences("xingyu_ui_settings", MODE_PRIVATE).edit()
+                .putBoolean(PLAYER_CONTROLS_PREF, full).apply();
+    }
+
+    /**
+     * V129: ONLY the collapsed/disclosure presentation uses a denser vertical
+     * layout. The overview restores its original V128 metrics byte-for-byte.
+     * All three transport views remain the very same buttons, with their
+     * callbacks, morph and horizontal margins untouched.
+     *
+     * Compact savings from the pre-V129 row: 5dp dock gap + 10dp dock height
+     * + 10dp seek container + 4dp timestamps = 29dp higher transport row.
+     */
+    private void updateNowPlayingVerticalDensity(boolean full) {
+        if (nowActionDock != null && nowActionDock.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) nowActionDock.getLayoutParams();
+            final int height = Ui.dp(this, full ? 58 : 48);
+            final int top = Ui.dp(this, full ? 5 : 0);
+            if (p.height != height || p.topMargin != top) {
+                p.height = height;
+                p.topMargin = top;
+                nowActionDock.setLayoutParams(p);
+            }
+        }
+        if (nowSeek != null && nowSeek.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) nowSeek.getLayoutParams();
+            final int height = Ui.dp(this, full ? 38 : 28);
+            if (p.height != height) {
+                p.height = height;
+                nowSeek.setLayoutParams(p);
+            }
+        }
+        if (nowTime != null && nowTime.getParent() instanceof LinearLayout) {
+            LinearLayout timestamps = (LinearLayout) nowTime.getParent();
+            final int height = Ui.dp(this, full ? 22 : 18);
+            if (timestamps.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) timestamps.getLayoutParams();
+                if (p.height != height) {
+                    p.height = height;
+                    timestamps.setLayoutParams(p);
+                }
+            }
+            // Don't leave taller child slots inside the shorter compact row.
+            for (int i = 0; i < timestamps.getChildCount(); i++) {
+                View timestamp = timestamps.getChildAt(i);
+                if (timestamp.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) timestamp.getLayoutParams();
+                    if (p.height != height) {
+                        p.height = height;
+                        timestamp.setLayoutParams(p);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * V126 transport spacing: prior full layout places Prev/Next near the central
+     * play disc; compact mode preserves the V122 radio-inspired 25dp breathing
+     * room. Keep the real buttons and their IconViews, listeners, colors and
+     * playback morph intact. Only the symmetric margins of Play change.
+     *
+     * A FLIP translation compensates for the synchronous layout change, so even
+     * rapid mid-flight mode reversals start at the current visual positions.
+     * The play disc stays centered throughout the motion.
+     */
+    private void updateNowPlayingTransportSpacing(boolean full, boolean animate) {
+        if (nowPlayButton == null || nowTransportPrevButton == null || nowTransportNextButton == null)
+            return;
+        if (!(nowPlayButton.getLayoutParams() instanceof LinearLayout.LayoutParams)) return;
+        LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) nowPlayButton.getLayoutParams();
+        final int target = Ui.dp(this, full ? 2 : 25);
+        final int old = p.leftMargin;
+        if (old == target && p.rightMargin == target) return;
+
+        // Read the current on-screen offset BEFORE cancelling a pending FLIP.
+        // This makes immediate mode reversals visually continuous.
+        final float prevOffset = nowTransportPrevButton.getTranslationX();
+        final float nextOffset = nowTransportNextButton.getTranslationX();
+        nowTransportPrevButton.animate().cancel();
+        nowTransportNextButton.animate().cancel();
+        p.leftMargin = target;
+        p.rightMargin = target;
+        nowPlayButton.setLayoutParams(p);
+        if (!animate || SpringMotion.isReducedMotion()) {
+            nowTransportPrevButton.setTranslationX(0f);
+            nowTransportNextButton.setTranslationX(0f);
+            return;
+        }
+        // Symmetrical row + Gravity.CENTER: the left control shifts by
+        // old-target, and the right control shifts by target-old.
+        nowTransportPrevButton.setTranslationX(prevOffset + target - old);
+        nowTransportNextButton.setTranslationX(nextOffset + old - target);
+        nowTransportPrevButton.animate().translationX(0f)
+                .setDuration(280L).setInterpolator(SpringMotion.PAGE).start();
+        nowTransportNextButton.animate().translationX(0f)
+                .setDuration(280L).setInterpolator(SpringMotion.PAGE).start();
+    }
+
+    private void detachNowPlayingAction(View child) {
+        if (child != null && child.getParent() instanceof ViewGroup)
+            ((ViewGroup) child.getParent()).removeView(child);
+    }
+
+    private void prepareNowPlayingEdgeAction(View child) {
+        child.animate().cancel();
+        child.setVisibility(View.VISIBLE);
+        child.setAlpha(1f);
+        child.setEnabled(true);
+        child.setScaleX(1f); child.setScaleY(1f);
+        child.setTranslationX(0f); child.setTranslationY(0f);
+    }
+
+    private void animateNowPlayingModeEntry(boolean full) {
+        // Visual-only stagger. The player/seekbar and playback chain never animate.
+        if (com.xingyu.music.ui.SpringMotion.isReducedMotion()) return;
+        View[] items = full ? new View[]{nowFullModeButton, nowFullQueueButton}
+                            : new View[]{nowFavoriteButton};
+        for (int i = 0; i < items.length; i++) {
+            View item = items[i];
+            if (item == null) continue;
+            item.animate().cancel();
+            item.setAlpha(.45f);
+            item.setTranslationY(Ui.dp(this, full ? 6 : -5));
+            item.animate().alpha(1f).translationY(0f).setStartDelay(45L * i)
+                    .setDuration(290L).setInterpolator(SpringMotion.PAGE).start();
+        }
+    }
+
+    private void sizeNowPlayingGlyph(FrameLayout button, int drawnSizeDp) {
+        if (button == null || button.getChildCount() == 0) return;
+        View icon = button.getChildAt(0);
+        icon.setLayoutParams(Ui.frame(Ui.dp(this, drawnSizeDp), Ui.dp(this, drawnSizeDp), Gravity.CENTER));
+    }
+
     private void buildNowPlaying() {
         playerOverlay = new FrameLayout(this);
         playerOverlay.setBackgroundColor(Ui.BG);
@@ -13997,7 +16274,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         // At the outer ScrollView's bottom limit this reduces maxScroll by ~32dp, so the
         // whole composition rests lower and exposes more of the vinyl at the top. All
         // internal spacing (especially transport -> lyricPanel's 44dp gap) stays unchanged.
-        content.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 6));
+        content.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 20), Ui.dp(this, 25));
         scroll.addView(content);
         playerSafe.addView(scroll, Ui.frame(-1, -1, Gravity.FILL));
 
@@ -14024,9 +16301,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout more = Ui.iconButton(this, IconView.Type.MORE, 42, Ui.playerControlIconColor(Ui.PURPLE), Color.TRANSPARENT);
         more.setBackground(Ui.playerIconRipple(Ui.PURPLE, 21, this));
         more.setOnClickListener(v -> {
-            animatePlayerQueueTap(more);
             Song song = playback == null ? null : playback.currentSong();
-            if (song != null) showSongActions(song);
+            if (song != null) showSongActions(song, null, playerOverlay);
         });
         rightActions.addView(more, Ui.lp(Ui.dp(this, 42), Ui.dp(this, 42)));
         more.postDelayed(() -> maybeShowContextCoach(COACH_SLEEP_TIMER, more,
@@ -14101,35 +16377,60 @@ public final class MainActivity extends Activity implements PlaybackService.List
         artistPosition.topMargin=Ui.dp(this,visualDp+56);
         artworkFront.addView(nowArtist,artistPosition);
 
-        // V75: keep the center favorite anchored to the exact screen/content center, while the
-        // lyrics and add actions hug the usable left/right edges. This restores the wide, airy
-        // composition from the original player instead of centering all three inside equal thirds.
-        FrameLayout metaRow = new FrameLayout(this);
+        // V122: quiet collapsed state is a single concave diamond. Its four arms bend
+        // continuously into a heart while the MingCute actions cascade outward, exactly
+        // in the shared-progress, reversible grammar of Home's FluidToolDock.
+        int initialMode = playback == null ? PlaybackService.MODE_SEQUENTIAL : playback.getPlayMode();
+        int initialModeAccent = playModeAccent(initialMode);
+        FrameLayout modeButton = nowPlayingVectorButton(nowModeDrawable(initialMode), 31, 48,
+                initialModeAccent, playModeLabel(initialMode));
+        nowModeIcon = (ImageView) modeButton.getChildAt(0);
+        nowModeButton = modeButton;
+        modeButton.setOnClickListener(v -> {
+            animatePlayerModeTap(modeButton);
+            if (playback == null) return;
+            int mode = playback.cyclePlayMode();
+            int accent = playModeAccent(mode);
+            nowModeIcon.setImageResource(nowModeDrawable(mode));
+            nowModeIcon.setColorFilter(Ui.playerControlIconColor(accent));
+            modeButton.setBackground(Ui.playerIconRipple(accent, 24, this));
+            modeButton.setContentDescription(playModeLabel(mode));
+            modeButton.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+            showModeToast(playModeLabel(mode), accent);
+            // Stay expanded so repeated taps can cycle sequential → single → shuffle.
+        });
 
-        FrameLayout desktopLyricQuick = new FrameLayout(this);
-        desktopLyricQuick.setBackground(Ui.playerIconRipple(Ui.CYAN, 21, this));
-        ImageView desktopLyricGlyph = new ImageView(this);
-        desktopLyricGlyph.setImageResource(R.drawable.ic_lyric_toggle);
-        desktopLyricGlyph.setColorFilter(Ui.playerControlIconColor(Ui.CYAN));
-        desktopLyricGlyph.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
-        desktopLyricQuick.addView(desktopLyricGlyph, Ui.frame(-1, -1, Gravity.FILL));
-        desktopLyricQuick.setContentDescription("开启桌面歌词");
-        desktopLyricQuick.setClickable(true);
-        Ui.applyRipple(desktopLyricQuick, Color.TRANSPARENT);
+        FrameLayout desktopLyricQuick = nowPlayingVectorButton(R.drawable.mc_miniplayer, 31, 48,
+                Ui.CYAN, "开启桌面歌词");
         desktopLyricQuick.setOnClickListener(v -> {
             animateDesktopLyricTap(desktopLyricQuick);
+            if (nowActionDock != null) nowActionDock.collapse(true);
             enableDesktopLyricsDirectly();
         });
-        metaRow.addView(desktopLyricQuick, Ui.frame(Ui.dp(this, 42), Ui.dp(this, 42), Gravity.START | Gravity.CENTER_VERTICAL));
         desktopLyricQuick.postDelayed(() -> maybeShowContextCoach(COACH_DESKTOP_LYRIC, desktopLyricQuick,
                 "桌面歌词", "点这里可以直接把当前歌词显示到桌面。"), 260L);
 
-        nowFavoriteButton = Ui.iconButton(this, IconView.Type.HEART, 42, Ui.playerControlIconColor(Ui.PINK), Color.TRANSPARENT);
-        nowFavoriteButton.setBackground(Ui.playerIconRipple(Ui.PINK, 21, this));
+        nowFavoriteButton = Ui.iconButton(this, IconView.Type.HEART, 52,
+                Ui.playerControlIconColor(Ui.PINK), Color.TRANSPARENT);
+        nowFavoriteButton.setBackground(Ui.playerIconRipple(Ui.PINK, 26, this));
+        sizeNowPlayingGlyph(nowFavoriteButton, 40);
         nowFavoriteIcon = (IconView) nowFavoriteButton.getChildAt(0);
+        // Restore the V121 slim heart silhouette; its fill/burst animation is unchanged.
+        nowFavoriteIcon.setMingCuteHeart(false);
         nowFavoriteIcon.setFavoriteState(false, false);
-        nowFavoriteButton.setContentDescription("收藏");
+        nowFavoriteButton.setContentDescription("展开播放操作；展开后点击收藏歌曲");
         nowFavoriteButton.setOnClickListener(v -> {
+            if (!nowFullControlsMode && nowActionDock != null
+                    && nowActionDock.isExpanded() && !nowActionDock.isSettledExpanded()) {
+                nowActionDock.collapse(true); // rapid re-tap reverses opening from its current frame
+                return;
+            }
+            if (!nowFullControlsMode && (nowActionDock == null || !nowActionDock.isExpanded())) {
+                if (nowActionDock != null) nowActionDock.setExpanded(true, true);
+                nowFavoriteButton.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                nowFavoriteButton.setContentDescription("收藏歌曲；长按收起功能");
+                return;
+            }
             Song song = playback == null ? null : playback.currentSong();
             if (song != null) {
                 favorites = store.toggleFavorite(song);
@@ -14143,30 +16444,82 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 toast(favorite ? "已收藏" : "已取消收藏");
             }
         });
-        metaRow.addView(nowFavoriteButton, Ui.frame(Ui.dp(this, 42), Ui.dp(this, 42), Gravity.CENTER));
+        nowFavoriteButton.setOnLongClickListener(v -> {
+            if (nowFullControlsMode || nowActionDock == null || !nowActionDock.isExpanded()) return false;
+            nowActionDock.collapse(true);
+            nowFavoriteButton.setContentDescription("展开播放操作；展开后点击收藏歌曲");
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            return true;
+        });
 
-        FrameLayout addToPlaylist = Ui.iconButton(this, IconView.Type.PLUS, 42, Ui.playerControlIconColor(Ui.PURPLE), Color.TRANSPARENT);
-        addToPlaylist.setBackground(Ui.playerIconRipple(Ui.PURPLE, 21, this));
+        // The original PLUS glyph and its continuous 90-degree rotation are unchanged.
+        FrameLayout addToPlaylist = Ui.iconButton(this, IconView.Type.PLUS, 50,
+                Ui.playerControlIconColor(Ui.PURPLE), Color.TRANSPARENT);
+        addToPlaylist.setBackground(Ui.playerIconRipple(Ui.PURPLE, 25, this));
+        sizeNowPlayingGlyph(addToPlaylist, 36);
         addToPlaylist.setContentDescription("添加到歌单");
         addToPlaylist.setOnClickListener(v -> {
+            // Keep the original continuous PLUS rotation visible; do not close
+            // the dock underneath a still-rotating glyph.
             animatePlayerAddTap(addToPlaylist);
             Song song = playback == null ? null : playback.currentSong();
             if (song != null) showAddToPlaylist(song);
         });
-        metaRow.addView(addToPlaylist, Ui.frame(Ui.dp(this, 42), Ui.dp(this, 42), Gravity.END | Gravity.CENTER_VERTICAL));
 
-        LinearLayout.LayoutParams metaP = Ui.lp(-1, Ui.dp(this, 44)); metaP.topMargin = Ui.dp(this, 5);
-        content.addView(metaRow, metaP);
+        FrameLayout queueButton = nowPlayingVectorButton(R.drawable.mc_playlist, 31, 48,
+                Ui.CYAN, "播放列表");
+        queueButton.setOnClickListener(v -> {
+            // V124: queue is a child modal of the expanded action dock.
+            // Dismissing the sheet (outside tap, swipe, or Back) must reveal
+            // the same five-action expanded state, without another unfold.
+            showPlaybackQueue();
+        });
+        queueButton.setOnLongClickListener(v -> {
+            if (nowActionDock != null) nowActionDock.collapse(true);
+            toggleVinylBrowse(); return true;
+        });
+
+        nowActionDock = new PlayerCascadeDock(this, nowFavoriteButton, nowFavoriteIcon,
+                modeButton, desktopLyricQuick, addToPlaylist, queueButton,
+                Ui.playerControlIconColor(Ui.PURPLE));
+        // A blank-area tap dismisses the expanded fan; touching the heart while
+        // settled preserves its original favorite toggle/burst.
+        nowActionDock.setContentDescription("展开或收起播放操作");
+        nowActionDock.setOnClickListener(v -> {
+            if (nowActionDock != null && nowActionDock.isExpanded()) nowActionDock.collapse(true);
+        });
+        LinearLayout.LayoutParams metaP = Ui.lp(-1, Ui.dp(this, 58));
+        metaP.topMargin = Ui.dp(this, 5);
+        content.addView(nowActionDock, metaP);
+        // Same action View instances are moved between presentations; no duplicate
+        // favorite state, mode listeners, plus rotation, or queue Back navigation.
+        nowFullModeButton = modeButton;
+        nowFullQueueButton = queueButton;
 
         nowSeek = new SeekBar(this);
         nowSeek.setMax(1000);
         nowSeek.setPadding(0, 0, 0, 0);
+        // V128: use the native SeekBar's progress levels/dragging while sharing the
+        // playlist playing-row's cover spectrum and song-owned motion phase.
+        nowSeekFlow = new FluidSeekProgressDrawable(getResources().getDisplayMetrics().density);
+        // V129: the platform stretches an ordinary GradientDrawable to the
+        // SeekBar's full track bounds, producing the ugly broad grey rectangle.
+        // Draw a centre-aligned hairline independently of the touch target.
+        com.xingyu.music.ui.ThinSeekTrackDrawable remaining =
+                new com.xingyu.music.ui.ThinSeekTrackDrawable(
+                        getResources().getDisplayMetrics().density);
+        android.graphics.drawable.LayerDrawable nativeTrack = new android.graphics.drawable.LayerDrawable(
+                new Drawable[]{remaining, nowSeekFlow});
+        nativeTrack.setId(0, android.R.id.background);
+        nativeTrack.setId(1, android.R.id.progress);
+        nowSeek.setProgressDrawable(nativeTrack);
         if (Build.VERSION.SDK_INT >= 21) {
-            nowSeek.setProgressTintList(ColorStateList.valueOf(nowAccent));
+            // Tinting the progress layer would destroy the multicolour moving shader.
+            nowSeek.setProgressTintList(null);
             nowSeek.setThumbTintList(ColorStateList.valueOf(nowAccent));
         }
         LinearLayout.LayoutParams seekP = Ui.lp(-1, Ui.dp(this, 38));
-        seekP.topMargin = Ui.dp(this, 12);
+        seekP.topMargin = 0; // V127: progress advances toward the controls; free lower breathing room
         content.addView(nowSeek, seekP);
 
         LinearLayout times = Ui.row(this);
@@ -14177,32 +16530,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
         times.addView(nowDuration, new LinearLayout.LayoutParams(0, Ui.dp(this, 22), 1f));
         content.addView(times, Ui.lp(-1, Ui.dp(this, 22)));
 
-        // One full-width transport row: mode / previous / play-pause / next / queue.
+        // V122 adopts the private-radio three-key geometry: previous/play/next only.
+        // V126 keeps white Next/Prev icons in BOTH modes.
+        // The 25dp initial margins are V122's compact presentation; V126 restores
+        // old close spacing only when full overview is selected.
         LinearLayout controls = Ui.row(this);
-        controls.setGravity(Gravity.CENTER_VERTICAL);
-
-        int initialMode = playback == null ? PlaybackService.MODE_SEQUENTIAL : playback.getPlayMode();
-        int initialModeAccent = playModeAccent(initialMode);
-        FrameLayout modeButton = Ui.iconButton(this, playModeIcon(initialMode), 46, Ui.playerControlIconColor(initialModeAccent), Color.TRANSPARENT);
-        modeButton.setBackground(Ui.playerIconRipple(initialModeAccent, 23, this));
-        nowModeIcon = (IconView) modeButton.getChildAt(0);
-        nowModeButton = modeButton;
-        modeButton.setContentDescription(playModeLabel(initialMode));
-        modeButton.setOnClickListener(v -> {
-            animatePlayerModeTap(modeButton);
-            if (playback == null) return;
-            int mode = playback.cyclePlayMode();
-            int accent = playModeAccent(mode);
-            nowModeIcon.setType(playModeIcon(mode));
-            nowModeIcon.setIconColor(Ui.playerControlIconColor(accent));
-            modeButton.setBackground(Ui.playerIconRipple(accent, 23, this));
-            modeButton.setContentDescription(playModeLabel(mode));
-            modeButton.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
-            showModeToast(playModeLabel(mode), accent);
-        });
-
-        FrameLayout prev = Ui.iconButton(this, IconView.Type.PREV, 50, Ui.playerControlIconColor(Ui.BLUE), Color.TRANSPARENT);
-        prev.setBackground(Ui.playerIconRipple(Ui.BLUE, 25, this));
+        controls.setGravity(Gravity.CENTER);
+        FrameLayout prev = Ui.iconButton(this, IconView.Type.PREV, 70, Color.WHITE, Color.TRANSPARENT);
+        prev.setBackground(Ui.playerIconRipple(Color.WHITE, 35, this));
+        sizeNowPlayingGlyph(prev, 52);
+        nowTransportPrevButton = prev;
+        prev.setContentDescription("上一首");
         prev.setOnClickListener(v -> {
             animatePlayerDirectionalTap(prev, -1);
             if (playback != null) playback.previous();
@@ -14210,32 +16548,44 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout play = Ui.iconButton(this, IconView.Type.PLAY, 66, Color.rgb(13, 18, 22), Ui.CYAN);
         play.setBackground(Ui.primaryFill(Ui.CYAN, 33, this));
         nowPlayButton = play;
+        sizeNowPlayingGlyph(play, 57);
         nowPlayIcon = (IconView) play.getChildAt(0);
+        nowPlayIcon.setExpressivePlaybackMorph(true);
+        play.setContentDescription("播放");
         play.setOnClickListener(v -> {
             animatePrimaryTransportTap(play);
             if (playback != null) playback.toggle();
         });
-        FrameLayout next = Ui.iconButton(this, IconView.Type.NEXT, 50, Ui.playerControlIconColor(Ui.BLUE), Color.TRANSPARENT);
-        next.setBackground(Ui.playerIconRipple(Ui.BLUE, 25, this));
+        FrameLayout next = Ui.iconButton(this, IconView.Type.NEXT, 70, Color.WHITE, Color.TRANSPARENT);
+        next.setBackground(Ui.playerIconRipple(Color.WHITE, 35, this));
+        sizeNowPlayingGlyph(next, 52);
+        nowTransportNextButton = next;
+        next.setContentDescription("下一首");
         next.setOnClickListener(v -> {
             animatePlayerDirectionalTap(next, +1);
             if (playbackBehaviorTracker != null) playbackBehaviorTracker.markManualSkip();
             if (playback != null) playback.next();
         });
-        FrameLayout queueButton = Ui.iconButton(this, IconView.Type.PLAYLIST, 46, Ui.playerControlIconColor(Ui.CYAN), Color.TRANSPARENT);
-        queueButton.setBackground(Ui.playerIconRipple(Ui.CYAN, 23, this));
-        queueButton.setContentDescription("播放列表");
-        queueButton.setOnClickListener(v -> { animatePlayerQueueTap(queueButton); showPlaybackQueue(); });
-        queueButton.setOnLongClickListener(v -> { toggleVinylBrowse(); return true; });
-
-        controls.addView(controlSlot(modeButton, 46), new LinearLayout.LayoutParams(0, Ui.dp(this, 72), 1f));
-        controls.addView(controlSlot(prev, 50), new LinearLayout.LayoutParams(0, Ui.dp(this, 72), 1f));
-        controls.addView(controlSlot(play, 66), new LinearLayout.LayoutParams(0, Ui.dp(this, 76), 1.18f));
-        controls.addView(controlSlot(next, 50), new LinearLayout.LayoutParams(0, Ui.dp(this, 72), 1f));
-        controls.addView(controlSlot(queueButton, 46), new LinearLayout.LayoutParams(0, Ui.dp(this, 72), 1f));
-        LinearLayout.LayoutParams ctrlP = Ui.lp(-1, Ui.dp(this, 78));
-        ctrlP.topMargin = Ui.dp(this, 10);
-        content.addView(controls, ctrlP);
+        controls.addView(prev, new LinearLayout.LayoutParams(Ui.dp(this, 70), Ui.dp(this, 90)));
+        LinearLayout.LayoutParams primaryP = Ui.lp(Ui.dp(this, 66), Ui.dp(this, 66));
+        primaryP.leftMargin = Ui.dp(this, 25);
+        primaryP.rightMargin = Ui.dp(this, 25);
+        controls.addView(play, primaryP);
+        controls.addView(next, new LinearLayout.LayoutParams(Ui.dp(this, 70), Ui.dp(this, 90)));
+        LinearLayout.LayoutParams ctrlP = Ui.lp(-1, Ui.dp(this, 94));
+        ctrlP.topMargin = 0; // V127: preserve the same 3 transport glyphs; move the row up another 4dp
+        // Shared full-width host keeps the same three real controls in both modes.
+        // Full adds edge Mode/Queue; the cluster tightens its symmetric spacing.
+        // Compact returns to the original private-radio 25dp cluster.
+        nowFullTransportHost = new FrameLayout(this);
+        nowFullTransportHost.setClipChildren(false);
+        nowFullTransportHost.setClipToPadding(false);
+        nowFullTransportHost.addView(controls, Ui.frame(-1, -1, Gravity.FILL));
+        content.addView(nowFullTransportHost, ctrlP);
+        // Default is V124 compact mode; remember the explicit choice per app.
+        boolean fullByPreference = getSharedPreferences("xingyu_ui_settings", MODE_PRIVATE)
+                .getBoolean(PLAYER_CONTROLS_PREF, false);
+        setNowPlayingControlsMode(fullByPreference, false);
 
         // Synced lyric viewport. It owns its own scroll position so the active line can
         // stay centered without moving the transport controls above it.
@@ -14440,19 +16790,24 @@ public final class MainActivity extends Activity implements PlaybackService.List
         setNowPlayingArtistText(s.song);
         int sourceTint = s.song.variants().size() > 1 ? Ui.CYAN : ("tx".equals(s.song.source) ? Ui.GREEN : Ui.GOLD);
         nowPlayIcon.setPlaybackState(s.playing, true);
+        if (nowPlayButton != null) nowPlayButton.setContentDescription(s.playing ? "暂停" : "播放");
         nowFavoriteIcon.setIconColor(isFavorite(s.song) ? Ui.PINK : Ui.playerControlIconColor(Ui.PINK));
         nowFavoriteIcon.setFavoriteState(isFavorite(s.song), false);
         if (nowModeIcon != null && playback != null) {
             int mode = playback.getPlayMode();
             int accent = playModeAccent(mode);
-            nowModeIcon.setType(playModeIcon(mode));
-            nowModeIcon.setIconColor(Ui.playerControlIconColor(accent));
+            nowModeIcon.setImageResource(nowModeDrawable(mode));
+            nowModeIcon.setColorFilter(Ui.playerControlIconColor(accent));
             if (nowModeButton != null) nowModeButton.setBackground(Ui.playerIconRipple(accent, 23, this));
         }
         nowTime.setText(Ui.time(s.positionMs));
         nowDuration.setText(Ui.time(s.durationMs));
         if (nowVinylStack != null) nowVinylStack.setSpinning(s.playing); else nowVinyl.setSpinning(s.playing);
         if (s.durationMs > 0) nowSeek.setProgress((int) Math.min(1000, s.positionMs * 1000 / s.durationMs));
+        if (nowSeekFlow != null) {
+            nowSeekFlow.bindState(currentHighlightState());
+            nowSeekFlow.setRendering(playerVisualsResumed);
+        }
         String artworkKey = s.song.key() + "|" + s.song.coverUrl;
         if (!artworkKey.equals(nowArtworkKey)) {
             stackArtworkKeys[2] = artworkKey;
@@ -14470,7 +16825,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (nowPlayButton != null) nowPlayButton.setBackground(Ui.primaryFill(nowAccent, 33, this));
             if (lyricUseCoverColor) applyCoverLyricGradient(nowAccent);
             if (Build.VERSION.SDK_INT >= 21) {
-                nowSeek.setProgressTintList(ColorStateList.valueOf(nowAccent));
                 nowSeek.setThumbTintList(ColorStateList.valueOf(nowAccent));
             }
             final int pendingSwipeDirection = trackSwipeDirection;
@@ -14518,7 +16872,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if (nowPlayButton != null) nowPlayButton.setBackground(Ui.primaryFill(color, 33, this));
                 if (lyricUseCoverColor) applyCoverLyricGradient(color);
                 if (Build.VERSION.SDK_INT >= 21) {
-                    nowSeek.setProgressTintList(ColorStateList.valueOf(color));
                     nowSeek.setThumbTintList(ColorStateList.valueOf(color));
                 }
                 if (playback != null) playback.setArtwork(bmp);
@@ -15498,8 +17851,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 .withEndAction(() -> snackbar.setVisibility(View.GONE)).start(), 2400);
     }
 
+    /** A single low-interruption toast for UI and Agent listening-mode switches. */
+    private void showListeningModeFeedback(boolean immersive) {
+        String label = immersive ? "已开启沉浸模式 · " + selectedImmersiveTimeoutSeconds() + "秒无声跳过" : "已开启常规模式 · 完整检索音源";
+        showModeToast(label, immersive ? Ui.CYAN : Ui.PURPLE);
+    }
+
+    private Runnable listeningModeToastDismiss;
+
     private void showModeToast(String label, int accent) {
         if (snackbar == null) return;
+        if (listeningModeToastDismiss != null) snackbar.removeCallbacks(listeningModeToastDismiss);
         snackbar.animate().cancel();
         snackbar.bringToFront();
         snackbar.setText("  " + (label == null ? "播放模式" : label));
@@ -15510,8 +17872,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         snackbar.setTranslationY(-Ui.dp(this, 10));
         snackbar.setScaleX(.96f); snackbar.setScaleY(.96f);
         snackbar.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(165).start();
-        snackbar.postDelayed(() -> snackbar.animate().alpha(0f).translationY(-Ui.dp(this, 8)).setDuration(170)
-                .withEndAction(() -> snackbar.setVisibility(View.GONE)).start(), 1500);
+        listeningModeToastDismiss = () -> snackbar.animate().alpha(0f).translationY(-Ui.dp(this, 8)).setDuration(170)
+                .withEndAction(() -> snackbar.setVisibility(View.GONE)).start();
+        snackbar.postDelayed(listeningModeToastDismiss, 1800);
     }
 
     private static String safeMessage(Exception e) {
@@ -15539,16 +17902,23 @@ public final class MainActivity extends Activity implements PlaybackService.List
             hideSearchSuggestions();
             return;
         }
-        if (voicePanel != null && voicePanel.getVisibility() == View.VISIBLE) {
-            hideVoicePanel();
-            return;
-        }
-        // Queue, playlist search, rename/delete sheets and other temporary panels all live in this layer.
+        // Modal sheets are a child navigation level. In particular, Agent settings must return to
+        // the still-open chat instead of dismissing the entire Agent surface.
         if (modalOverlay != null && modalOverlay.getVisibility() == View.VISIBLE) {
             hideModal();
             return;
         }
+        if (agentPanel != null && agentPanel.getVisibility() == View.VISIBLE) {
+            if (agentPanel.closeConversationsIfOpen()) return;
+            hideAgentPanel();
+            return;
+        }
         if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) {
+            if (nowActionDock != null && nowActionDock.isExpanded()) {
+                nowActionDock.collapse(true);
+                if (nowFavoriteButton != null) nowFavoriteButton.setContentDescription("展开播放操作；展开后点击收藏歌曲");
+                return;
+            }
             if (artworkFlip != null && artworkFlip.isLyricsVisible()) { artworkFlip.showLyrics(false); return; }
             if (nowVinylStack != null && nowVinylStack.isExpanded()) { nowVinylStack.setExpanded(false); return; }
             closeNowPlaying();
@@ -15565,6 +17935,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return;
         }
         if (openSmartCollection != null) {
+            // V113 private-radio navigation is nested: cube discovery > lyrics face > radio exit.
+            if (privateRadioFullScreen() && privateRadioDeckView != null && privateRadioDeckView.handleBack()) return;
             closeSmartCollectionToHome();
             return;
         }
@@ -15590,8 +17962,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     @Override protected void onDestroy() {
+        stopGlobalWakeCommand();
+        if (activeVoiceHost.get() == this) activeVoiceHost.clear();
         libraryBootstrapGeneration++;
-        if (startupStarSpeedAnimator != null) { startupStarSpeedAnimator.cancel(); startupStarSpeedAnimator = null; }
+        if (startupRevealAnimator != null) { startupRevealAnimator.cancel(); startupRevealAnimator = null; }
         if (activePlaylistSharedAnimator != null) { activePlaylistSharedAnimator.cancel(); activePlaylistSharedAnimator = null; }
         clearPlaylistSharedOverlay(false);
         playerOpenGeneration++;
@@ -15627,8 +18001,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         suggestionRequestToken++;
         if (bound && playback != null) playback.clearListener(this);
         try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) { }
-        try { unregisterReceiver(voiceReceiver); } catch (Exception ignored) { }
-        if (voicePanelHideRunnable != null) main.removeCallbacks(voicePanelHideRunnable);
+        destroyAgentRecognizer();
+        if (agentRuntime != null) agentRuntime.shutdown();
         if (bound) try { unbindService(connection); } catch (Exception ignored) { }
         variantPrefetch.shutdownNow();
         searchMergeExecutor.shutdownNow();

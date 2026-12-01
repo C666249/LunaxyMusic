@@ -37,7 +37,7 @@
 - V92.9.13 起，密集歌曲列表的 Curtain Reveal 以“行”为最小视觉单元并做短 stagger；每日推荐、搜索全部结果等不得再使用贯穿整个 viewport 的单一移动光缝。Skeleton shimmer 也应错相，避免多行同步形成机械光柱。
 - V92.9.14 起，逐行加载的 Skeleton shimmer 与 Curtain 光缝优先跟随“当前播放歌曲封面”的实际取色；新封面未解析时禁止沿用上一首歌的旧 accent。歌单详情 Hero 则跟随“该歌单封面”取色，并与 Shared Object 代理保持同一颜色来源。
 - Shared Object 若目标 Hero 首帧尚未完成测量，应先保留源对象并等待若干 pre-draw/animation frame，再决定是否降级；不得因为一次几何读取为空就直接跳过共享元素。
-- 冷启动先交付品牌化第一帧和可持续的场景（V92.9.9 为 Startup Starfield），大型 Library JSON / 索引恢复不得占住主线程再进入 Activity。
+- 冷启动先交付品牌化第一帧和可持续的场景。V92.9.15 起，Android 12+ 强制系统 Splash 必须尽量短，第一张 App-owned 帧直接是首页真实 Starfield + 同中心 Logo；Store/Service/Receiver 初始化至少跨过首帧后再开始，大型 Library JSON 继续走 IO。Logo→Home 不允许整页 crossfade/“刷新一下”，首页标题、搜索、最近播放、推荐/导入卡片、Mini 与 Nav 以有限 stagger 从预布置的轻缩放状态生长到位。
 
 ### 3.2 Motion
 - 页面只选语义 token，不新增散落的随意 duration：press / selection / fade / spatial / page / sheet / theme reveal。
@@ -72,28 +72,35 @@
 - 播放页按钮反馈遵循“业务动作立即执行 + presentation 短反馈”：上一/下一体现方向，模式体现状态变化，加入/队列体现层级打开；快速重复输入 cancel/retarget，禁止队列动画。
 - 已经有稳定 morph 的 Play/Pause、Favorite 不重复叠加第二套大型动效；新动效只补足触感和语义。
 
-## 7. Lunaxy Voice 合并约束（V92.9.3 起）
+## 7. Lunaxy Agent 合并约束（Agent Edition）
 
-Lunaxy Voice 是音乐能力的**输入层**，不是第二套播放器。语音命令最终继续走现有 `PlaybackService / LibraryStore / SourceCoordinator` 能力，禁止为了 Voice 复制播放状态机、音源路由或数据存储。
+旧 `Lunaxy Voice` 已移除。语音不再拥有独立命令解析、播放控制或 UI 状态机，而只是 **Lunaxy Agent 的输入方式**。
 
-- Voice runtime：`voice/VoiceAssistantService`、`VoiceAssistantContract`、`VoiceCommandParser`、`VoiceMusicSearch`；UI：`VoiceAssistantPanel`、`VoiceOrbView`、`VoiceGlassDrawable`。
-- 保留三种识别模式：`本地优先 / 仅本地 / 系统识别`。本地能力取决于 ROM 的 on-device recognizer 与中文模型；不得把“系统识别”宣传成保证离线。
-- 麦克风后台待命必须是用户主动开启的 foreground service；不保存原始录音。Stable/Beta 各自在自己的 applicationId 沙箱内保存 Voice 设置。
-- Voice 入口属于输入层：V92.9.5 起 Mic 不再放进搜索框，而是收进 Home 标题右上角的纵向渐进工具抽屉；同一抽屉还包含引擎矩阵。已启用时 Mic 轻点直接聆听，未启用时进入设置，长按始终进入 Voice 设置。
-- Voice 状态浮层属于 transient layer：使用当前 Appearance/Reduced Motion/Reduced Transparency tokens；Back 可先收起；快速 phase 更新必须 cancel/retarget，不能排队动画。
-- Voice 搜索跳转要先保存当前 Root Tab context，再进入 Search root，并继续使用 V92.9.1 起的不透明相邻整页导航；不能瞬时替换页面。
-- Voice UI 在月白下必须使用独立的浅色材质和可读文本，不得复用固定深色面板；系统浮窗服务独立启动时也必须先 `AppearanceSystem.load()`。
-- 语音识别、解析、搜索和 UI 的失败要清晰可恢复；网络错误要说明当前识别路径并提供设置入口，不无限在本地/系统引擎之间震荡。
+- Agent 必须遵守“模型只决策、App 工具执行”的边界。模型不能直接操作 Activity、数据库或 PlaybackService。
+- 所有能力集中注册在 `AgentToolRegistry`，必须有稳定工具名、清晰描述、JSON Schema、结构化 JSON 结果。
+- 与用户听歌习惯有关的回答必须优先读取 `get_recent_listens / get_taste_profile / get_personalized_recommendations`，禁止凭空假设口味。
+- 可播放歌曲优先由 Lunaxy 曲库工具给出；网页搜索只能补充公开趋势/资料，不能把网页里无法验证的歌曲冒充已可播放结果。
+- 播放、切歌、暂停、打开外部浏览器属于可见副作用；除 system prompt 限制外，App 侧还必须校验当前用户是否明确要求该动作。
+- Agent 页使用 `AgentOrbView` 表达 listening / thinking / tool / speaking / error；工具生命周期使用 `FMV-STATUS-001`，装饰 Motion 不拥有业务状态。
+- Agent 页面属于高层 Overlay，Back 优先关闭 Agent，再回退到原播放器/Root Tab 层级。
+- 后台唤醒只能由用户主动开启 foreground microphone service；唤醒服务只负责识别唤醒词和转交文本，不直接调用模型或复制业务逻辑。
+- Android SpeechRecognizer 的实际离线/联网行为取决于设备实现，不宣传“保证离线”。Lunaxy 不把原始录音写入自身数据库。
+- Agent provider 层保持 OpenAI-compatible，默认 Agnes，但 Base URL / model 可配置，便于未来迁移其他免费或自托管模型。
+- 迁移 Nexa 等项目时优先复用 `AgentRuntime + Registry + Environment` 三层，替换业务工具，不复制一套新 Agent 核心。
 
 
 ## 8. Progressive disclosure 补充（V92.9.5 起）
 
-- 首页二级工具默认不永久占位：推荐区使用单一调整 hub 横向生长出“卡片样式 / 主题”，首页右上角使用单一工具 hub 纵向生长出“Voice / 引擎矩阵”。
+- 首页二级工具默认不永久占位：推荐区使用单一调整 hub 横向生长出“卡片样式 / 主题”，首页右上角使用单一工具 hub 纵向生长出“Agent / 引擎矩阵”。
 - 一级 hub 与展开后的子动作必须保持同一物体来源；展开和收回是互逆过程，快速反点从当前 progress retarget，不排队。
 - 可见图标可以紧凑，但 Android 实际触控目标不得小于 48dp。
 - 图标优先使用项目 `IconView` 的一致线性语言；可参考 Material Symbols / Lucide / Iconsax 的 24×24 rounded-linear 语义，但外部资源只作设计参考，未核许可时不直接复制资产。
 - 二级动作展开需有可追踪顺序；V92.9.7 起 2 项抽屉采用单一 progress + 短 stagger 重叠级联：第一项先启动、尚未落位时第二项就跟进；收回按同一 progress 反向形成逆序，不用两个独立 Animator 排队，也不允许出现视觉死区。
 - detail 页面 push/pop 不再使用透明整页 crossfade。若页面背景本身允许星空透出，仍必须通过完整 viewport 邻接避免两个页面内容在同一屏幕区域重叠。
+- V92.9.18 起，Progressive Disclosure 的 Hub 入口玻璃载体保持轴向稳定，状态旋转只作用于 glyph：展开终点为完整 ±90°，收起沿同一 master progress 反向归零；允许极轻的角速度过冲，但最终端点必须精确。
+- 播放列表这类从底部出现的 transient list 可以使用 bottom-origin grow + spring settle；不要因此把所有 Modal 都统一成更重的动效，按语义选择。
+- V92.9.19 起，如果用户明确要求“肉眼可见的慢→快→慢”，不要只把同一 spring duration 拉长：应使用可解释的分段进度（主 ease-in-out + 一次 overshoot/return），并允许直接拖拽在任意时刻取消 autonomous reveal、立即接管 presentation。90° 对称 glyph（GRID / PLUS）旋转时允许极轻的中段 squash 来暴露中间角度，但静止端点必须恢复原形。
+- V92.9.20 起，临时动画 ownership 不得使用 `android.R.id.*` 作为 `View.setTag(int, Object)` key；若没有 app-owned id，优先用局部 View 的普通 `setTag(Object)` 或显式字段。播放列表入口保持克制：图标不再叠加旋转，显著 Motion 集中在 680ms Bottom Sheet 本体。
 
 ## 9. Player shared-object / controls 补充（V92.9.6 起）
 
@@ -101,3 +108,10 @@ Lunaxy Voice 是音乐能力的**输入层**，不是第二套播放器。语音
 - 共享对象交接允许保留一个显示帧的同源 proxy overlap，避免 GPU texture 上传/首帧绘制造成空白或模糊跳变；不得以 blur/crossfade 掩盖分辨率错误。
 - Full Player 次要操作默认“图标即控件”，常驻材质圈只保留给确实需要的主操作/选中状态。42–50dp 触控区可透明，按压时用 bounded ripple + 语义 icon motion 提供即时反馈。
 - Play/Pause 继续作为唯一主要 filled transport；上一/下一、队列、循环、收藏、添加、更多等不应同时争夺视觉主层级。
+
+## 10. FMV lifecycle / primary transport 补充（V92.9.22 起）
+
+- 对“等待/运行/完成/失败/取消”这类离散生命周期，优先保持同一个状态 glyph 的空间身份；V92.9.22 首页最近播放冷启动采用 `FMV-STATUS-001`：运行弧与完成勾在同一圆形几何里切换，不再用独立 spinner → icon 跳变。
+- Reduced Motion 下必须停止持续旋转，但仍清楚表达 Running / Done / Failed / Cancelled；装饰运动不能拥有业务状态。
+- Full Player Play/Pause 仍是一个 stateful `IconView`，主按钮允许比 Mini/列表控件更可读的 split/merge Morph；快速反点必须从当前形态反向，禁止等待旧动画结束。
+- Play/Pause 的业务动作继续立即执行，Morph 只解释状态变化，不延迟 `PlaybackService` 的真实切换。

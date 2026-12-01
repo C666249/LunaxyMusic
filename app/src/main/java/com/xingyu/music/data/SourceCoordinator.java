@@ -49,6 +49,13 @@ public final class SourceCoordinator {
     }
 
     public Resolution resolve(Song song, PlaybackTrace trace, Set<String> excludedRoutes) throws Exception {
+        return resolve(song, trace, excludedRoutes, null);
+    }
+
+    /** Cancellation-aware path is used only by immersive playback attempts. */
+    public Resolution resolve(Song song, PlaybackTrace trace, Set<String> excludedRoutes,
+                              ResolutionAttempt attempt) throws Exception {
+        if (attempt != null) attempt.requireActive();
         if (song == null) throw new Exception("歌曲为空");
         // V3 migration guard: old fallback variants created before the exact matrix are not
         // automatically trusted. Keep the anchor and revalidate every cross-catalog identity
@@ -60,6 +67,7 @@ public final class SourceCoordinator {
         // pre-enriched slowly in the background by MainActivity.
         if ("tx".equals(song.source) && variantStore.shouldEnrich(enriched)) enriched = enricher.enrichIfNeeded(enriched, trace);
         enriched = ExactTrackMatcher.sanitizeVariants(enriched);
+        if (attempt != null) attempt.requireActive();
         variantStore.remember(enriched);
         List<SourceVariant> variants = enriched.variants();
         if (variants.isEmpty()) throw new Exception("歌曲没有可用平台 ID");
@@ -69,11 +77,13 @@ public final class SourceCoordinator {
         Set<String> crossQualitySkips = new HashSet<>(); // provider|platform, not whole provider
         Exception last = null;
         for (String quality : qualities(enriched)) {
+            if (attempt != null) attempt.requireActive();
             try {
                 Resolution cached = cachedRoute(enriched, quality, excluded, trace);
                 if (cached != null) return cached;
-                return resolveFresh(enriched, quality, excluded, crossQualitySkips, trace);
+                return resolveFresh(enriched, quality, excluded, crossQualitySkips, trace, attempt);
             } catch (Exception e) {
+                if (attempt != null) attempt.requireActive();
                 last = e;
                 trace.add("quality-fail", "MATRIX/" + quality + " / " + safe(e));
                 if (e instanceof ResolverFailure && !((ResolverFailure) e).lowerQualityMayHelp) {
@@ -128,7 +138,16 @@ public final class SourceCoordinator {
     }
 
     private Resolution resolveFresh(Song song, String quality, Set<String> excluded,
-                                    Set<String> crossQualitySkips, PlaybackTrace trace) throws Exception {
+                                    Set<String> crossQualitySkips, PlaybackTrace trace,
+                                    ResolutionAttempt attempt) throws Exception {
+        if (attempt != null) {
+            // Never share an immersive worker with a different song generation. A
+            // canceled worker may still be blocked in third-party network code.
+            attempt.requireActive();
+            AudioCandidate candidate = providerHub.resolveMatrix(song, quality, excluded, crossQualitySkips, trace, attempt);
+            attempt.requireActive();
+            return new Resolution(candidate, song, false);
+        }
         String key = song.key() + ":matrix:" + quality + ":" + excluded.hashCode() + ":" + crossQualitySkips.hashCode();
         CompletableFuture<Resolution> mine = new CompletableFuture<>();
         CompletableFuture<Resolution> existing = inFlight.putIfAbsent(key, mine);

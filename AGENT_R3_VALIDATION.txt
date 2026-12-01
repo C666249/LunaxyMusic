@@ -1,0 +1,17 @@
+LunaxyMusic V92.9.22 Agent R3 validation
+Channel: Beta69
+Date: 2026-10-07
+
+Fix under validation:
+- MainActivity.destroyAgentRecognizer() lifecycle implementation
+- pending Agent STT callback invalidation
+- recognizer cancellation / wake-service resume handoff
+
+Results:
+- tests/*.py: 27/27 PASS
+- AgentArchitecturePolicyTest.py: 31/31 PASS
+- AgentVoiceTraceMarkdownRegressionTest.py: 15/15 PASS
+- Playback chain lock: PASS via full regression suite
+
+Android Gradle note:
+This environment still cannot resolve services.gradle.org to download Gradle 9.5.0, so no claim of a completed Android build is made here.

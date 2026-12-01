@@ -1,41 +1,117 @@
-# Lunaxy Music Project State — V92.9.14 / Beta62
+> 当前版本：V132 Stable · V131 基础上仅修正暂停时 B 光幕继续流动，详见 RELEASE_NOTES_V132.md。
 
-Project: Lunaxy Music
-Current baseline: **V92.9.14 Artwork-Driven Loading & Playlist Hero Color**
-Stable applicationId: `com.xingyu.music`
-Beta applicationId: `com.xingyu.music.beta1`
-Stable display name: `Lunaxy Music`
-Beta display name: `Lunaxy Music Beta`
-Stable versionName: `92.9.14`
-Stable versionCode: `993`
-Beta versionName: `92.9.14-beta62`
-Beta versionCode: `994`
-Android Studio root: ZIP root / directory containing `settings.gradle.kts`
-JDK/source level: Java 17
-Gradle: 9.5.0 wrapper
-AGP: 9.2.1
-compileSdk: 36
-targetSdk: 36
-minSdk: 26
-Stable signing identity: not embedded; continue using the existing Stable release key
-Data migration: **none**. Existing `xingyu_library_v3` song/library JSON, favorites/history/search history, appearance/playback preferences, offline/download state and `lunaxy_voice_v1` remain compatible and are not cleared or renamed.
+## V129 Stable · 2026-10-10
+进度条灰色粗底框改为居中细线；仅收纳模式压缩 29dp 纵向跨度；全览位置不变。详见 RELEASE_NOTES_V129.md。
 
-## V92.9.14 completed
+## V127 Stable · 2026-10-10
+播放器进度/三键上移，中央白色实心呼吸星芒保留原有收藏变形；详见 RELEASE_NOTES_V127.md。
 
-- Row-level progressive loading now uses the current playing song artwork accent for both Skeleton shimmer and the travelling `CurtainRevealFrame` seam. Search-All, Smart Collection and playlist-detail staircase rows share this color source.
-- `playlistPlaybackAccentKey` binds the accent to the exact current song/artwork identity so an unresolved new cover cannot accidentally reuse the previous track's color.
-- When the current artwork resolves after the row animation has started, visible progressive rows are retinted in place without restarting shimmer phase or reveal timing.
-- Playlist detail Hero material now derives from the playlist's first artwork. Cached art colors the first frame; async resolution performs a short material color interpolation and updates the shared-object proxy/snapshot as well.
-- Existing V92.9.13 row-by-row motion, playlist Shared Hero geometry retries, 800+ playlist bounded loading, playback/search/recommendation engines, Startup Starfield, Root Tab physics, Mini→Full shared artwork and Lunaxy Voice are preserved.
+# Lunaxy Music — V122 Stable Current State
+
+- Android Studio 完整独立源码工程；`versionCode=1222`，`versionName=122-stable`，`applicationId=com.xingyu.music`。
+- V121 Stable 用户上传的原版源码升级；Stable/Beta 双轨各自保留渠道专属服务与身份。
+- V122 主播放页使用五键对称级联，默认尖菱形，展开心形；底部三键 70/66/70dp 与白色跳歌图形；MingCute Regular Android VectorDrawable。详情见 `RELEASE_NOTES_V122.md`。
+- Stable 本地数据库、SharedPreferences、历史数据、歌单、缓存格式与 `PlaybackService` 均未迁移或重置；覆盖安装需要原签名。
+- QA 镜像 Java/图标资源更新。源码级静态锁已验证，**Android SDK 环境不可用，尚未实际构建 APK / 真机 UI 验收**。
+
+---
+
+## 以前的历史项目状态（以下标题属于旧版，不再是当前身份）
+
+# Lunaxy Music Project State — V92.9.22 Agent Edition
+
+## Identity
+
+- Beta: `com.xingyu.music.beta1` · `92.9.22-beta69` · versionCode `1009`
+- Java 17 · compileSdk 36 · minSdk 26 · targetSdk 36
+- Stable 数据与升级链：**不迁移、不清空**
+
+## Agent architecture
+
+- `agent/AgentRuntime.java`: OpenAI-compatible multi-round tool-calling loop, default Agnes 3.0 Flash.
+- `agent/AgentToolRegistry.java`: centralized tool schema + execution registry.
+- `agent/AgentEnvironment.java`: narrow boundary between model/tool layer and Lunaxy runtime.
+- `agent/AgentConfigStore.java`: provider/model/key/wake settings.
+- `agent/AgentVoiceWakeService.java`: optional foreground wake-word bridge; it does not perform LLM reasoning.
+- `ui/AgentPanel.java` + `ui/AgentOrbView.java`: native Agent surface and semantic phase animation.
+
+## Tools
+
+`get_recent_listens`, `get_taste_profile`, `get_personalized_recommendations`, `search_music_catalog`, `play_music`, `get_now_playing`, `playback_control`, `web_search`, `open_external_browser`.
+
+Recommendations come from the real `RecommendationEngine / PersonalizationStore / PlaybackBehaviorTracker` data. Playable search fans out to 网易 / QQ / 酷我 / 酷狗 and merges canonical identities. Web search uses DuckDuckGo HTML with Bing RSS fallback.
+
+## Safety / side effects
+
+App-side guard blocks visible side-effect tools (`play_music`, `playback_control`, `open_external_browser`) unless the current user request explicitly asks for the corresponding action. This is enforced in addition to the system prompt.
+
+## Voice migration
+
+Legacy `voice/VoiceAssistantService`, `VoiceAssistantContract`, parser/search classes, `VoiceAssistantPanel`, `VoiceOrbView`, and `VoiceGlassDrawable` have been removed. Voice is now only an Agent input modality. The manifest registers `.agent.AgentVoiceWakeService` instead.
 
 ## Stability boundary
 
-No LibraryStore schema/key changes and no playlist/favorite/history/search-history/playback/source/download/cache/database/Voice persistence migration. Runtime changes are limited to presentation/color behavior in `MainActivity`, `FluidPlaceholderView`, `CurtainRevealFrame`, and `PlaylistHeroMorphView`.
+`PlaybackService`, source routing/resolution, offline/download, recommendation engine internals, library formats, and locked playback methods remain unchanged. `tests/playback-chain-lock.json` was updated only to remove locks for the deliberately deleted legacy Voice implementation; all remaining original locks pass.
 
-## Validation boundary
+## Validation
 
-Runnable regressions and structural checks are recorded in `dev-logs/V92.9.14-validation.md`. A real Android compile/assemble is attempted when possible; if the local environment lacks the Gradle 9.5.0 distribution or Android SDK, only static/JVM/regression validation is claimed and Android Studio remains the authoritative symbol-level build check.
+- Complete `tests/*.py`: PASS
+- `tests/AgentArchitecturePolicyTest.py`: PASS
+- `tests/PlaybackChainLockTest.py`: PASS
+- Android Gradle build: NOT COMPLETED in this container because Gradle 9.5.0 first-download host `services.gradle.org` cannot be resolved.
+## 2026-10-07 Agent 编译热修
+- 修复 `AgentVoiceWakeService` 对未声明 `androidx.core.app.NotificationCompat` 的依赖，改用 minSdk 26 可直接使用的系统 `Notification.Builder`。
+- Stable/Beta 同步修复；后续每轮继续按双源码交付合同同时输出 Stable + Beta。
 
-Stable and Beta runtime Java must remain byte-identical; only channel identity/resources/build metadata differ.
 
-Next baseline: final V92.9.14 Stable / Beta62 pair after on-device confirmation.
+## 2026-10-07 Agent R2 — Voice / Trace / Markdown
+
+- 前台语音输入改为 `AgentSpeechRecognizer` 兼容链：系统 `zh-CN` → 无语言约束 → OEM `zh_CN` → on-device 最后兜底；不再强制离线，针对荣耀等 ROM 的 error 12/13。
+- 后台唤醒新增 `ACTION_PAUSE/ACTION_RESUME` 麦克风交接，前台听写期间后台监听会真正释放录音资源。
+- 新增 Operit 风格的个人离线唤醒：`PersonalWakeFeatureExtractor` + `PersonalWakeListener`，AudioRecord/MFCC/DTW，设置中训练 3 次“露娜希”后优先使用，不依赖系统中文 STT 包。
+- 新增 `AgentTraceCard`：理解、规划、工具决策、参数、执行结果、整理答案全部可点击展开。展示可审计执行摘要，不暴露模型私有逐 token chain-of-thought。
+- 新增 `MarkdownRenderer`：最终 Agent 回复以原生富文本呈现，不再裸显 `**`/列表/代码标记。
+- Python 回归现为 27 个文件全部通过；Agent architecture 31 项、voice/trace/Markdown 15 项专项检查通过。
+
+
+## 2026-10-07 Agent R3 — recognizer lifecycle compile fix
+
+- 修复 `MainActivity.onDestroy()` 调用 `destroyAgentRecognizer()` 但方法缺失导致的 `compileDebugJavaWithJavac` 失败。
+- 新实现先递增 `agentVoiceGeneration`，阻止 Activity 销毁后 260ms 延迟回调继续创建识别器。
+- 随后复用 `cancelAgentSpeechSession(true)` 释放当前 `AgentSpeechRecognizer`，并在需要时恢复后台唤醒服务的麦克风所有权。
+- Stable/Beta 双源码同步修复，播放链不变。
+- 全量 Python 回归 27/27 PASS；Agent architecture 31/31；voice/trace/Markdown 15/15。
+
+
+## Agent R4 (2026-10-07)
+Compact result-first UI; hidden tool/plan trace; Agent-specific 24s read timeout; max two tool rounds; no-tools finalizer; successful-tool fallback on Agnes timeout.
+
+
+## Agent R5 (2026-10-07)
+
+- One expandable observable execution card per turn; real tool arguments/results are visible without requesting hidden chain-of-thought or adding LLM calls.
+- Tool registry expanded with saved-playlist CRUD/content ordering plus playback queue read/add/edit and direct saved-playlist playback.
+- Search/recommendation/playlist/queue results carry bounded session `song_ref` handles used by write tools.
+- Side-effect intent gates expanded to all new mutation/play tools.
+- R4 timeout controls remain: max 2 tool rounds, 24s main request, 20s finalizer, bounded history/tool results and timeout fallback.
+- 29 Python regressions PASS; Java parse check 0 syntax errors; playback-chain lock PASS.
+
+## Agent R8 (2026-10-07)
+
+- Baseline reset to R5; R5 AgentRuntime/ToolRegistry/Environment/ConfigStore are byte-for-byte frozen.
+- UI-only work: center Agent nav entry, source-anchored spring open/close, iOS-style AgentPanel, supplied LatticeLoader native port.
+- Back hierarchy fixed: Agent settings modal -> Agent chat -> underlying app.
+- Operit review was used for architecture comparison only; no Operit executor/protocol/permission scheduler was inserted into the R5 tool chain.
+- 30 Python regressions PASS on Stable and Beta; R5 toolchain hash-lock regression PASS.
+
+
+## Agent R11
+R11 keeps the R5 Agent calling core frozen, fixes direct-play song title taps, removes forced blue link styling, and ports FMV-DISCLOSURE-TODO-001 + FMV-DISCLOSURE-CASCADE-001 for the Agent execution disclosure. See `RELEASE_NOTES_AGENT_R11.md`.
+
+
+### Music Intelligence 3.0 / R13
+本版只对推荐引擎及既有 Agent 推荐接口作受控升级：以未听过的新歌为硬约束、四平台候选、曲风证据、跨平台排重；保留 R11-Hotfix2 消除 Agent 自动滚动的修复，详见 `RELEASE_NOTES_MUSIC_INTELLIGENCE_R13.md`。
+
+
+### R14 Music Intelligence 3.1（当前）
+保留 R13 新歌发现核心与 R11-Hotfix2 无自动滚动；新增本地歌曲级听歌行为分析、真实常听排行和 Agent 只读画像洞察；无数据库迁移、无播放链修改、无新歌词/相似搜索工具。

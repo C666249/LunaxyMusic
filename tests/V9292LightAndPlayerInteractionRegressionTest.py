@@ -26,7 +26,7 @@ check('Ui.isLightAppearance()' in halo, 'current-track halo has dedicated Moonli
 check('lightFill' in halo or 'LIGHT_APPEARANCE' in halo, 'home search halo keeps a light surface in Moonlight')
 check('animatePlayerDirectionalTap' in main, 'previous/next semantic motion helper exists')
 check('animatePlayerModeTap' in main, 'play-mode semantic motion helper exists')
-check('animatePlayerQueueTap' in main, 'queue semantic motion helper exists')
+check('queueButton.setOnClickListener(v -> showPlaybackQueue());' in main and 'playlistSheetRevealDuration()' in (root/'app/src/main/java/com/xingyu/music/ui/SpringMotion.java').read_text(encoding='utf-8'), 'queue motion is carried by the sheet instead of an extra glyph animation')
 check('animatePlayerAddTap' in main, 'add-to-playlist semantic motion helper exists')
 check('animateDesktopLyricTap' in main, 'desktop-lyric semantic motion helper exists')
 check('animateSeekInteraction' in main, 'seek direct-manipulation feedback helper exists')

@@ -1,0 +1,27 @@
+        add("build_smart_queue", "一次性发现新歌、按风格筛选、去掉当前队列重复歌曲，可预览或加入接下来播放；apply=true才修改队列。",
+                schema(new String[][]{{"style","string","用户要求的曲风如R&B"},{"limit","integer","计划添加1-12首"},{"position","string","next/end"},{"apply","boolean","用户明确要求加入队列才设true"}},new String[]{}),args -> {
+                    int limit=bounded(args.optInt("limit",6),1,12);
+                    String style=args.optString("style","").trim();
+                    if(style.isEmpty()) style=tastePrefs.getString("preferred_style","");
+                    String position=args.optString("position","next").trim();
+                    if(!"next".equals(position)&&!"end".equals(position)) return fail("position只允许next/end");
+                    List<Song> before=env.agentQueueSnapshot();
+                    java.util.HashSet<String> known=new java.util.HashSet<>();
+                    if(before!=null) for(Song it:before) if(it!=null) known.add(it.key());
+                    List<Song> candidates=excludeAvoidedArtist(env.agentRecommendations("private",Math.min(20,limit+8),style));
+                    List<Song> selected=new ArrayList<>();
+                    if(candidates!=null) for(Song it:candidates) if(it!=null&&known.add(it.key())) {
+                        selected.add(it);if(selected.size()>=limit)break;
+                    }
+                    if(selected.isEmpty()) return ok().put("added_count",0).put("reason","无足够的新歌候选，未用旧歌凑数")
+                            .put("tracks",new JSONArray());
+                    boolean apply=args.optBoolean("apply",false);
+                    if(apply) {
+                        env.agentQueueAdd(selected,position);
+                        noteQueueMutation("build_smart_queue",before,env.agentQueueSnapshot());
+                    }
+                    return ok().put("applied",apply).put("requested",limit).put("matched",selected.size())
+                            .put("style",style).put("tracks",songsWithRefs(selected,selected.size()))
+                            .put("note",apply?"已请求播放器更新队列":"仅预览；队列未修改");
+                });
+

@@ -35,11 +35,12 @@
 
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTask"
             android:exported="true"
             android:screenOrientation="portrait" />
 
         <activity-alias
-            android:name=".LauncherStarNote"
+            android:name="com.xingyu.music.LauncherStarNote"
             android:enabled="true"
             android:exported="true"
             android:icon="@drawable/icon_stardust"
@@ -52,7 +53,7 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".LauncherXM"
+            android:name="com.xingyu.music.LauncherXM"
             android:enabled="false"
             android:exported="true"
             android:icon="@drawable/icon_stardust"
@@ -75,7 +76,7 @@
             android:foregroundServiceType="dataSync" />
 
         <service
-            android:name=".voice.VoiceAssistantService"
+            android:name=".agent.AgentVoiceWakeService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
 

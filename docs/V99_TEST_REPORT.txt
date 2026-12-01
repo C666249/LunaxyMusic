@@ -1,0 +1,8 @@
+Lunaxy Music V99 Beta source validation
+Python regression: 44/44 passed.
+Agent playlist JVM test: existing 10 + 6 checks passed.
+Scoped confirmation and song metadata matching: 9 assertions passed.
+Drawer javac contract: PASS.
+Playback lock: PASS.
+No Android SDK installed here; full Gradle assemble / APK installation not verified.
+Over-the-air or local upgrade must retain original signing certificate to preserve installed data.

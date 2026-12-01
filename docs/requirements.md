@@ -1,11 +1,9 @@
-# V92.4 requirements
+# V92.9.2 Requirements
 
-Baseline: user-provided LunaxyMusic V92.3 Beta source, copied from D:/edge download/Chatgpt-app-projects/beta/LunaxyMusic-V92.3-Beta/LunaxyMusic-V92.3-Beta.
-Latest referenced conversation: 6a92da36-680c-83e8-b5c2-fcd90dd45bf8.
-
-- Keep the album-reactive halo design; fix current-row rebind and drop flicker.
-- Display five circular records in one continuous horizontal stack with only side edges exposed.
-- Drive depth, position, alpha and blur with finger motion; distance/velocity settling.
-- Remove inner clipping walls; check Hero, Mini/Full, Back and particle ordering.
-- Preserve playback, recommendation, search, providers, storage and cache behavior.
-- Per the existing delivery convention, export independent Stable and Beta source ZIPs and real APKs where build tools permit.
+- Preserve V92.9.1 Stable identity/data and playback/recommend/search/download behavior.
+- Keep the V92.9.1 opaque adjacent-page Root Tab transition and real-bounds Tab selection carrier regression-locked.
+- Rebuild Moonlight surfaces that still appear grey/dark, especially Home current-track Halo, recommendation material and player controls.
+- Move the standalone Home theme action into the “为你推荐” right-side contextual control, split into `卡片 | 主题`.
+- Add immediate, semantic and interruptible feedback to Now Playing controls without delaying their business action.
+- Keep existing play/pause and favorite morphs; add direct SeekBar feedback and respect Reduced Motion.
+- Preserve the Stable/Beta dual-channel delivery and source-history rules.

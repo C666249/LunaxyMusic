@@ -56,6 +56,17 @@ public final class AudioProviderHub {
                                         Set<String> excludedRoutes,
                                         Set<String> qualityIndependentProviderPlatforms,
                                         PlaybackTrace trace) throws Exception {
+        return resolveMatrix(song, quality, excludedRoutes, qualityIndependentProviderPlatforms, trace, null);
+    }
+
+    /** A cancellation-aware route search; null retains the original normal mode. */
+    public AudioCandidate resolveMatrix(Song song,
+                                        String quality,
+                                        Set<String> excludedRoutes,
+                                        Set<String> qualityIndependentProviderPlatforms,
+                                        PlaybackTrace trace,
+                                        ResolutionAttempt attempt) throws Exception {
+        requireActive(attempt);
         if (song == null) throw new ResolverFailure(ResolverFailure.Kind.UNKNOWN, "Canonical Track 为空", false);
         List<SourceVariant> variants = song.variants();
         if (variants.isEmpty()) throw new ResolverFailure(ResolverFailure.Kind.TRACK_UNAVAILABLE, "歌曲没有可用平台 ID", false);
@@ -71,6 +82,7 @@ public final class AudioProviderHub {
 
         trace.add("matrix", "quality=" + quality + " · variants=" + variantLabels(song) + " · cells=" + cells.size());
         for (RouteCell cell : cells) {
+            requireActive(attempt);
             if (visited++ >= MATRIX_MAX_VISITED_CELLS || attempted >= MATRIX_MAX_RESOLVE_ATTEMPTS
                     || System.currentTimeMillis() - matrixStartedAt >= MATRIX_BUDGET_MS) {
                 trace.add("matrix-budget", "停止继续轰炸 · visited=" + visited + " · attempted=" + attempted
@@ -106,6 +118,7 @@ public final class AudioProviderHub {
 
             int tries = provider.aggregate() ? 2 : 1;
             for (int tryIndex = 0; tryIndex < tries; tryIndex++) {
+                requireActive(attempt);
                 long start = System.currentTimeMillis();
                 try {
                     if (!provider.supportsPlatform(variant)) {
@@ -122,18 +135,24 @@ public final class AudioProviderHub {
                     trace.add("route", provider.label() + " × " + Song.providerLabel(variant.source) + " → " + quality
                             + " · score=" + cell.score + (tryIndex > 0 ? " · Runtime重建" : ""));
                     AudioCandidate candidate = provider.resolve(variant, song, quality, trace);
+                    // Slow uninterruptible providers must not record results for skipped songs.
+                    requireActive(attempt);
                     if (candidate == null || !candidate.valid()) throw new ResolverFailure(ResolverFailure.Kind.INVALID_CANDIDATE, provider.label() + " 返回无效音频候选", false);
                     if (candidate.matchConfidence < 0.98d) throw new ResolverFailure(ResolverFailure.Kind.INVALID_CANDIDATE, "Exact Track Gate 拒绝低置信候选", false);
 
                     if (provider.aggregate()) {
                         AudioUrlProbe.Result probe = AudioUrlProbe.check(candidate.url);
+                        requireActive(attempt);
                         if (probe.checked && !probe.playable) {
                             ResolverFailure failure = ResolverFailure.http(probe.statusCode, "HTTP " + probe.statusCode + " · " + probe.reason);
                             if ((probe.statusCode >= 500 && probe.statusCode <= 599) || probe.statusCode == 401 || probe.statusCode == 403)
                                 failure = new ResolverFailure(ResolverFailure.Kind.TRACK_UNAVAILABLE, failure.getMessage(), false);
                             trace.add("candidate-reject", provider.label() + " × " + Song.providerLabel(variant.source) + " / " + failure.getMessage());
-                            health.routeFailure(provider.id(), variant.source, quality, failure.getMessage(), 0L);
-                            if (probe.statusCode == 429) applyFailureScope(provider, variant.source, quality, failure);
+                            final ResolverFailure confirmed = failure;
+                            recordIfActive(attempt, () -> {
+                                health.routeFailure(provider.id(), variant.source, quality, confirmed.getMessage(), 0L);
+                                if (probe.statusCode == 429) applyFailureScope(provider, variant.source, quality, confirmed);
+                            });
                             if (!failure.lowerQualityMayHelp) crossQualitySkips.add(pp);
                             last = failure;
                             if (tryIndex == 0 && (probe.statusCode == 404 || probe.statusCode == 410)) { provider.recycle(); continue; }
@@ -143,12 +162,15 @@ public final class AudioProviderHub {
                     }
 
                     long latency = Math.max(1L, System.currentTimeMillis() - start);
-                    health.resolverCandidate(provider.id(), variant.source, quality, latency);
+                    recordIfActive(attempt, () -> health.resolverCandidate(provider.id(), variant.source, quality, latency));
+                    requireActive(attempt);
                     trace.add("audio-candidate", provider.label() + " × " + Song.providerLabel(variant.source)
                             + " / confidence " + Math.round(candidate.matchConfidence * 100d) + "% / "
                             + candidate.protocol + " / " + latency + "ms · 等待 Media3 READY");
                     return candidate;
                 } catch (Exception e) {
+                    // Interruptions and expired requests are SKIPPED, not resolver failures.
+                    requireActive(attempt);
                     ResolverFailure failure = e instanceof ResolverFailure ? (ResolverFailure) e : ResolverFailure.classify(safe(e));
                     last = failure; lowerQualityMayHelp |= failure.lowerQualityMayHelp;
                     String friendly = friendlyReason(failure.getMessage());
@@ -159,8 +181,12 @@ public final class AudioProviderHub {
                             last = failure; friendly = failure.getMessage();
                         }
                     }
-                    health.routeFailure(provider.id(), variant.source, quality, friendly, 0L);
-                    applyFailureScope(provider, variant.source, quality, failure);
+                    final ResolverFailure confirmedFailure = failure;
+                    final String verifiedReason = friendly;
+                    recordIfActive(attempt, () -> {
+                        health.routeFailure(provider.id(), variant.source, quality, verifiedReason, 0L);
+                        applyFailureScope(provider, variant.source, quality, confirmedFailure);
+                    });
                     if (failure.kind == ResolverFailure.Kind.PROVIDER_INIT_FAILED
                             || failure.kind == ResolverFailure.Kind.PROVIDER_UNAVAILABLE
                             || failure.kind == ResolverFailure.Kind.RATE_LIMITED) deadBackends.add(provider.backendGroup());
@@ -171,6 +197,7 @@ public final class AudioProviderHub {
             }
         }
 
+        requireActive(attempt);
         String message = attempted == 0 ? "当前矩阵没有 Provider × Catalog 声明支持 " + quality : "当前矩阵暂时没有可靠音频候选";
         throw new ResolverFailure(last == null ? ResolverFailure.Kind.TRACK_UNAVAILABLE : last.kind, message, lowerQualityMayHelp);
     }
@@ -281,6 +308,16 @@ public final class AudioProviderHub {
             case NETWORK: health.routeCooldown(provider.id(), platform, quality, reason, SOFT_NETWORK_COOLDOWN); break;
             default: break;
         }
+    }
+
+    private static void requireActive(ResolutionAttempt attempt) throws InterruptedException {
+        if (attempt != null) attempt.requireActive();
+    }
+
+    /** A verified failure is valid only while the request is still the active song. */
+    private static void recordIfActive(ResolutionAttempt attempt, Runnable mutation) {
+        if (attempt == null) mutation.run();
+        else attempt.recordIfActive(mutation);
     }
 
     private void add(Context app, ResolverProvider spec) { providers.add(new LxAudioProvider(app, spec)); }

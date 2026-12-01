@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -27,14 +28,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Lunaxy Personalization Engine V2.2 (V88).
+ * Lunaxy Music Intelligence 3.0 — novelty-first, multi-source discovery.
  *
  * Recommendation metadata is strictly separated from playback routing. No method in this class
  * resolves, stores or reuses an audio URL. ListenBrainz/MusicBrainz only broaden candidate metadata;
  * the existing SourceCoordinator/PlaybackService still resolves a fresh playable route on tap.
  */
 public final class RecommendationEngine {
-    private static final String ENGINE_VERSION = "v88-personalization-2.2";
+    private static final String ENGINE_VERSION = "music-intelligence-3.0-discovery-only";
+    private static final long EXPOSURE_WINDOW_MS = 14L * 24 * 60 * 60 * 1000;
     private static final long ARTIST_SEARCH_TTL = 18L * 60L * 60L * 1000L;
     private static final long ARTIST_SEARCH_STALE_TTL = 7L * 24L * 60L * 60L * 1000L;
     private static final int ARTIST_CACHE_MAX = 48;
@@ -45,6 +47,15 @@ public final class RecommendationEngine {
     });
     private final NeteaseApi netease;
     private final QQMusicApi qq;
+    private final KuwoMusicApi kuwo;
+    private final KugouMusicApi kugou;
+    private final ListenBrainzTagDiscovery tagDiscovery;
+    private static final ExecutorService CATALOG_POOL = Executors.newFixedThreadPool(8, task -> {
+        Thread t = new Thread(task, "Lunaxy-Intelligence3Catalog"); t.setDaemon(true); return t;
+    });
+    private static final ExecutorService META_POOL = Executors.newFixedThreadPool(2, task -> {
+        Thread t = new Thread(task, "Lunaxy-Intelligence3Metadata"); t.setDaemon(true); return t;
+    });
     private final SharedPreferences prefs;
     private final PersonalizationStore behaviorStore;
     private final TasteProfileEngine taste;
@@ -56,78 +67,102 @@ public final class RecommendationEngine {
     }
 
     public RecommendationEngine(Context context, NeteaseApi netease, QQMusicApi qq, PersonalizationStore behaviorStore) {
-        this.netease = netease;
-        this.qq = qq;
+        this(context, netease, qq, null, null, behaviorStore);
+    }
+
+    /** Four-source catalog metadata only; the playback resolver is deliberately untouched. */
+    public RecommendationEngine(Context context, NeteaseApi netease, QQMusicApi qq,
+                                KuwoMusicApi kuwo, KugouMusicApi kugou, PersonalizationStore behaviorStore) {
+        this.netease = netease; this.qq = qq; this.kuwo = kuwo; this.kugou = kugou;
         this.behaviorStore = behaviorStore;
         this.taste = new TasteProfileEngine(behaviorStore);
         this.listenBrainz = new ListenBrainzDiscoveryClient(behaviorStore);
+        this.tagDiscovery = new ListenBrainzTagDiscovery(behaviorStore);
         this.prefs = context.getSharedPreferences("xingyu_recommend_v2", Context.MODE_PRIVATE);
     }
 
     /** V88 fast-path: read the last materialized recommendation immediately without network. */
     public List<Song> cachedDaily(int limit) {
-        return trim(decode(prefs.getString("daily_songs", "[]")), Math.max(1, Math.min(limit, 30)));
+        if (!ENGINE_VERSION.equals(prefs.getString("daily_engine", ""))) return new ArrayList<>();
+        if (!dayKey().equals(prefs.getString("daily_day", ""))) return new ArrayList<>();
+        return newOnly(decode(prefs.getString("daily_songs", "[]")),
+                DiscoveryIdentity.known(null, null, null, behaviorStore.knownTrackKeys()), limit);
+    }
+
+    /** Materialized daily results must still exclude newly imported favorites/playlists. */
+    public List<Song> cachedDaily(List<Song> favorites, List<ImportedPlaylist> playlists,
+                                  List<Song> history, int limit) {
+        if (!ENGINE_VERSION.equals(prefs.getString("daily_engine", ""))) return new ArrayList<>();
+        if (!dayKey().equals(prefs.getString("daily_day", ""))) return new ArrayList<>();
+        return newOnly(decode(prefs.getString("daily_songs", "[]")),
+                DiscoveryIdentity.known(favorites, playlists, history, behaviorStore.knownTrackKeys()), limit);
     }
 
     public List<Song> cachedPrivate(int limit) {
-        return trim(decode(prefs.getString("private_songs", "[]")), Math.max(1, Math.min(limit, 40)));
+        if (!ENGINE_VERSION.equals(prefs.getString("private_engine", ""))) return new ArrayList<>();
+        return newOnly(decode(prefs.getString("private_songs", "[]")),
+                DiscoveryIdentity.known(null, null, null, behaviorStore.knownTrackKeys()), limit);
     }
 
     public boolean hasFreshDailySnapshot() {
         return ENGINE_VERSION.equals(prefs.getString("daily_engine", ""))
                 && dayKey().equals(prefs.getString("daily_day", ""))
-                && !decode(prefs.getString("daily_songs", "[]")).isEmpty();
+                && !cachedDaily(30).isEmpty();
     }
 
-    /**
-     * V88 first-frame fallback. It only touches local behavior/library data and never calls
-     * MusicBrainz, ListenBrainz, NetEase or QQ. The richer remote list can be generated later.
-     */
+    /** Local library is used to LEARN taste, never to fake a "new discovery" preview. */
     public List<Song> dailyLocalPreview(List<Song> favorites, List<ImportedPlaylist> playlists,
                                         List<Song> history, int limit) {
-        int max = Math.max(1, Math.min(limit, 30));
-        behaviorStore.awaitPendingWrites(150L);
-        TasteProfileEngine.Profile profile = taste.build(favorites, playlists, history);
-        LinkedHashMap<String,Candidate> map = new LinkedHashMap<>();
-        addLocalCandidates(map, favorites, "rediscovery", 7.6d, profile);
-        if (playlists != null) for (ImportedPlaylist p : playlists)
-            addLocalCandidates(map, p == null ? null : p.songs, "rediscovery", 4.5d, profile);
-        addLocalCandidates(map, history, "local", 3.0d, profile);
-        return rankAndDiversify(map, profile, knownKeysWithBehavior(favorites, playlists, history),
-                true, max, dayKey().hashCode() ^ 0x1734L).songs;
+        return new ArrayList<>();
     }
-
     public List<Song> privateLocalPreview(List<Song> favorites, List<ImportedPlaylist> playlists,
                                           List<Song> history, int limit) {
-        int max = Math.max(1, Math.min(limit, 40));
-        behaviorStore.awaitPendingWrites(150L);
-        TasteProfileEngine.Profile profile = taste.build(favorites, playlists, history);
-        return privateRadioLocalOnly(profile, favorites, playlists, history, max, System.nanoTime()).songs;
+        return new ArrayList<>();
     }
 
-    /** Daily: discovery-heavy and stable for the day. When enough candidates exist, >=55% are unheard. */
+    /** Daily discovery: 100% unknown catalog tracks, otherwise return fewer rather than recycle. */
     public List<Song> daily(List<Song> favorites, List<ImportedPlaylist> playlists,
                             List<Song> history, int limit) {
+        return daily(favorites, playlists, history, limit, "");
+    }
+
+    public List<Song> daily(List<Song> favorites, List<ImportedPlaylist> playlists,
+                            List<Song> history, int limit, String requestedStyle) {
         int max = Math.max(1, Math.min(limit, 30));
         String day = dayKey();
-        if (ENGINE_VERSION.equals(prefs.getString("daily_engine", ""))
+        String style = MusicStyleEvidence.normalizeTag(requestedStyle);
+        if (style.isEmpty() && ENGINE_VERSION.equals(prefs.getString("daily_engine", ""))
                 && day.equals(prefs.getString("daily_day", ""))) {
-            List<Song> cached = decode(prefs.getString("daily_songs", "[]"));
-            if (!cached.isEmpty()) return trim(cached, max);
+            List<Song> cached = newOnly(decode(prefs.getString("daily_songs", "[]")),
+                    DiscoveryIdentity.known(favorites, playlists, history, behaviorStore.knownTrackKeys()), max);
+            if (!cached.isEmpty()) return cached;
         }
 
         behaviorStore.awaitPendingWrites(900L);
         TasteProfileEngine.Profile profile = taste.build(favorites, playlists, history);
-        List<String> seeds = profile.topArtistNames(5);
-        if (seeds.isEmpty()) seeds = legacyTopArtists(favorites, playlists, history, 4);
-        if (seeds.isEmpty()) return privateRadioLocalOnly(profile, favorites, playlists, history, max, day.hashCode()).songs;
+        List<String> seeds = rotateSeeds(profile.topArtistNames(12), 6,
+                (long) day.hashCode() ^ 0x15F3D5L);
+        if (seeds.isEmpty()) seeds = rotateSeeds(legacyTopArtists(favorites, playlists, history, 10), 6, day.hashCode());
+        if (seeds.isEmpty() && style.isEmpty()
+                && MusicStyleEvidence.discover(playlists, favorites, 1).isEmpty()) return new ArrayList<>();
 
-        Set<String> known = knownKeysWithBehavior(favorites, playlists, history);
+        Set<String> known = discoveryKnown(favorites, playlists, history);
         LinkedHashMap<String,Candidate> candidates = new LinkedHashMap<>();
+        if (!style.isEmpty()) {
+            addTagDiscoveries(candidates, playlists, favorites, style, profile);
+            RankedResult specific = rankAndDiversify(candidates, profile, known, true, max,
+                    day.hashCode() ^ style.hashCode());
+            if (!specific.songs.isEmpty()) rememberExposure(specific.songs);
+            return specific.songs;
+        }
 
         // Familiar expansion intentionally searches beyond the local library. A familiar artist can
         // therefore contribute recordings the user has never heard in Lunaxy.
         List<String> familiarSeeds = new ArrayList<>(seeds.subList(0, Math.min(4, seeds.size())));
+        // Start collaborative metadata while catalog seeds search; do not serially stack network waits.
+        List<String> lbSeedNames = new ArrayList<>(seeds.subList(0, Math.min(3, seeds.size())));
+        Future<List<ListenBrainzDiscoveryClient.RelatedArtist>> pendingRelated = startRelated(
+                lbSeedNames, ListenBrainzDiscoveryClient.Mode.MEDIUM, 12);
         Map<String,List<Song>> familiarResults = searchArtistsParallel(familiarSeeds, 20);
         for (int i = 0; i < familiarSeeds.size(); i++) {
             String artist = familiarSeeds.get(i);
@@ -140,8 +175,7 @@ public final class RecommendationEngine {
 
         // Global collaborative discovery. Related artists are mapped back to Lunaxy's normal song
         // metadata; ListenBrainz is never involved in actual playback URL resolution.
-        List<ListenBrainzDiscoveryClient.RelatedArtist> related = listenBrainz.relatedArtists(
-                seeds.subList(0, Math.min(3, seeds.size())), ListenBrainzDiscoveryClient.Mode.MEDIUM, 12);
+        List<ListenBrainzDiscoveryClient.RelatedArtist> related = finishRelated(pendingRelated);
         List<String> relatedNames = new ArrayList<>();
         for (int i = 0; i < Math.min(7, related.size()); i++) relatedNames.add(related.get(i).name);
         Map<String,List<Song>> relatedResults = searchArtistsParallel(relatedNames, 14);
@@ -154,49 +188,55 @@ public final class RecommendationEngine {
             }
         }
 
-        addLocalCandidates(candidates, favorites, "rediscovery", 5.5d, profile);
-        if (playlists != null) for (ImportedPlaylist p : playlists)
-            addLocalCandidates(candidates, p == null ? null : p.songs, "rediscovery", 3.3d, profile);
+        // Actual genre evidence comes from explicit user playlist names or requested style,
+        // not speculative acoustic BPM/mood labels inferred from an artist's name.
+        addTagDiscoveries(candidates, playlists, favorites, style, profile);
 
         long stableSeed = ((long) day.hashCode() << 32) ^ seeds.toString().hashCode();
         RankedResult ranked = rankAndDiversify(candidates, profile, known, true, max, stableSeed);
         List<Song> out = new ArrayList<>(ranked.songs);
         LinkedHashMap<String,RecommendationReason> finalReasons = new LinkedHashMap<>(ranked.reasons);
-        if (out.size() < Math.min(10, max)) {
-            RankedResult fallback = privateRadioLocalOnly(profile, favorites, playlists, history, max, stableSeed ^ 0x5DEECE66DL);
-            for (Song s : fallback.songs) {
-                if (!containsKey(out, s.key())) {
-                    out.add(s);
-                    RecommendationReason reason = fallback.reasons.get(s.key());
-                    if (reason != null) finalReasons.put(s.key(), reason);
-                }
-                if (out.size() >= max) break;
-            }
-        }
+        // Never fill a sparse discovery feed with favorites, playlists or played tracks.
         out = trim(out, max);
         if (!out.isEmpty()) {
-            prefs.edit().putString("daily_engine", ENGINE_VERSION).putString("daily_day", day)
+            if (style.isEmpty()) prefs.edit().putString("daily_engine", ENGINE_VERSION).putString("daily_day", day)
                     .putString("daily_songs", encode(out)).putString("reason_daily", encodeReasons(finalReasons)).apply();
+            rememberExposure(out);
         }
         return out;
     }
 
-    /** Private Radio: current-session heavy; when candidate depth allows, >=25% are unheard tracks. */
+    /** Private radar: fresh session-sensitive discoveries, not replaying the user's own library. */
     public List<Song> privateRadio(List<Song> favorites, List<ImportedPlaylist> playlists,
                                    List<Song> history, int limit) {
+        return privateRadio(favorites, playlists, history, limit, "");
+    }
+
+    public List<Song> privateRadio(List<Song> favorites, List<ImportedPlaylist> playlists,
+                                   List<Song> history, int limit, String requestedStyle) {
         int max = Math.max(1, Math.min(limit, 40));
         behaviorStore.awaitPendingWrites(900L);
         TasteProfileEngine.Profile profile = taste.build(favorites, playlists, history);
-        List<String> seeds = profile.topArtistNames(4);
-        if (seeds.isEmpty()) seeds = legacyTopArtists(favorites, playlists, history, 3);
+        // Keep the strongest seed as the session anchor, rotate the rest each refresh to avoid
+        // returning the same small artist neighborhood on every private-radio open.
+        long generation = prefs.getLong("intelligence3_private_generation", 0L) + 1L;
+        prefs.edit().putLong("intelligence3_private_generation", generation).apply();
+        List<String> seeds = rotateSeeds(profile.topArtistNames(12), 5, generation);
+        if (seeds.isEmpty()) seeds = rotateSeeds(legacyTopArtists(favorites, playlists, history, 10), 5, generation);
         LinkedHashMap<String,Candidate> candidates = new LinkedHashMap<>();
-
-        addLocalCandidates(candidates, favorites, "local", 8.8d, profile);
-        if (playlists != null) for (ImportedPlaylist p : playlists)
-            addLocalCandidates(candidates, p == null ? null : p.songs, "local", 4.2d, profile);
-        addLocalCandidates(candidates, history, "local", 3.0d, profile);
+        String style = MusicStyleEvidence.normalizeTag(requestedStyle);
+        if (!style.isEmpty()) {
+            addTagDiscoveries(candidates, playlists, favorites, style, profile);
+            RankedResult specific = rankAndDiversify(candidates, profile,
+                    discoveryKnown(favorites, playlists, history), false, max, System.nanoTime());
+            if (!specific.songs.isEmpty()) rememberExposure(specific.songs);
+            return specific.songs;
+        }
 
         List<String> privateSeeds = new ArrayList<>(seeds.subList(0, Math.min(3, seeds.size())));
+        List<String> lbSeedNames = new ArrayList<>(seeds.subList(0, Math.min(2, seeds.size())));
+        Future<List<ListenBrainzDiscoveryClient.RelatedArtist>> pendingRelated = startRelated(
+                lbSeedNames, ListenBrainzDiscoveryClient.Mode.EASY, 8);
         Map<String,List<Song>> privateFamiliar = searchArtistsParallel(privateSeeds, 14);
         for (int i = 0; i < privateSeeds.size(); i++) {
             String artist = privateSeeds.get(i);
@@ -206,8 +246,7 @@ public final class RecommendationEngine {
             }
         }
 
-        List<ListenBrainzDiscoveryClient.RelatedArtist> related = listenBrainz.relatedArtists(
-                seeds.subList(0, Math.min(2, seeds.size())), ListenBrainzDiscoveryClient.Mode.EASY, 8);
+        List<ListenBrainzDiscoveryClient.RelatedArtist> related = finishRelated(pendingRelated);
         List<String> privateRelatedNames = new ArrayList<>();
         for (int i = 0; i < Math.min(5, related.size()); i++) privateRelatedNames.add(related.get(i).name);
         Map<String,List<Song>> privateRelated = searchArtistsParallel(privateRelatedNames, 12);
@@ -219,10 +258,16 @@ public final class RecommendationEngine {
             }
         }
 
-        Set<String> known = knownKeysWithBehavior(favorites, playlists, history);
+        addTagDiscoveries(candidates, playlists, favorites, "", profile);
+        Set<String> known = discoveryKnown(favorites, playlists, history);
         RankedResult ranked = rankAndDiversify(candidates, profile, known, false, max, System.nanoTime());
-        prefs.edit().putString("reason_private", encodeReasons(ranked.reasons)).putString("private_songs", encode(ranked.songs))
-                .putLong("private_generated_at", System.currentTimeMillis()).apply();
+        if (!ranked.songs.isEmpty()) {
+            if (style.isEmpty()) prefs.edit().putString("private_engine", ENGINE_VERSION)
+                    .putString("reason_private", encodeReasons(ranked.reasons))
+                    .putString("private_songs", encode(ranked.songs))
+                    .putLong("private_generated_at", System.currentTimeMillis()).apply();
+            rememberExposure(ranked.songs);
+        }
         return ranked.songs;
     }
 
@@ -234,13 +279,17 @@ public final class RecommendationEngine {
         String cacheKey = ENGINE_VERSION + "|" + dayKey() + "|" + weather.cacheKey();
         if (cacheKey.equals(prefs.getString("weather_key", ""))) {
             List<Song> cached = decode(prefs.getString("weather_songs", "[]"));
-            if (!cached.isEmpty()) return trim(cached, max);
+            if (!cached.isEmpty()) return newOnly(cached, discoveryKnown(favorites, playlists, history), max);
         }
 
         behaviorStore.awaitPendingWrites(900L);
         TasteProfileEngine.Profile profile = taste.build(favorites, playlists, history);
-        List<String> seeds = profile.topArtistNames(4);
-        if (seeds.isEmpty()) seeds = legacyTopArtists(favorites, playlists, history, 3);
+        // Keep the strongest seed as the session anchor, rotate the rest each refresh to avoid
+        // returning the same small artist neighborhood on every private-radio open.
+        long generation = prefs.getLong("intelligence3_private_generation", 0L) + 1L;
+        prefs.edit().putLong("intelligence3_private_generation", generation).apply();
+        List<String> seeds = rotateSeeds(profile.topArtistNames(12), 5, generation);
+        if (seeds.isEmpty()) seeds = rotateSeeds(legacyTopArtists(favorites, playlists, history, 10), 5, generation);
         LinkedHashMap<String,Candidate> map = new LinkedHashMap<>();
         String moodWord = weather.discoveryWord();
         for (int i = 0; i < Math.min(3, seeds.size()); i++) {
@@ -251,13 +300,14 @@ public final class RecommendationEngine {
                 addCandidate(map, s, "weather", 7.2d - i * 0.6d + scaledArtistScore(profile, s.artist));
             }
         }
-        addLocalCandidates(map, favorites, "weather-local", 5.2d, profile);
-        addLocalCandidates(map, history, "weather-local", 3.0d, profile);
-
-        RankedResult ranked = rankAndDiversify(map, profile, knownKeysWithBehavior(null, null, history), false, max, cacheKey.hashCode());
+        addTagDiscoveries(map, playlists, favorites, "", profile);
+        RankedResult ranked = rankAndDiversify(map, profile, discoveryKnown(favorites, playlists, history), false, max, cacheKey.hashCode());
         List<Song> out = ranked.songs;
-        if (!out.isEmpty()) prefs.edit().putString("weather_key", cacheKey).putString("weather_songs", encode(out))
-                .putString("reason_weather", encodeReasons(ranked.reasons)).apply();
+        if (!out.isEmpty()) {
+            prefs.edit().putString("weather_key", cacheKey).putString("weather_songs", encode(out))
+                    .putString("reason_weather", encodeReasons(ranked.reasons)).apply();
+            rememberExposure(out);
+        }
         return out;
     }
 
@@ -293,8 +343,9 @@ public final class RecommendationEngine {
         int maturity = Math.max(0, Math.min(100, (int) Math.round(profile.learnedTracks * 1.15d + Math.min(60, profile.recentEvents) * 0.45d)));
         return new PersonalizationInsights(artists, profile.learnedTracks, profile.recentEvents, profile.sessionId,
                 maturity, completes, skips, replays, favoritesAdded,
-                readSummary("daily", decode(prefs.getString("daily_songs", "[]")), favorites, playlists, history),
-                readSummary("private", decode(prefs.getString("private_songs", "[]")), favorites, playlists, history));
+                readSummary("daily", cachedDaily(30), favorites, playlists, history),
+                readSummary("private", cachedPrivate(40), favorites, playlists, history),
+                MusicStyleEvidence.discover(playlists, favorites, 4));
     }
 
     public RecommendationReason reasonFor(String kind, Song song) {
@@ -331,11 +382,8 @@ public final class RecommendationEngine {
             // front-end summaries are cheap and never hit SQLite on the main thread. Only legacy or
             // incomplete reason maps fall back to the long-lived heard-track ledger.
             boolean isUnheard;
-            if (r != null) isUnheard = r.unheard;
-            else {
-                if (known == null) known = knownKeysWithBehavior(favorites, playlists, history);
-                isUnheard = !known.contains(song.key());
-            }
+            if (known == null) known = discoveryKnown(favorites, playlists, history);
+            isUnheard = !known.contains(DiscoveryIdentity.key(song));
             if (isUnheard) unheard++;
             String origin = r == null ? "" : r.origin;
             if ("listenbrainz".equals(origin)) lb++;
@@ -348,43 +396,43 @@ public final class RecommendationEngine {
 
     private RankedResult rankAndDiversify(Map<String,Candidate> source, TasteProfileEngine.Profile profile,
                                           Set<String> known, boolean dailyMode, int max, long seed) {
-        List<Candidate> all = new ArrayList<>(source.values());
+        List<Candidate> all = new ArrayList<>();
+        Set<String> previouslySuggested = recentExposureKeys();
+        for (Candidate candidate : source.values()) {
+            if (candidate == null || candidate.song == null) continue;
+            String identity = DiscoveryIdentity.key(candidate.song);
+            if (identity.isEmpty() || known.contains(identity) || previouslySuggested.contains(identity)) continue;
+            if (DiscoveryIdentity.isBadDiscoveryVersion(candidate.song)) continue;
+            candidate.unheard = true;
+            all.add(candidate);
+        }
         Random random = new Random(seed);
         for (Candidate c : all) {
-            c.unheard = known == null || !known.contains(c.song.key());
-            c.score += profile.trackScore(c.song) * (dailyMode ? 0.12d : 0.25d);
-            c.score += scaledArtistScore(profile, c.song.artist) * (dailyMode ? 0.35d : 0.60d);
+            c.score += scaledArtistScore(profile, c.song.artist) * (dailyMode ? 0.45d : 0.65d);
             if (profile.wasRecentlySkipped(c.song)) c.score -= 12d;
-            if (profile.recentTrackKeys.contains(c.song.key())) c.score -= dailyMode ? 8.0d : 3.8d;
-            if (!c.unheard) c.score += dailyMode ? -3.0d : 0.8d;
-            if ("listenbrainz".equals(c.origin)) c.score += dailyMode ? 2.2d : 0.8d;
-            if ("rediscovery".equals(c.origin) && dailyMode) c.score -= 0.8d;
-            c.score += random.nextDouble() * (dailyMode ? 0.9d : 1.8d);
+            if ("listenbrainz".equals(c.origin)) c.score += dailyMode ? 2.5d : 1.2d;
+            if ("tag-radio".equals(c.origin)) c.score += 2.8d;
+            c.score += Math.max(-3.0, Math.min(1.0, SearchRanker.recordingQualityBias(c.song) / 1100.0));
+            c.score += random.nextDouble() * (dailyMode ? 1.5d : 2.2d);
         }
         all.sort((a,b) -> Double.compare(b.score, a.score));
 
         ArrayList<Candidate> selected = new ArrayList<>();
         Map<String,Integer> artistCount = new HashMap<>();
-        int unseenTarget = Math.min(max, Math.max(dailyMode ? 4 : 3,
-                (int) Math.ceil(max * (dailyMode ? 0.55d : 0.25d))));
-
-        // Pass 1: reserve a meaningful part of the list for genuinely unheard recordings. If the
-        // catalog has fewer than the target, pass 2 simply fills from the strongest known tracks.
-        for (Candidate c : all) {
-            if (!c.unheard || containsCandidate(selected, c.song.key())) continue;
-            String artistKey = primaryArtistKey(c.song.artist);
-            int count = artistCount.getOrDefault(artistKey, 0);
-            if (count >= (dailyMode ? 2 : 3)) continue;
-            selected.add(c); artistCount.put(artistKey, count + 1);
-            if (selected.size() >= unseenTarget) break;
-        }
-
-        for (Candidate c : all) {
-            if (containsCandidate(selected, c.song.key())) continue;
-            String artistKey = primaryArtistKey(c.song.artist);
-            int count = artistCount.getOrDefault(artistKey, 0);
-            if (count >= (dailyMode ? 3 : 4)) continue;
-            selected.add(c); artistCount.put(artistKey, count + 1);
+        Set<String> chosenIdentities = new HashSet<>();
+        // Two-pass max marginal relevance: first ensure exploration across artists, then fill
+        // from remaining UNHEARD candidates. Never break novelty merely to reach "max".
+        for (int pass = 0; pass < 2; pass++) {
+            int artistCap = pass == 0 ? (dailyMode ? 2 : 3) : (dailyMode ? 4 : 5);
+            for (Candidate c : all) {
+                String identity = DiscoveryIdentity.key(c.song);
+                if (chosenIdentities.contains(identity)) continue;
+                String artistKey = primaryArtistKey(c.song.artist);
+                int count = artistCount.getOrDefault(artistKey, 0);
+                if (count >= artistCap) continue;
+                selected.add(c); chosenIdentities.add(identity); artistCount.put(artistKey, count+1);
+                if (selected.size() >= max) break;
+            }
             if (selected.size() >= max) break;
         }
 
@@ -401,7 +449,8 @@ public final class RecommendationEngine {
     private RecommendationReason reasonForCandidate(Candidate c, TasteProfileEngine.Profile profile) {
         String why;
         if ("listenbrainz".equals(c.origin)) why = c.unheard ? "相似听众发现 · 你还没听过" : "相似听众也常听";
-        else if ("familiar".equals(c.origin)) why = c.unheard ? "喜欢歌手的新发现 · 你还没听过" : "熟悉歌手延伸";
+        else if ("familiar".equals(c.origin)) why = "喜欢的歌手 · 未听过的作品";
+        else if ("tag-radio".equals(c.origin)) why = "歌单曲风线索 · 新歌发现";
         else if ("rediscovery".equals(c.origin)) why = "旧收藏 / 歌单重新发现";
         else if ("weather".equals(c.origin)) why = "天气与当前口味匹配";
         else if (c.origin != null && c.origin.contains("local")) why = "当前口味锚点";
@@ -414,27 +463,6 @@ public final class RecommendationEngine {
             break;
         }
         return new RecommendationReason(c.origin, why, c.unheard, c.score + Math.min(4d, Math.log1p(Math.max(0d, artist))));
-    }
-
-    private RankedResult privateRadioLocalOnly(TasteProfileEngine.Profile profile,
-                                               List<Song> favorites, List<ImportedPlaylist> playlists,
-                                               List<Song> history, int max, long seed) {
-        LinkedHashMap<String,Candidate> map = new LinkedHashMap<>();
-        addLocalCandidates(map, favorites, "local", 8.5d, profile);
-        if (playlists != null) for (ImportedPlaylist p : playlists)
-            addLocalCandidates(map, p == null ? null : p.songs, "local", 4.0d, profile);
-        addLocalCandidates(map, history, "local", 2.6d, profile);
-        return rankAndDiversify(map, profile, knownKeysWithBehavior(favorites, playlists, history), false, max, seed);
-    }
-
-    private void addLocalCandidates(Map<String,Candidate> out, List<Song> songs, String origin,
-                                    double base, TasteProfileEngine.Profile profile) {
-        if (songs == null) return;
-        for (int i = 0; i < songs.size(); i++) {
-            Song s = songs.get(i); if (s == null) continue;
-            double positional = Math.max(0d, 1.6d - i * 0.035d);
-            addCandidate(out, s, origin, base + positional + profile.trackScore(s) * 0.18d);
-        }
     }
 
     private List<Song> searchArtist(String artist, int limit) {
@@ -495,23 +523,155 @@ public final class RecommendationEngine {
         List<String> ordered = new ArrayList<>(unique);
         List<Future<ArtistSearchBatch>> jobs = new ArrayList<>();
         for (String artist : ordered) jobs.add(DISCOVERY_POOL.submit(() -> new ArtistSearchBatch(artist, searchArtist(artist, limit))));
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(5400L);
         for (Future<ArtistSearchBatch> job : jobs) {
             try {
-                ArtistSearchBatch batch = job.get(6500L, TimeUnit.MILLISECONDS);
+                long remaining = deadline - System.nanoTime();
+                ArtistSearchBatch batch;
+                if (job.isDone()) batch = job.get();
+                else if (remaining > 0) batch = job.get(remaining, TimeUnit.NANOSECONDS);
+                else { job.cancel(true); continue; }
                 out.put(batch.artist, batch.songs);
-            } catch (TimeoutException e) { job.cancel(true); }
-            catch (Exception e) { job.cancel(true); }
+            } catch (Exception e) { job.cancel(true); }
         }
+        for (Future<ArtistSearchBatch> job : jobs) if (!job.isDone()) job.cancel(true);
         for (String artist : ordered) if (!out.containsKey(artist)) out.put(artist, new ArrayList<>());
         return out;
     }
 
+    /** Parallel four-source metadata search; every call has one global deadline. */
     private List<Song> search(String query, int limit) {
-        List<Song> wy = new ArrayList<>(), tx = new ArrayList<>();
-        try { wy = netease.search(query, limit); } catch (Exception ignored) { }
-        if (Thread.currentThread().isInterrupted()) return new ArrayList<>();
-        try { tx = qq.search(query, limit); } catch (Exception ignored) { }
-        return SearchRanker.mergeAndRank(query, wy, tx, Math.max(limit, 18));
+        LinkedHashMap<String,Future<List<Song>>> jobs = new LinkedHashMap<>();
+        if (netease != null) jobs.put("wy", CATALOG_POOL.submit(() -> netease.search(query, limit)));
+        if (qq != null) jobs.put("tx", CATALOG_POOL.submit(() -> qq.search(query, limit)));
+        if (kuwo != null) jobs.put("kw", CATALOG_POOL.submit(() -> kuwo.search(query, limit)));
+        if (kugou != null) jobs.put("kg", CATALOG_POOL.submit(() -> kugou.search(query, limit)));
+        LinkedHashMap<String,List<Song>> results = new LinkedHashMap<>();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4600L);
+        for (Map.Entry<String,Future<List<Song>>> e : jobs.entrySet()) {
+            List<Song> songs = new ArrayList<>();
+            Future<List<Song>> job = e.getValue();
+            try {
+                long remain = deadline - System.nanoTime();
+                if (job.isDone()) songs = job.get();
+                else if (remain > 0) songs = job.get(remain, TimeUnit.NANOSECONDS);
+            } catch (Exception ignored) { job.cancel(true); }
+            results.put(e.getKey(), songs == null ? new ArrayList<>() : songs);
+        }
+        for (Future<List<Song>> f : jobs.values()) if (!f.isDone()) f.cancel(true);
+        return SearchRanker.mergeAndRank(query, results, Math.max(limit, 20));
+    }
+
+    /** Collaborative metadata is started concurrently with catalog searching. */
+    private Future<List<ListenBrainzDiscoveryClient.RelatedArtist>> startRelated(
+            List<String> seeds, ListenBrainzDiscoveryClient.Mode mode, int max) {
+        if (seeds == null || seeds.isEmpty()) return null;
+        return META_POOL.submit(() -> listenBrainz.relatedArtists(seeds, mode, max));
+    }
+
+    /** Never wait indefinitely on ListenBrainz; preserve locally discovered songs on failure. */
+    private List<ListenBrainzDiscoveryClient.RelatedArtist> finishRelated(
+            Future<List<ListenBrainzDiscoveryClient.RelatedArtist>> future) {
+        if (future == null) return new ArrayList<>();
+        try { return future.get(2400L, TimeUnit.MILLISECONDS); }
+        catch (Exception ignored) { future.cancel(true); return new ArrayList<>(); }
+    }
+
+    /** Optional style-tag radio. Explicit genre gets network time; passive tags are cache-only. */
+    private void addTagDiscoveries(Map<String,Candidate> out, List<ImportedPlaylist> playlists,
+                                   List<Song> favorites, String requestedStyle, TasteProfileEngine.Profile profile) {
+        List<String> tags = new ArrayList<>();
+        boolean explicit = requestedStyle != null && !requestedStyle.isEmpty();
+        if (explicit) tags.add(requestedStyle);
+        else tags.addAll(MusicStyleEvidence.discover(playlists, favorites, 1));
+        for (String tag : tags) {
+            List<ListenBrainzTagDiscovery.Track> tracks;
+            if (explicit) {
+                Future<List<ListenBrainzTagDiscovery.Track>> job = META_POOL.submit(() -> tagDiscovery.discover(tag, 12));
+                try { tracks = job.get(3800L, TimeUnit.MILLISECONDS); }
+                catch (Exception ignored) { job.cancel(true); continue; }
+            } else {
+                tracks = tagDiscovery.cached(tag, 12);
+                if (tracks.isEmpty()) {
+                    // Warm in the background; never keep Agnes waiting for an optional genre endpoint.
+                    META_POOL.execute(() -> tagDiscovery.discover(tag, 12));
+                    continue;
+                }
+            }
+            List<Future<Song>> results = new ArrayList<>();
+            for (ListenBrainzTagDiscovery.Track track : tracks) {
+                if (results.size() >= 4) break;
+                results.add(DISCOVERY_POOL.submit(() -> {
+                    for (Song song : search(track.title + " " + track.artist, 7)) {
+                        if (DiscoveryIdentity.key(song).equals(DiscoveryIdentity.key(track.title, track.artist)))
+                            return song;
+                    }
+                    return null;
+                }));
+            }
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(5100L);
+            for (Future<Song> job : results) {
+                try {
+                    long remaining = deadline - System.nanoTime();
+                    Song song = job.isDone() ? job.get() : remaining > 0 ? job.get(remaining, TimeUnit.NANOSECONDS) : null;
+                    if (song != null) addCandidate(out, song, "tag-radio",
+                            10.1d + scaledArtistScore(profile, song.artist) * 0.2d);
+                } catch (Exception ignored) { job.cancel(true); }
+            }
+            for (Future<Song> job : results) if (!job.isDone()) job.cancel(true);
+        }
+    }
+
+    private Set<String> discoveryKnown(List<Song> favorites, List<ImportedPlaylist> playlists, List<Song> history) {
+        return DiscoveryIdentity.known(favorites, playlists, history, behaviorStore.knownTrackKeys());
+    }
+
+    private static List<Song> newOnly(List<Song> source, Set<String> known, int limit) {
+        List<Song> out = new ArrayList<>(); Set<String> added = new HashSet<>();
+        if (source != null) for (Song song : source) {
+            if (song == null) continue;
+            String id = DiscoveryIdentity.key(song);
+            if (known.contains(id) || !added.add(id)) continue;
+            out.add(song);
+            if (out.size() >= Math.max(1, limit)) break;
+        }
+        return out;
+    }
+
+    private synchronized Set<String> recentExposureKeys() {
+        Set<String> out = new HashSet<>();
+        JSONArray a;
+        try { a = new JSONArray(prefs.getString("intelligence3_exposures", "[]")); }
+        catch (Exception e) { return out; }
+        long since = System.currentTimeMillis() - EXPOSURE_WINDOW_MS;
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject v = a.optJSONObject(i);
+            if (v != null && v.optLong("t", 0) >= since) out.add(v.optString("k", ""));
+        }
+        return out;
+    }
+
+    private synchronized void rememberExposure(List<Song> songs) {
+        JSONArray raw;
+        try { raw = new JSONArray(prefs.getString("intelligence3_exposures", "[]")); }
+        catch (Exception e) { raw = new JSONArray(); }
+        LinkedHashMap<String,Long> recent = new LinkedHashMap<>();
+        long now = System.currentTimeMillis(); long since = now - EXPOSURE_WINDOW_MS;
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject v = raw.optJSONObject(i);
+            if (v == null) continue;
+            String k = v.optString("k", ""); long t = v.optLong("t", 0);
+            if (!k.isEmpty() && t >= since) recent.put(k, t);
+        }
+        for (Song s : songs) if (s != null) recent.put(DiscoveryIdentity.key(s), now);
+        while (recent.size() > 240) recent.remove(recent.keySet().iterator().next());
+        JSONArray updated = new JSONArray();
+        for (Map.Entry<String,Long> e : recent.entrySet()) {
+            JSONObject o = new JSONObject();
+            try { o.put("k", e.getKey()); o.put("t", e.getValue()); } catch (Exception ignored) { }
+            updated.put(o);
+        }
+        prefs.edit().putString("intelligence3_exposures", updated.toString()).apply();
     }
 
     private static void addCandidate(Map<String,Candidate> out, Song song, String origin, double score) {
@@ -524,14 +684,6 @@ public final class RecommendationEngine {
         }
     }
 
-    private Set<String> knownKeysWithBehavior(List<Song> favorites, List<ImportedPlaylist> playlists, List<Song> history) {
-        Set<String> out = knownKeys(favorites, playlists, history);
-        // Discovery must not call an old track "new" merely because it fell outside the
-        // 1200-row analytic snapshot. track_stats is the long-lived heard-track ledger.
-        try { out.addAll(behaviorStore.knownTrackKeys()); } catch (Exception ignored) { }
-        return out;
-    }
-
     private static double scaledArtistScore(TasteProfileEngine.Profile profile, String artist) {
         double raw = Math.max(-20d, Math.min(80d, profile.artistScore(artist)));
         return raw >= 0 ? Math.log1p(raw) : -Math.log1p(-raw);
@@ -541,6 +693,19 @@ public final class RecommendationEngine {
         Set<String> out = new HashSet<>();
         addKeys(out, favorites); addKeys(out, history);
         if (playlists != null) for (ImportedPlaylist p : playlists) addKeys(out, p == null ? null : p.songs);
+        return out;
+    }
+
+    private static List<String> rotateSeeds(List<String> ranked, int limit, long offset) {
+        List<String> out = new ArrayList<>();
+        if (ranked == null || ranked.isEmpty()) return out;
+        out.add(ranked.get(0));
+        if (ranked.size() == 1) return out;
+        int size = ranked.size() - 1;
+        int start = (int) Math.floorMod(offset, (long) size);
+        for (int i = 0; i < size && out.size() < limit; i++) {
+            out.add(ranked.get(1 + (start + i) % size));
+        }
         return out;
     }
 
@@ -724,13 +889,16 @@ public final class RecommendationEngine {
         public final List<ArtistInsight> artists;
         public final int learnedTracks, recentEvents, maturity, completes, skips, replays, favoritesAdded;
         public final String sessionId;
+        public final List<String> styleHints;
         public final RecommendationSummary daily, privateRadio;
         PersonalizationInsights(List<ArtistInsight> artists, int learnedTracks, int recentEvents, String sessionId,
                                 int maturity, int completes, int skips, int replays, int favoritesAdded,
-                                RecommendationSummary daily, RecommendationSummary privateRadio) {
+                                RecommendationSummary daily, RecommendationSummary privateRadio,
+                                List<String> styleHints) {
             this.artists = artists; this.learnedTracks = learnedTracks; this.recentEvents = recentEvents; this.sessionId = sessionId;
             this.maturity = maturity; this.completes = completes; this.skips = skips; this.replays = replays; this.favoritesAdded = favoritesAdded;
             this.daily = daily; this.privateRadio = privateRadio;
+            this.styleHints = styleHints == null ? Collections.emptyList() : new ArrayList<>(styleHints);
         }
     }
 }

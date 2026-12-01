@@ -6,6 +6,7 @@ public final class PlaybackHighlightState {
     private boolean playing;
     private long phaseAt;
     private float savedPhase;
+    private long savedMotionElapsedMs;
     private int accentFrom;
     private int accentTo;
     private long accentAt;
@@ -18,6 +19,7 @@ public final class PlaybackHighlightState {
 
     public void setPlaying(boolean value, long now) {
         if (playing == value) return;
+        savedMotionElapsedMs = motionElapsedMs(now);
         savedPhase = phase(now);
         phaseAt = now;
         playing = value;
@@ -27,6 +29,12 @@ public final class PlaybackHighlightState {
 
     public float phase(long now) {
         return (savedPhase + (playing ? Math.max(0L, now - phaseAt) / 43000f : 0f)) % 1f;
+    }
+
+    /** Continuous visual elapsed time; unlike playlist halo phase(), this
+     * never resets after 43s and remains frozen while audio is paused. */
+    public long motionElapsedMs(long now) {
+        return savedMotionElapsedMs + (playing ? Math.max(0L, now-phaseAt) : 0L);
     }
 
     public void setAccent(int color, long now) {

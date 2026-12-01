@@ -1,0 +1,8 @@
+Lunaxy Music V139 Stable · Global Wake Overlay
+Baseline: official uploaded V138 Stable source ZIP
+App versionCode: 1392
+Scope: 3 modified production Java files (MainActivity, AgentRuntime, AgentVoiceWakeService) + 1 new GlobalWakeCard; matched QA mirrors.
+Protection: other 310 Java source files per project (production + QA) SHA-256 locked against uploaded V138; personal wake templates and proven dictation unchanged.
+New: visible global overlay after wake, local-first dictation handoff, real Agent tool timeline, scrolling 1/3-height card, result, close/cancel, rearm and auto fade.
+Tests: V139 protection, Agent 45 architecture assertions, V138 audio simulation, V122-V133 selected regressions, Java AST syntax parse.
+Limitations: Android SDK APK compile and Honor Magic6 Pro device verification are NOT completed; special overlay permission must be granted by user.

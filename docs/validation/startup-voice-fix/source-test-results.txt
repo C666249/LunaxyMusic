@@ -1,0 +1,80 @@
+AnimationContinuityRegressionTest.py: PASS
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 0.004s
+
+OK
+
+PlaybackChainLockTest.py: PASS
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.029s
+
+OK
+
+V92810UiPolicyTest.py: PASS
+PASS: 15 V92.8.10 UI policy checks
+
+V9290VisualSystemPolicyTest.py: PASS
+PASS: 37 V92.9.0 visual-system policy checks
+
+V92910SplashCompileRegressionTest.py: PASS
+PASS: 8 V92.9.10 splash compile regression checks
+
+V92911PlaylistChoreographyRegressionTest.py: PASS
+PASS: 16 V92.9.11 playlist choreography regression checks
+
+V92912PlaylistHostTypeRegressionTest.py: PASS
+PASS: 6 V92.9.12 playlist host type regression checks
+
+V92913MotionUnificationRegressionTest.py: PASS
+PASS: 9 V92.9.13 motion-unification regression checks
+
+V92914ArtworkAccentRegressionTest.py: PASS
+PASS: 14 V92.9.14 artwork-accent regression checks
+
+V92915StartupContinuityRegressionTest.py: PASS
+PASS: 13 V92.9.15 startup-continuity regression checks
+
+V9291TabAndLightThemeRegressionTest.py: PASS
+PASS: 14 V92.9.1 tab/light-theme regression checks
+
+V9292LightAndPlayerInteractionRegressionTest.py: PASS
+PASS: 26 V92.9.2 light/player interaction regression checks
+
+V9293VoiceMergeRegressionTest.py: PASS
+PASS: 24 V92.9.3 Voice/UI merge regression checks
+
+V9294FluidVoiceAndMoonlightRegressionTest.py: PASS
+PASS: 36 V92.9.4 fluid/voice/moonlight regression checks
+
+V9295ContinuityHomeToolsAndVoiceRegressionTest.py: PASS
+PASS: 26 V92.9.5 continuity/home-tools/voice regression checks
+
+V9296SearchPlayerAndDrawerPolishRegressionTest.py: PASS
+PASS: 27 V92.9.6 search/player/drawer polish regression checks
+
+V9297ProductionPerformanceRegressionTest.py: PASS
+PASS: 20 V92.9.7 production performance regression checks
+
+V9298ProgressiveLoadingRegressionTest.py: PASS
+PASS: 25 V92.9.8 progressive-loading regression checks
+
+V9299SharedHeroAndStartupRegressionTest.py: PASS
+PASS: 34 V92.9.9 shared-hero/startup regression checks
+
+VoiceAssistantCompilePolicyTest.py: PASS
+PASS: VoiceAssistantService forward-reference compile policy
+
+VoiceAssistantPolicyTest.py: PASS
+PASS: 35 Lunaxy Voice policy checks
+
+VoiceAssistantV92814UiPolicyTest.py: PASS
+PASS: 11 V92.8.14 voice UI compatibility checks
+
+VoiceSessionRegressionTest.py: PASS
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+OK

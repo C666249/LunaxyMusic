@@ -10,16 +10,35 @@ import android.view.View;
 
 /** Small dependency-free line icon renderer so the UI does not rely on emoji glyphs. */
 public final class IconView extends View {
-    public enum Type { HOME, SEARCH, PLAYLIST, HEART, PLAY, PAUSE, NEXT, PREV, PLUS, BACK, MUSIC, MORE, CLOSE, DELETE, DRAG, SHUFFLE, REPEAT, REPEAT_ONE, LAYERS, PALETTE, WEATHER, DOWNLOAD, LOCK, UNLOCK, LOCATE, BELL, SCAN, MIC, TUNE, GRID }
+    public enum Type { HOME, SEARCH, PLAYLIST, HEART, PLAY, PAUSE, NEXT, PREV, PLUS, BACK, MUSIC, MORE, CLOSE, DELETE, DRAG, SHUFFLE, REPEAT, REPEAT_ONE, LAYERS, PALETTE, WEATHER, DOWNLOAD, LOCK, UNLOCK, LOCATE, BELL, SCAN, MIC, TUNE, GRID, SPARK, REFRESH }
+
+    private static final float[][] PLAY_LEFT = {
+            {-0.145f,-0.205f},{0.022f,-0.105f},{0.022f,0.105f},{-0.145f,0.205f}
+    };
+    private static final float[][] PAUSE_LEFT = {
+            {-0.160f,-0.190f},{-0.045f,-0.190f},{-0.045f,0.190f},{-0.160f,0.190f}
+    };
+    private static final float[][] PLAY_RIGHT = {
+            {0.014f,-0.110f},{0.205f,0f},{0.014f,0.110f},{0.014f,-0.110f}
+    };
+    private static final float[][] PAUSE_RIGHT = {
+            {0.045f,-0.190f},{0.160f,-0.190f},{0.160f,0.190f},{0.045f,0.190f}
+    };
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+    private final float[] playbackMorphX = new float[4];
+    private final float[] playbackMorphY = new float[4];
     private Type type;
     private int color;
     private float strokeDp = 1.72f;
     // V92 motion state. 0=Play outline, 1=Pause bars. HEART uses favoriteFill 0..1.
     private float playbackMorph;
+    private float playbackTarget;
+    private boolean mingCuteHeart;
     private float favoriteFill;
+    private float favoriteTarget;
+    private boolean expressivePlaybackMorph;
     private ValueAnimator morphAnimator;
     private ValueAnimator favoriteAnimator;
 
@@ -28,31 +47,47 @@ public final class IconView extends View {
         this.type = type;
         this.color = color;
         this.playbackMorph = type == Type.PAUSE ? 1f : 0f;
+        this.playbackTarget = this.playbackMorph;
         setClickable(false);
     }
 
     public void setType(Type type) {
         this.type = type;
-        if (type == Type.PLAY) playbackMorph = 0f;
-        else if (type == Type.PAUSE) playbackMorph = 1f;
+        if (type == Type.PLAY) playbackMorph = playbackTarget = 0f;
+        else if (type == Type.PAUSE) playbackMorph = playbackTarget = 1f;
         invalidate();
     }
 
-    /** Continuous Play ↔ Pause morph instead of swapping two unrelated glyphs. */
+    /** Full Player can opt into the slower fluid split/merge treatment without slowing mini rows. */
+    public void setExpressivePlaybackMorph(boolean expressive) {
+        expressivePlaybackMorph = expressive;
+        invalidate();
+    }
+
+    /**
+     * Continuous Play ↔ Pause morph. New input cancels the old target and continues from the
+     * currently drawn geometry, so rapid taps reverse immediately instead of queueing animations.
+     */
     public void setPlaybackState(boolean playing, boolean animate) {
         float target = playing ? 1f : 0f;
+        if (animate && morphAnimator != null && morphAnimator.isRunning()
+                && Math.abs(playbackTarget - target) < .001f) return;
         if (morphAnimator != null) morphAnimator.cancel();
+        playbackTarget = target;
         type = playing ? Type.PAUSE : Type.PLAY;
-        if (!animate || Math.abs(playbackMorph - target) < .01f) {
+        float distance = Math.abs(playbackMorph - target);
+        if (!animate || distance < .01f) {
             playbackMorph = target; invalidate(); return;
         }
-        final float start = playbackMorph;
-        morphAnimator = ValueAnimator.ofFloat(0f, 1f);
-        morphAnimator.setDuration(SpringMotion.isReducedMotion() ? SpringMotion.selectionDuration() : 210L);
-        morphAnimator.setInterpolator(SpringMotion.PRESS);
+        morphAnimator = ValueAnimator.ofFloat(playbackMorph, target);
+        morphAnimator.setDuration(expressivePlaybackMorph
+                ? SpringMotion.primaryPlaybackMorphDuration(distance)
+                : SpringMotion.controlMorphDuration(distance));
+        morphAnimator.setInterpolator(expressivePlaybackMorph
+                ? SpringMotion.PRIMARY_TRANSPORT_MORPH
+                : SpringMotion.CONTROL_MORPH);
         morphAnimator.addUpdateListener(a -> {
-            float t = (Float) a.getAnimatedValue();
-            playbackMorph = start + (target - start) * t;
+            playbackMorph = (Float) a.getAnimatedValue();
             invalidate();
         });
         morphAnimator.start();
@@ -61,21 +96,29 @@ public final class IconView extends View {
     /** Heart outline ↔ fill morph used by player and song rows. */
     public void setFavoriteState(boolean favorite, boolean animate) {
         float target = favorite ? 1f : 0f;
+        if (animate && favoriteAnimator != null && favoriteAnimator.isRunning()
+                && Math.abs(favoriteTarget - target) < .001f) return;
         if (favoriteAnimator != null) favoriteAnimator.cancel();
-        if (!animate || Math.abs(favoriteFill - target) < .01f) {
+        favoriteTarget = target;
+        float distance = Math.abs(favoriteFill - target);
+        if (!animate || distance < .01f) {
             favoriteFill = target; invalidate(); return;
         }
         final float start = favoriteFill;
         favoriteAnimator = ValueAnimator.ofFloat(0f, 1f);
-        favoriteAnimator.setDuration(SpringMotion.isReducedMotion() ? SpringMotion.selectionDuration() : (favorite ? 250L : 190L));
-        favoriteAnimator.setInterpolator(favorite ? SpringMotion.SOFT : SpringMotion.SNAPPY);
+        long full = SpringMotion.isReducedMotion() ? SpringMotion.selectionDuration() : (favorite ? 430L : 260L);
+        favoriteAnimator.setDuration(Math.max(90L, Math.round(full * Math.max(.42f, distance))));
+        favoriteAnimator.setInterpolator(input -> input);
         favoriteAnimator.addUpdateListener(a -> {
-            float t = (Float) a.getAnimatedValue();
+            float raw = (Float) a.getAnimatedValue();
+            float t = raw * raw * (3f - 2f * raw);
             favoriteFill = start + (target - start) * t;
             invalidate();
         });
         favoriteAnimator.start();
     }
+    /** Keep the existing heart fill/burst mechanics, using MingCute Regular geometry on the full player. */
+    public void setMingCuteHeart(boolean value) { mingCuteHeart = value; invalidate(); }
     public void setIconColor(int color) { this.color = color; invalidate(); }
     public void setStrokeDp(float strokeDp) { this.strokeDp = strokeDp; invalidate(); }
 
@@ -122,18 +165,54 @@ public final class IconView extends View {
                 break;
             }
             case HEART: {
+                if (mingCuteHeart) {
+                    // MingCute regular/heart.svg, Apache-2.0; normalized 24x24 original shape.
+                    float u=s/24f;
+                    path.moveTo(cx, cy+(5.70537f-12f)*u);
+                    path.cubicTo(cx+(8.30844f-12f)*u, cy+(1.75781f-12f)*u,
+                            cx+(2.88645f-12f)*u,cy+(5.22688f-12f)*u,
+                            cx+(3.00181f-12f)*u,cy+(10.3707f-12f)*u);
+                    path.cubicTo(cx+(3.07045f-12f)*u,cy+(13.4312f-12f)*u,
+                            cx+(5.46694f-12f)*u,cy+(16.3647f-12f)*u,
+                            cx+(10.1913f-12f)*u,cy+(19.1711f-12f)*u);
+                    path.cubicTo(cx+(10.4665f-12f)*u,cy+(19.3345f-12f)*u,
+                            cx+(10.8984f-12f)*u,cy+(19.5805f-12f)*u,
+                            cx+(11.2712f-12f)*u,cy+(19.7909f-12f)*u);
+                    path.cubicTo(cx+(11.7237f-12f)*u,cy+(20.0464f-12f)*u,
+                            cx+(12.2763f-12f)*u,cy+(20.0464f-12f)*u,
+                            cx+(12.7288f-12f)*u,cy+(19.7909f-12f)*u);
+                    path.cubicTo(cx+(13.1016f-12f)*u,cy+(19.5805f-12f)*u,
+                            cx+(13.5335f-12f)*u,cy+(19.3345f-12f)*u,
+                            cx+(13.8087f-12f)*u,cy+(19.1711f-12f)*u);
+                    path.cubicTo(cx+(18.5331f-12f)*u,cy+(16.3647f-12f)*u,
+                            cx+(20.9295f-12f)*u,cy+(13.4312f-12f)*u,
+                            cx+(20.9982f-12f)*u,cy+(10.3707f-12f)*u);
+                    path.cubicTo(cx+(21.1136f-12f)*u,cy+(5.22688f-12f)*u,
+                            cx+(15.6916f-12f)*u,cy+(1.75781f-12f)*u,
+                            cx,cy+(5.70537f-12f)*u);
+                } else {
                 path.moveTo(cx, cy + s * .27f);
                 path.cubicTo(cx - s * .34f, cy + s * .05f, cx - s * .32f, cy - s * .23f, cx - s * .13f, cy - s * .23f);
                 path.cubicTo(cx - s * .02f, cy - s * .23f, cx, cy - s * .13f, cx, cy - s * .10f);
                 path.cubicTo(cx, cy - s * .13f, cx + s * .02f, cy - s * .23f, cx + s * .13f, cy - s * .23f);
                 path.cubicTo(cx + s * .32f, cy - s * .23f, cx + s * .34f, cy + s * .05f, cx, cy + s * .27f);
+                }
                 path.close();
                 if (favoriteFill > .001f) {
-                    paint.setStyle(Paint.Style.FILL);
+                    // Fill grows radially from the heart's core instead of fading the whole symbol
+                    // at once. This makes the favorite action read as becoming physically solid
+                    // from inside → edge while keeping the outline optically stable.
+                    float reveal = favoriteFill * favoriteFill * (3f - 2f * favoriteFill);
+                    float pop = 1f + (float)Math.sin(reveal * Math.PI) * .028f;
+                    float radius = s * (.035f + .48f * reveal);
                     int oldAlpha = paint.getAlpha();
-                    paint.setAlpha(Math.max(1, Math.min(255, Math.round(255f * favoriteFill))));
-                    float pop = 1f + (float)Math.sin(favoriteFill * Math.PI) * .045f;
-                    c.save(); c.scale(pop, pop, cx, cy); c.drawPath(path, paint); c.restore();
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setAlpha(Math.max(1, Math.min(255, Math.round(255f * (.58f + .42f * reveal)))));
+                    c.save();
+                    c.scale(pop, pop, cx, cy);
+                    c.clipPath(path);
+                    c.drawCircle(cx, cy + s * .015f, radius, paint);
+                    c.restore();
                     paint.setAlpha(oldAlpha);
                 }
                 paint.setStyle(Paint.Style.STROKE);
@@ -203,6 +282,25 @@ public final class IconView extends View {
                     float y = cy + i * s * .13f;
                     c.drawLine(cx - s * .20f, y, cx + s * .20f, y, paint);
                 }
+                break;
+            }
+            case REFRESH: {
+                // Two opposing circular arrows; no decorative control ring.
+                RectF circle = new RectF(cx - s * .225f, cy - s * .225f,
+                        cx + s * .225f, cy + s * .225f);
+                c.drawArc(circle, -55f, 160f, false, paint);
+                c.drawArc(circle, 125f, 160f, false, paint);
+                // Tangential arrowheads on the two symmetrical arc endpoints.
+                float a = (float) Math.toRadians(105f);
+                float bx = cx + s * .225f * (float) Math.cos(a);
+                float by = cy + s * .225f * (float) Math.sin(a);
+                c.drawLine(bx, by, bx - s * .008f, by - s * .114f, paint);
+                c.drawLine(bx, by, bx + s * .110f, by - s * .018f, paint);
+                a = (float) Math.toRadians(285f);
+                bx = cx + s * .225f * (float) Math.cos(a);
+                by = cy + s * .225f * (float) Math.sin(a);
+                c.drawLine(bx, by, bx + s * .008f, by + s * .114f, paint);
+                c.drawLine(bx, by, bx - s * .110f, by + s * .018f, paint);
                 break;
             }
             case SHUFFLE: {
@@ -278,6 +376,23 @@ public final class IconView extends View {
                 c.drawCircle(cx + o, cy - o, r, paint);
                 c.drawCircle(cx - o, cy + o, r, paint);
                 c.drawCircle(cx + o, cy + o, r, paint);
+                break;
+            }
+            case SPARK: {
+                // Lunaxy Agent four-point star: distinct from Search/Scan while keeping the thin-line language.
+                float r1 = s * .29f, r2 = s * .085f;
+                path.moveTo(cx, cy - r1);
+                path.lineTo(cx + r2, cy - r2);
+                path.lineTo(cx + r1, cy);
+                path.lineTo(cx + r2, cy + r2);
+                path.lineTo(cx, cy + r1);
+                path.lineTo(cx - r2, cy + r2);
+                path.lineTo(cx - r1, cy);
+                path.lineTo(cx - r2, cy - r2);
+                path.close();
+                c.drawPath(path, paint);
+                paint.setStyle(Paint.Style.FILL);
+                c.drawCircle(cx + s * .22f, cy - s * .23f, s * .035f, paint);
                 break;
             }
             case MIC: {
@@ -384,23 +499,60 @@ public final class IconView extends View {
         float p = Math.max(0f, Math.min(1f, progress));
         paint.setStyle(Paint.Style.FILL);
 
-        // Left polygon: a play triangle continuously folds into the left pause bar.
-        float[][] a = {
-                {-0.11f,-0.19f},{0.20f,0f},{-0.11f,0.19f},{-0.11f,-0.19f}
-        };
-        float[][] b = {
-                {-0.16f,-0.19f},{-0.04f,-0.19f},{-0.04f,0.19f},{-0.16f,0.19f}
-        };
-        path.reset();
-        path.moveTo(cx + lerp(a[0][0],b[0][0],p)*s, cy + lerp(a[0][1],b[0][1],p)*s);
-        for (int i=1;i<4;i++) path.lineTo(cx + lerp(a[i][0],b[i][0],p)*s, cy + lerp(a[i][1],b[i][1],p)*s);
-        path.close(); c.drawPath(path, paint);
+        // Play/Pause remains one symbol, but the Full Player can expose the material hand-off:
+        // the triangle softly pinches, separates into two pieces, then those pieces relax into
+        // pause bars.  The same geometry runs backwards when playback resumes, so rapid taps can
+        // reverse from the exact current presentation instead of swapping icons.
+        float opticalCx = cx + lerp(.012f, 0f, p) * s;
+        boolean fluidMorph = expressivePlaybackMorph && !SpringMotion.isReducedMotion();
+        if (fluidMorph) {
+            float fluid = (float) Math.sin(Math.PI * p);
+            c.save();
+            c.scale(1f + .018f * fluid, 1f - .042f * fluid, opticalCx, cy);
+        }
+        drawMorphQuad(c, opticalCx, cy, s, PLAY_LEFT, PAUSE_LEFT, p);
+        drawMorphQuad(c, opticalCx, cy, s, PLAY_RIGHT, PAUSE_RIGHT, p);
+        if (fluidMorph) c.restore();
+    }
 
-        // Right pause bar grows from the former triangle tip, so no glyph ever disappears.
-        float x0 = lerp(.12f,.04f,p), x1 = lerp(.12f,.16f,p);
-        float y0 = lerp(0f,-.19f,p), y1 = lerp(0f,.19f,p);
-        float radius = s * .025f * p;
-        c.drawRoundRect(new RectF(cx + x0*s, cy + y0*s, cx + x1*s, cy + y1*s), radius, radius, paint);
+    private void drawMorphQuad(Canvas c, float cx, float cy, float s,
+                               float[][] from, float[][] to, float progress) {
+        float p = Math.max(0f, Math.min(1f, progress));
+        float fluid = expressivePlaybackMorph && !SpringMotion.isReducedMotion()
+                ? (float) Math.sin(Math.PI * p) : 0f;
+        float side = from == PLAY_LEFT ? -1f : 1f;
+        float split = side * s * .016f * fluid;
+        for (int i = 0; i < 4; i++) {
+            playbackMorphX[i] = cx + split + lerp(from[i][0], to[i][0], p) * s;
+            playbackMorphY[i] = cy + lerp(from[i][1], to[i][1], p) * s;
+        }
+
+        // Pause bars in the reference treatment have softened ends rather than hard rectangle
+        // corners. Grow that softness during the morph so Play remains optically crisp while the
+        // two separated pieces become pill-like bars. No temporary arrays are allocated per frame.
+        float roundDistance = s * .040f * p;
+        path.reset();
+        boolean started = false;
+        for (int i = 0; i < 4; i++) {
+            int prev = (i + 3) & 3;
+            int next = (i + 1) & 3;
+            float vx = playbackMorphX[i], vy = playbackMorphY[i];
+            float inX = playbackMorphX[prev] - vx, inY = playbackMorphY[prev] - vy;
+            float outX = playbackMorphX[next] - vx, outY = playbackMorphY[next] - vy;
+            float inLen = (float) Math.hypot(inX, inY);
+            float outLen = (float) Math.hypot(outX, outY);
+            float d = Math.min(roundDistance, Math.min(inLen, outLen) * .32f);
+            float sx = inLen > .001f ? vx + inX / inLen * d : vx;
+            float sy = inLen > .001f ? vy + inY / inLen * d : vy;
+            float ex = outLen > .001f ? vx + outX / outLen * d : vx;
+            float ey = outLen > .001f ? vy + outY / outLen * d : vy;
+            if (!started) { path.moveTo(sx, sy); started = true; }
+            else path.lineTo(sx, sy);
+            if (d > .001f) path.quadTo(vx, vy, ex, ey);
+            else path.lineTo(vx, vy);
+        }
+        path.close();
+        c.drawPath(path, paint);
     }
 
     private static float lerp(float a, float b, float t) { return a + (b-a)*t; }

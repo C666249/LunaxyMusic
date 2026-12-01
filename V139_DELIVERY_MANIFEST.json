@@ -1,0 +1,14 @@
+{
+  "release": "V139",
+  "channel": "Stable",
+  "base": "V138-Stable",
+  "source_delta": [
+    "MainActivity.java",
+    "agent/AgentRuntime.java",
+    "agent/AgentVoiceWakeService.java",
+    "new agent/GlobalWakeCard.java"
+  ],
+  "feature": "Global overlay Agent: mic handoff, live transcript, thinking timer, tool timeline, result, cancellation, timed fade",
+  "build_verification": "Android SDK compile / device test not available in execution container",
+  "warning": "Requires explicit SYSTEM_ALERT_WINDOW special permission; MainActivity AgentEnvironment host can be absent after Android destroys Activity"
+}

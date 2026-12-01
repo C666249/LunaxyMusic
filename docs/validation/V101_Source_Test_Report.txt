@@ -1,0 +1,46 @@
+PASS AgentArchitecturePolicyTest.py :: PASS: 45 Lunaxy Agent architecture checks
+PASS AgentNoAutoScrollRegressionTest.py :: PASS: one user-message scroll, zero thinking/tool/answer scrolls; manual ScrollView preserved, controlled Agent extension
+PASS AgentPlaylistQueueToolsRegressionTest.py :: PASS: 31 Agent playlist/queue capability checks
+PASS AgentR10SearchUiRegressionTest.py :: Agent R10 search/UI regression: PASS
+PASS AgentR11LinkDisclosureRegressionTest.py :: PASS: 12 Agent R11 link/disclosure checks
+PASS AgentR9ConversationUiRegressionTest.py :: PASS: 11 R9 conversational UI checks
+PASS AgentTimeoutCompactRegressionTest.py :: PASS: 10 Agent timeout/compact-mode regression checks
+PASS AgentVoiceTraceMarkdownRegressionTest.py :: PASS: 17 Agent voice/compact/Markdown regression checks
+PASS AnimationContinuityRegressionTest.py :: ............ | ---------------------------------------------------------------------- | Ran 12 tests in 0.015s |  | OK
+PASS ChannelIdentityRegressionTest.py :: PASS: V92.9.22 Beta69 identity isolation
+PASS MusicIntelligence31RegressionTest.py :: PASS 14 production-Java listening-analysis behavior assertions | PASS Music Intelligence 3.1 DB safety, bridge, AgentRuntime freeze, QA mirror, no-scroll
+PASS MusicIntelligence3RegressionTest.py :: PASS 16 executable Java novelty/genre/identity assertions | PASS Music Intelligence 3.0 structural and no-auto-scroll/Agent bridge checks
+PASS PlaybackChainLockTest.py :: . | ---------------------------------------------------------------------- | Ran 1 test in 0.046s |  | OK
+PASS V101AgentInteractionsRegressionTest.py :: PASS V101 permission card lifecycle, user message long-press menu, contextual drawer choreography and QA mirrors
+PASS V101AuthorizationRetryContractTest.py :: PASS V101 real runtime gate + scoped continuation: 45 checks
+PASS V92810UiPolicyTest.py :: PASS: 15 V92.8.10 UI policy checks
+PASS V9290VisualSystemPolicyTest.py :: PASS: 37 V92.9.0 visual-system policy checks
+PASS V92910SplashCompileRegressionTest.py :: PASS: 8 V92.9.10 splash compile regression checks
+PASS V92911PlaylistChoreographyRegressionTest.py :: PASS: 16 V92.9.11 playlist choreography regression checks
+PASS V92912PlaylistHostTypeRegressionTest.py :: PASS: 6 V92.9.12 playlist host type regression checks
+PASS V92913MotionUnificationRegressionTest.py :: PASS: 9 V92.9.13 motion-unification regression checks
+PASS V92914ArtworkAccentRegressionTest.py :: PASS: 14 V92.9.14 artwork-accent regression checks
+PASS V92915StartupContinuityRegressionTest.py :: PASS: 13 V92.9.15 startup-continuity regression checks
+PASS V92916StartupHydrationMotionRegressionTest.py :: PASS: 6 V92.9.16 startup-hydration motion regression checks
+PASS V92917PlayerTransportMorphRegressionTest.py :: PASS: 11 V92.9.17 player-transport morph regression checks
+PASS V92918DisclosureQueueMotionRegressionTest.py :: PASS: 12 V92.9.18 disclosure/queue motion regression checks
+PASS V92919ControlMotionRegressionTest.py :: PASS: 16 V92.9.19 control-motion regression checks
+PASS V9291TabAndLightThemeRegressionTest.py :: PASS: 14 V92.9.1 tab/light-theme regression checks
+PASS V92920QueueCrashAndFavoriteRippleRegressionTest.py :: PASS: 13 V92.9.20 queue-crash/favorite-ripple regression checks
+PASS V92921UnifiedBottomSheetAndHeartRippleRegressionTest.py :: PASS: 12 V92.9.21 unified-sheet/heart-ripple regression checks
+PASS V92922FluidStatusAndPrimaryTransportRegressionTest.py :: PASS: 12 V92.9.22 FMV-status/primary-transport regression checks
+PASS V9292LightAndPlayerInteractionRegressionTest.py :: PASS: 26 V92.9.2 light/player interaction regression checks
+PASS V9296SearchPlayerAndDrawerPolishRegressionTest.py :: PASS: 27 V92.9.6 search/player/drawer polish regression checks
+PASS V9297ProductionPerformanceRegressionTest.py :: PASS: 20 V92.9.7 production performance regression checks
+PASS V9298ProgressiveLoadingRegressionTest.py :: PASS: 25 V92.9.8 progressive-loading regression checks
+PASS V9299SharedHeroAndStartupRegressionTest.py :: PASS: 34 V92.9.9 shared-hero/startup regression checks
+PASS V95BuildLockRegressionTest.py :: PASS V95: 61 Gradle-aligned playback chain locks, read-only analytics, QA mirror, version identity
+PASS V96AgentIntentGatesTest.py :: V96 REAL AgentRuntime side-effect intent gates: 7 PASS
+PASS V96AgentToolsJavaIntegrationTest.py :: V99 registry javac+runtime: existing 10 + six one-shot playlist/matcher checks PASS
+PASS V96MainBridgeJavaCompileTest.py :: V96 MainActivity REAL lyric/similarity methods javac+runtime: 4 PASS
+PASS V97NewModuleContractsCompileTest.py :: Compiled new data modules (using Android contract stubs): 6 returncode 0
+PASS V97PcmFeatureRuntimeTest.py :: V97 PCM features: silence/short/pulse + provenance PASS; BPM=120.0
+PASS V97ProtectedCoreAndGestureTest.py :: PASS V97 loop hash, real reverse gesture, bounded context, favorite radio, daily refresh, dual source mirrors
+PASS V981AgentDrawerJavaCompileTest.py :: PASS V98.1 AgentSessionDrawer full javac type/definite-assignment compilation against Android UI contract stubs
+PASS V981PrivateRadioCacheContractTest.py :: PASS V98.1 explicit refresh, retained snapshot, durable JSON metadata Java compile contract
+PASS V99FollowUpAndCatalogSafetyTest.py :: PASS V99 scoped confirmation + catalog identity: 9 assertions

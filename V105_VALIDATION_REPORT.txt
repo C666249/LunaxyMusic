@@ -1,0 +1,6 @@
+V105 contextual Agent transcript follow — source validation
+Both channels: V105 drawable javac/behavior PASS; contextual-follow 19 contract checks PASS.
+Both channels: 50 historical Python regressions exercised (39 initially green + 11 updated-version/scroll-assumption cases individually green).
+Protected playback chain and Agent runtime unchanged.
+V104 -> V105 production Java delta: AgentPanel.java modified; AgentLatestJumpView.java added; no others.
+SDK/Android APK build NOT VERIFIED.

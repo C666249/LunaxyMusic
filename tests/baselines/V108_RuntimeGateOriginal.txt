@@ -1,0 +1,46 @@
+    private static boolean sideEffectAllowed(String toolName, String userInput) {
+        if (toolName == null) return true;
+        String q = userInput == null ? "" : userInput.toLowerCase(java.util.Locale.ROOT);
+        if ("open_external_browser".equals(toolName)) {
+            return containsAny(q, "打开", "浏览器", "网页", "网站", "链接", "open", "browser", "website", "link");
+        }
+        if ("play_music".equals(toolName) || "playback_control".equals(toolName) || "play_playlist".equals(toolName)) {
+            return containsAny(q, "播放", "放一下", "放这个", "听一下", "切换", "暂停", "继续播放", "下一首", "上一首", "切歌",
+                    "play", "pause", "resume", "next", "previous", "switch");
+        }
+        if ("create_playlist".equals(toolName)) {
+            return containsAny(q, "创建歌单", "新建歌单", "建个歌单", "做个歌单", "生成歌单", "create playlist", "new playlist");
+        }
+        if ("rename_playlist".equals(toolName)) {
+            return containsAny(q, "重命名", "改名", "名字改", "rename");
+        }
+        if ("delete_playlist".equals(toolName)) {
+            return containsAny(q, "删除歌单", "删掉歌单", "删了歌单", "delete playlist", "remove playlist");
+        }
+        if ("add_songs_to_playlist".equals(toolName)) {
+            return containsAny(q, "加入歌单", "加到歌单", "添加到歌单", "放进歌单", "放入歌单", "写进歌单", "写入歌单", "把这首加入", "把这两首加入", "加进我的歌单", "add to playlist");
+        }
+        if ("remove_songs_from_playlist".equals(toolName)) {
+            return containsAny(q, "从歌单删除", "从歌单移除", "歌单里删", "歌单中删", "移出歌单", "移除这首歌", "移除这两首歌", "删除这首歌", "删除这两首歌", "从我的歌单里去掉", "从歌单去掉", "remove from playlist");
+        }
+        if ("reorder_playlist".equals(toolName)) {
+            return containsAny(q, "歌单排序", "调整歌单", "歌单顺序", "移到第一", "移到前面", "挪到", "reorder playlist", "move in playlist");
+        }
+        if ("build_smart_queue".equals(toolName)) {
+            return containsAny(q, "加入", "加到", "添加", "接下来", "排进", "播放队列", "queue", "enqueue");
+        }
+        if ("undo_last_music_action".equals(toolName)) {
+            return containsAny(q, "撤销", "恢复刚才", "undo", "revert");
+        }
+        if ("update_taste_preference".equals(toolName)) {
+            return containsAny(q, "以后", "记住", "保存偏好", "设置偏好", "少推荐", "不要推荐", "不想听", "清除偏好", "忘掉偏好", "remember", "save preference", "forget preference");
+        }
+        if ("add_to_queue".equals(toolName)) {
+            return containsAny(q, "接下来", "下一首", "播放队列", "播放列表", "加到队列", "加入队列", "排到后面", "待播", "queue", "enqueue", "up next");
+        }
+        if ("edit_play_queue".equals(toolName)) {
+            return containsAny(q, "播放队列", "播放列表", "队列", "待播", "移到", "删除第", "删掉第", "切到第", "把第", "把这首挪到", "把这首移到", "queue", "up next");
+        }
+        return true;
+    }
+

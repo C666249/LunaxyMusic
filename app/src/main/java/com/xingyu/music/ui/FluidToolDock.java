@@ -29,9 +29,11 @@ public final class FluidToolDock extends FrameLayout {
     private final int itemPx;
     private final int gapPx;
     private final FrameLayout hub;
+    private final View hubGlyph;
     private final List<FrameLayout> actions = new ArrayList<>();
     private float progress;
     private ValueAnimator animator;
+    private ValueAnimator hubTurnAnimator;
     private boolean expanded;
 
     public FluidToolDock(Context context, Direction direction, IconView.Type hubType, int hubTint,
@@ -44,6 +46,7 @@ public final class FluidToolDock extends FrameLayout {
         setClipToPadding(false);
 
         hub = makeHost(hubType, hubTint, collapsedDescription, true);
+        hubGlyph = iconGlyph(hub);
         hub.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             setExpanded(!expanded, true);
@@ -80,6 +83,15 @@ public final class FluidToolDock extends FrameLayout {
         return child;
     }
 
+    private static View iconGlyph(FrameLayout host) {
+        if (host == null || host.getChildCount() == 0) return host;
+        View visual = host.getChildAt(0);
+        if (visual instanceof FrameLayout && ((FrameLayout) visual).getChildCount() > 0) {
+            return ((FrameLayout) visual).getChildAt(0);
+        }
+        return visual;
+    }
+
     public FrameLayout hubView() { return hub; }
     public boolean isExpanded() { return expanded; }
     public void collapse(boolean animate) { setExpanded(false, animate); }
@@ -88,21 +100,53 @@ public final class FluidToolDock extends FrameLayout {
         expanded = expand;
         float target = expand ? 1f : 0f;
         if (animator != null) animator.cancel();
+        animateHubTurn(expand, animate);
         if (!animate || SpringMotion.isReducedMotion()) {
             setPresentation(target);
             return;
         }
         final float start = progress;
         animator = ValueAnimator.ofFloat(start, target);
-        // Progressive disclosure is intentionally slower than press acknowledgement, so users can
-        // track the stable hub growing into its children and the exact inverse on collapse.
-        animator.setDuration(Math.max(170L, Math.round(500L * Math.abs(target - start))));
-        // Keep the master clock linear. Each geometric property derives its own easing from this
-        // one reversible progress value; stacking TAB_PAGE on top of child easing made the first
-        // 100ms race ahead and then visually stall near the end.
+        // Progressive disclosure remains coupled to the same reversible master progress, but it
+        // now deliberately takes a little longer than the press acknowledgement. The icon turn
+        // has its own clock so layout/requestLayout work cannot visually collapse 0°→90° into a
+        // single frame on small/symmetric glyphs.
+        animator.setDuration(Math.max(210L, Math.round(620L * Math.abs(target - start))));
         animator.setInterpolator(input -> input);
         animator.addUpdateListener(a -> setPresentation((Float) a.getAnimatedValue()));
         animator.start();
+    }
+
+    private void animateHubTurn(boolean expand, boolean animate) {
+        float sign = direction == Direction.LEFT ? -1f : 1f;
+        float target = expand ? sign * 90f : 0f;
+        if (hubTurnAnimator != null) hubTurnAnimator.cancel();
+        float start = hubGlyph.getRotation();
+        if (!animate || SpringMotion.isReducedMotion() || Math.abs(target - start) < .25f) {
+            setHubAngle(target);
+            return;
+        }
+        final float delta = target - start;
+        hubTurnAnimator = ValueAnimator.ofFloat(0f, 1f);
+        hubTurnAnimator.setDuration(SpringMotion.quarterTurnDuration(delta));
+        hubTurnAnimator.setInterpolator(input -> input);
+        hubTurnAnimator.addUpdateListener(a -> {
+            float t = (Float) a.getAnimatedValue();
+            float motion = SpringMotion.quarterTurnProgress(t);
+            setHubAngle(start + delta * motion);
+        });
+        hubTurnAnimator.start();
+    }
+
+    private void setHubAngle(float angle) {
+        hubGlyph.setRotation(angle);
+        // GRID has 90° rotational symmetry, so rotation alone can look like an instant state swap.
+        // A tiny angle-derived squash makes the in-between frames legible without deforming the
+        // resting icon. It also remains continuous when the user reverses mid-flight.
+        float quarter = Math.abs(angle % 90f) / 90f;
+        float between = 1f - Math.abs(quarter * 2f - 1f);
+        hubGlyph.setScaleX(1f + .035f * between);
+        hubGlyph.setScaleY(1f - .035f * between);
     }
 
     private void setPresentation(float value) {
@@ -115,7 +159,9 @@ public final class FluidToolDock extends FrameLayout {
         int height = Math.round(itemPx + (expandedH - itemPx) * geometry);
         setLayoutParamsSized(width, height);
 
-        hub.setRotation(direction == Direction.LEFT ? -10f * geometry : 10f * geometry);
+        // The glass carrier stays optically stable. The glyph's 0°↔90° turn is animated by its own
+        // interruptible clock in animateHubTurn(), so layout growth can never make the turn jump.
+        hub.setRotation(0f);
         hub.setScaleX(1f - .018f * geometry);
         hub.setScaleY(1f - .018f * geometry);
 
@@ -182,5 +228,7 @@ public final class FluidToolDock extends FrameLayout {
         float t = 1f - clamp(v);
         return 1f - t * t * t;
     }
+
 }
+
 

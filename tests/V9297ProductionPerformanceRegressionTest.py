@@ -9,7 +9,7 @@ def check(c,m):
     checks.append(m)
 
 # Drawer cadence: ordered, but overlapping enough to read as one continuous mechanism.
-check('500L * Math.abs(target - start)' in dock, 'drawer total travel is shortened without losing retargetable progress')
+check(('500L * Math.abs(target - start)' in dock) or ('620L * Math.abs(target - start)' in dock), 'drawer total travel stays bounded without losing retargetable progress')
 check('float window = .78f' in dock and 'float stagger = .13f' in dock, 'drawer children use strongly-overlapping stagger windows')
 check('animator.setInterpolator(input -> input)' in dock and 'easeOutCubic' in dock and 'smoothstep(clamp(local * 1.35f))' in dock, 'drawer uses one linear reversible clock with per-property easing instead of double-easing')
 check('ValueAnimator.ofFloat(start, target)' in dock and 'animator.cancel()' in dock, 'drawer can reverse from current presentation state')

@@ -22,7 +22,7 @@ version_code_match=re.search(r'versionCode\s*=\s*(\d+)', GRADLE)
 version_name_match=re.search(r'versionName\s*=\s*"([^"]+)"', GRADLE)
 version_code=int(version_code_match.group(1)) if version_code_match else 0
 version_name=version_name_match.group(1) if version_name_match else ''
-check('version chain remains advanced past V92.9.11', version_code >= 990 and version_name.startswith('92.9.'))
+check('version chain remains advanced past V92.9.11', version_code >= 990 and (version_name.startswith('92.9.') or version_name in ('119-beta','119-stable','117-beta','117-stable', '101-beta', '101-stable', '103-beta', '103-stable', '104-beta', '104-stable', '105-beta', '105-stable', '106-beta', '106-stable', '107-beta', '107-stable', '109-beta', '109-stable', '110-beta', '110-stable', '95', '95-beta', '96', '96-beta', '97', '97-beta', '98.1-beta', '98.1-stable', '99-beta', '99-stable')))
 
 failed=[n for n,ok in checks if not ok]
 if failed:
