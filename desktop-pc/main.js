@@ -1,6 +1,6 @@
 // Electron 主进程：窗口 + IPC（矩阵播放链 / 搜索 / 歌单 / 歌词 / 矩阵状态）
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -167,6 +167,41 @@ app.whenReady().then(() => {
       return { lrc: r.lrc || '', yrc: r.trans || '', source: r.source || '' };
     } catch {
       return { lrc: '', yrc: '' };
+    }
+  });
+
+  // 自定义壁纸：选图 → 缩放到 2560 宽内 → 逐级降质到 ~1.5MB，回 data URL
+  // （渲染进程 CSP 只放行 https/http/data，data URL 最省事且不落盘）
+  ipcMain.handle('wallpaper:pick', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: '选择壁纸图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'avif'] }],
+    });
+    if (!r || r.canceled || !r.filePaths || !r.filePaths[0]) return null;
+    const file = r.filePaths[0];
+    try {
+      const img = nativeImage.createFromPath(file);
+      if (img.isEmpty()) return { ok: false, error: '这张图读不出来，换一张试试' };
+      const size = img.getSize();
+      const scaled = size.width > 2560 ? img.resize({ width: 2560 }) : img;
+      let quality = 88;
+      let buf = scaled.toJPEG(quality);
+      while (buf.length > 1000 * 1024 && quality > 58) {
+        quality -= 6;
+        buf = scaled.toJPEG(quality);
+      }
+      const small = scaled.getSize();
+      return {
+        ok: true,
+        dataUrl: 'data:image/jpeg;base64,' + buf.toString('base64'),
+        name: path.basename(file),
+        width: small.width,
+        height: small.height,
+        bytes: buf.length,
+      };
+    } catch (e) {
+      return { ok: false, error: e.message };
     }
   });
 

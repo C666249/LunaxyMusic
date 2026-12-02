@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('lunaxy', {
   },
   lyrics: (song) => ipcRenderer.invoke('lyrics', song),
   coverColor: (url) => ipcRenderer.invoke('coverColor', url),
+  wallpaper: {
+    pick: () => ipcRenderer.invoke('wallpaper:pick'),
+  },
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     maximize: () => ipcRenderer.invoke('window:maximize'),

@@ -8,6 +8,18 @@
     '<rect width="96" height="96" fill="url(#g)"/></svg>'
   );
 
+  // 演示壁纸：一张有明暗层次的渐变图，方便看压暗/模糊是否真的生效
+  const wpDemo = () => 'data:image/svg+xml;utf8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900">' +
+    '<defs><linearGradient id="a" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0" stop-color="#2b1b4a"/><stop offset=".48" stop-color="#8a3f6e"/>' +
+    '<stop offset="1" stop-color="#123b4a"/></linearGradient></defs>' +
+    '<rect width="1600" height="900" fill="url(#a)"/>' +
+    '<circle cx="1210" cy="215" r="185" fill="#ff9a5c" opacity=".55"/>' +
+    '<circle cx="300" cy="720" r="300" fill="#3fa9ff" opacity=".32"/>' +
+    '<circle cx="760" cy="470" r="120" fill="#ffe0a8" opacity=".28"/></svg>'
+  );
+
   const titles = [
     ['晴天', '周杰伦', '叶惠美'],
     ['November Rain', 'Guns N\' Roses', 'Use Your Illusion I'],
@@ -110,6 +122,12 @@
       resetLearning: async () => true,
     },
     lyrics: async () => ({ lrc, yrc: '' }),
+    wallpaper: {
+      pick: async () => ({
+        ok: true, dataUrl: wpDemo(), name: 'demo-wallpaper.svg',
+        width: 1600, height: 900, bytes: 640 * 1024,
+      }),
+    },
     // 预览里用 SVG 封面自带的色相近似模拟"取封面主色"
     coverColor: async (url) => {
       const m = /hsl\((\d+),/.exec(decodeURIComponent(url || ''));
@@ -163,7 +181,7 @@
     document.addEventListener('DOMContentLoaded', () => {
       setTimeout(() => {
         const d = document.createElement('pre');
-        d.style.cssText = 'position:fixed;left:8px;top:120px;z-index:9999;color:#7f7;font:12px monospace;background:#000a;padding:8px;border-radius:8px';
+        d.style.cssText = 'position:fixed;left:8px;top:120px;z-index:9999;color:#7f7;font:13px monospace;line-height:1.5;background:#000c;padding:10px;border-radius:8px';
         const pal = window.__galaxy && window.__galaxy.getPalette ? window.__galaxy.getPalette() : 'no galaxy';
         const par = window.__galaxy && window.__galaxy.getParams ? window.__galaxy.getParams() : 'no params';
         const cov = document.querySelector('#pb-cover');
@@ -181,7 +199,15 @@
             + ' current=' + JSON.stringify((box.querySelector('.np-line.current') || {}).textContent || '')
             + ' html=' + JSON.stringify(box.innerHTML.slice(0, 100))
           : 'no box';
-        d.textContent = 'palette ' + JSON.stringify(pal) + '\nparams ' + JSON.stringify(par) + '\ndebug ' + JSON.stringify(window.__galaxy && window.__galaxy.getDebug ? window.__galaxy.getDebug() : 'n/a') + '\n' + rects + '\n' + mrects + '\nlyrics ' + lyrInfo + '\nnp=' + (document.getElementById('nowplaying').classList.contains('open') ? 'open' : 'closed') + '\nappearance ' + localStorage.getItem('lunaxy.appearance.v1') + '\nstudio ' + localStorage.getItem('lunaxy.galaxy.params.v1') + '\ncover ' + (cov ? cov.getAttribute('src').slice(0, 60) : 'none');
+        const wpInfo = (() => {
+          const w = document.getElementById('wallpaper');
+          const i = document.getElementById('wp-img');
+          if (!w || !i) return 'no wp';
+          const cs = getComputedStyle(w);
+          return 'cls=' + (w.className || '-') + ' op=' + cs.opacity
+            + ' nat=' + i.naturalWidth + 'x' + i.naturalHeight;
+        })();
+        d.textContent = 'palette ' + JSON.stringify(pal) + '\nparams ' + JSON.stringify(par) + '\ndebug ' + JSON.stringify(window.__galaxy && window.__galaxy.getDebug ? window.__galaxy.getDebug() : 'n/a') + '\n' + rects + '\n' + mrects + '\nlyrics ' + lyrInfo + '\nwp ' + wpInfo + '\nseek=' + (document.body.dataset.seek || '-') + '\nnp=' + (document.getElementById('nowplaying').classList.contains('open') ? 'open' : 'closed') + '\nappearance ' + localStorage.getItem('lunaxy.appearance.v1') + '\nstudio ' + localStorage.getItem('lunaxy.galaxy.params.v1') + '\ncover ' + (cov ? cov.getAttribute('src').slice(0, 60) : 'none');
         document.body.appendChild(d);
       }, 4600);
     });
@@ -228,6 +254,26 @@
         if (window.__galaxy && window.__galaxy.setParams) window.__galaxy.setParams(pPatch);
       }, 1400);
     });
+  }
+
+  // ?s_wpDim=0.2&s_lyricFollow=1.4 注入舞台参数（app.js 启动时读 localStorage）
+  const sPatch = {};
+  pArgs.forEach((v, k) => { if (k.indexOf('s_') === 0) sPatch[k.slice(2)] = Number(v); });
+  if (Object.keys(sPatch).length) {
+    try {
+      const cur = JSON.parse(localStorage.getItem('lunaxy.stage.v1') || '{}') || {};
+      localStorage.setItem('lunaxy.stage.v1', JSON.stringify({ ...cur, ...sPatch }));
+    } catch {}
+  }
+
+  // ?wp=1 自动套一张演示壁纸
+  if (pArgs.get('wp') === '1') {
+    try {
+      localStorage.setItem('lunaxy.wallpaper.v1', JSON.stringify({
+        dataUrl: wpDemo(), name: 'demo-wallpaper.svg',
+        width: 1600, height: 900, bytes: 640 * 1024,
+      }));
+    } catch {}
   }
 
   if (!demo) {
@@ -298,8 +344,12 @@
       setTimeout(() => {
         if (window.__np) window.__np.open();
         if (window.__np) window.__np.lyrics({ title: '晴天' });
-        // 预览用虚拟时间会快进计时器，three 模块可能晚于 __np 就绪，这里持续补切
-        const forceDetail = () => { if (window.__galaxy) window.__galaxy.setMode('detail'); };
+        // 预览用虚拟时间会快进计时器，three 模块可能晚于 __np 就绪，这里补切
+        // 只在未进入 detail 时切：反复 setMode 会把歌词舞台的 userTurn 归零
+        const forceDetail = () => {
+          const g = window.__galaxy;
+          if (g && g.isDetail && !g.isDetail()) g.setMode('detail');
+        };
         forceDetail();
         setInterval(forceDetail, 300);
         const np = document.getElementById('nowplaying');
@@ -313,6 +363,47 @@
         };
         paintEdge();
         setInterval(paintEdge, 400);
+        // ?os=1 顺手把控制室打开，验证详情页里也能调参
+        if (new URLSearchParams(location.search).get('os') === '1') {
+          setTimeout(() => {
+            const b = document.getElementById('np-studio');
+            if (b) b.click();
+          }, 1600);
+        }
+        // ?seek=N 点第 N 句歌词，验证「点词跳转」真的改了播放进度
+        const seekArg = new URLSearchParams(location.search).get('seek');
+        if (seekArg != null && seekArg !== '') {
+          setTimeout(() => {
+            const a = document.querySelector('audio');
+            if (a) {
+              try { Object.defineProperty(a, 'duration', { configurable: true, get: () => 240 }); } catch {}
+              // 预览没有真实音频流，currentTime 赋值会抛 InvalidStateError，这里接一个假 setter 记录写入值
+              try {
+                Object.defineProperty(a, 'currentTime', {
+                  configurable: true,
+                  get: () => window.__seekTo || 0,
+                  set: (v) => { window.__seekTo = v; },
+                });
+              } catch {}
+            }
+            const lines = document.querySelectorAll('#np-lyrics .np-line');
+            const el = lines[Number(seekArg)] || lines[4];
+            if (el) el.click();
+            document.body.dataset.seek = el
+              ? 'line=' + el.dataset.t + ' written=' + (window.__seekTo != null ? Number(window.__seekTo).toFixed(2) : 'none')
+              : 'none';
+          }, 1400);
+        }
+        // ?drag=dx,dy 模拟拖动视角（验证歌词 3D 跟随），必须在 setMode 之后
+        const dragArg = new URLSearchParams(location.search).get('drag');
+        if (dragArg) {
+          const [ddx, ddy] = dragArg.split(',').map(Number);
+          setTimeout(() => {
+            if (window.__galaxy) window.__galaxy.orbitBy(ddx || 0, ddy || 0);
+            // 无头截图里 rAF 被虚拟时间冻结，手动推一帧舞台变换
+            if (window.__stageSync) window.__stageSync();
+          }, 900);
+        }
       }, 2400);
     }, 260);
   });

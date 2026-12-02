@@ -54,6 +54,33 @@ input { font-family: inherit; }
 
 #galaxy { position: fixed; inset: 0; z-index: 0; }
 
+/* ---------- 自定义壁纸层（在星河之下，canvas 是 alpha 透明） ---------- */
+#wallpaper {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  opacity: 0; transition: opacity .9s var(--soft);
+}
+#wallpaper.on { opacity: 1; }
+.wp-img {
+  position: absolute; inset: -5%;
+  width: 110%; height: 110%;
+  object-fit: cover; object-position: center;
+  filter: blur(var(--wp-blur, 0px)) saturate(1.02);
+  transform: translate3d(0, 0, 0) scale(1.04);
+  will-change: transform, filter;
+  animation: wp-drift 64s ease-in-out infinite alternate;
+}
+@keyframes wp-drift {
+  from { transform: translate3d(-.5%, -.4%, 0) scale(1.04); }
+  to { transform: translate3d(.6%, .5%, 0) scale(1.11); }
+}
+.wp-veil {
+  position: absolute; inset: 0;
+  opacity: var(--wp-dim, .52);
+  background:
+    radial-gradient(126% 96% at 50% 42%, rgba(4,5,12,.16) 0%, rgba(4,5,12,.48) 58%, rgba(3,3,9,.88) 100%),
+    linear-gradient(180deg, rgba(4,5,12,.62) 0%, rgba(4,5,12,.12) 30%, rgba(4,5,12,.18) 68%, rgba(4,5,12,.8) 100%);
+}
+
 #app {
   position: relative; z-index: 1; height: 100vh;
   display: flex; flex-direction: column;
@@ -256,7 +283,7 @@ input { font-family: inherit; }
 
 /* ---------- 星河控制室 ---------- */
 .studio {
-  position: fixed; right: 18px; top: 66px; bottom: 96px; width: 322px; z-index: 72;
+  position: fixed; right: 18px; top: 58px; bottom: 86px; width: 322px; z-index: 72;
   display: flex; flex-direction: column; border-radius: 18px;
   background: linear-gradient(180deg, rgba(22,24,38,.96), rgba(12,13,22,.975));
   border: 1px solid rgba(255,255,255,.11);
@@ -270,6 +297,33 @@ input { font-family: inherit; }
 .st-title { font-size: 13px; font-weight: 600; letter-spacing: .6px; }
 .st-sub { margin-top: 4px; font-size: 10px; color: var(--text-faint); letter-spacing: .3px; }
 .st-body { flex: 1; overflow-y: auto; padding: 2px 18px 6px; }
+
+/* 壁纸卡片 */
+.st-wp {
+  margin: 4px 0 14px; padding: 12px; border-radius: 14px;
+  background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.08);
+}
+.st-wp-head { font-size: 11px; letter-spacing: 1px; color: rgba(236,238,248,.55); margin-bottom: 10px; }
+.st-wp-body { display: flex; gap: 10px; align-items: center; }
+.st-wp-thumb {
+  width: 56px; height: 42px; flex: none; border-radius: 9px;
+  object-fit: cover; object-position: center;
+  border: 1px solid rgba(255,255,255,.12);
+}
+.st-wp-thumb.empty {
+  background: repeating-linear-gradient(45deg, rgba(255,255,255,.06) 0 6px, transparent 6px 12px);
+}
+.st-wp-meta { min-width: 0; flex: 1; }
+.st-wp-name { font-size: 10.5px; color: rgba(236,238,248,.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-wp-actions { display: flex; gap: 6px; margin-top: 8px; }
+.st-wp-btn {
+  font-size: 11px; padding: 6px 10px; border-radius: 8px; color: #dce4ff;
+  background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.12);
+  transition: background .2s, border-color .2s;
+}
+.st-wp-btn:hover { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.2); }
+.st-wp-btn:disabled { opacity: .55; cursor: default; }
+.st-wp-btn.ghost { background: transparent; color: rgba(236,238,248,.58); }
 .st-row { margin-bottom: 12px; }
 .st-label {
   display: flex; align-items: baseline; justify-content: space-between;
@@ -712,9 +766,13 @@ input { font-family: inherit; }
 .np-meta { flex: 1; min-width: 0; text-align: center; }
 .np-title { font-size: 15px; font-weight: 600; letter-spacing: .6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 2px 18px rgba(0,0,0,.6); }
 .np-artist { font-size: 11.5px; color: rgba(236,238,248,.6); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.np-side { min-width: 132px; display: flex; justify-content: flex-end; }
+.np-side { min-width: 132px; display: flex; justify-content: flex-end; opacity: 0; transition: opacity .42s var(--soft); }
+#nowplaying.hot-top .np-topbar .np-side { opacity: 1; }
 
-.np-stage { position: absolute; inset: 0; display: grid; place-items: center; }
+.np-stage {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  perspective: 900px; perspective-origin: 50% 46%;
+}
 /* 歌词带背后的雾化+压暗：削弱星核亮斑，同时不让银河变成一块死黑 */
 .np-stage::before {
   content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 1;
@@ -729,6 +787,7 @@ input { font-family: inherit; }
   position: relative; z-index: 2;
   width: min(720px, 58vw); height: 58vh; margin-top: 2vh;
   overflow: hidden;
+  will-change: transform;
   mask-image: linear-gradient(transparent, #000 19%, #000 78%, transparent);
   -webkit-mask-image: linear-gradient(transparent, #000 19%, #000 78%, transparent);
 }
@@ -740,16 +799,25 @@ input { font-family: inherit; }
   will-change: transform;
 }
 .np-line {
-  font-size: 19px; line-height: 1.9; color: rgba(236,238,248,.42);
+  font-size: calc(19px * var(--lyric-scale, 1));
+  line-height: 1.9; color: rgba(236,238,248,.42);
   letter-spacing: .8px; white-space: pre-wrap;
-  transition: color .4s, transform .5s var(--spring), opacity .4s, filter .4s;
+  transition: color .32s, transform .4s var(--spring), opacity .32s, filter .32s;
   transform-origin: center center;
-  padding: 3px 0;
+  padding: 3px 6px;
   text-shadow: 0 2px 22px rgba(0,0,0,.55);
+  cursor: pointer;
+  user-select: none;
 }
+.np-line:hover {
+  color: rgba(255,255,255,.86);
+  transform: scale(1.028);
+  text-shadow: 0 0 22px rgba(150,130,255,.4), 0 2px 22px rgba(0,0,0,.6);
+}
+.np-line:active { transform: scale(.985); }
 .np-line.near { color: rgba(236,238,248,.48); }
 .np-line.current {
-  color: #fff; font-size: 25px; font-weight: 600; letter-spacing: 1.2px; opacity: 1;
+  color: #fff; font-size: calc(25px * var(--lyric-scale, 1)); font-weight: 600; letter-spacing: 1.2px; opacity: 1;
   text-shadow: 0 0 26px rgba(150,130,255,.55), 0 2px 26px rgba(0,0,0,.65);
 }
 .np-line.past { opacity: .38; }

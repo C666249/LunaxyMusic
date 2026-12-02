@@ -112,7 +112,66 @@ const STUDIO_ROWS = [
   { k: 'dist', label: '详情视距', min: 320, max: 1100, step: 10, fmt: (v) => v.toFixed(0) },
   { k: 'tilt', label: '视线倾角', min: 0, max: 1.2, step: 0.01, fmt: (v) => v.toFixed(2) },
   { k: 'cloud', label: '星云浓度', min: 0, max: 2, step: 0.02, fmt: (v) => v.toFixed(2) },
+  // 舞台类参数：不进 shader，直接改 DOM / 相机跟随
+  { k: 'wpDim', label: '壁纸压暗', min: 0, max: 0.92, step: 0.02, set: 'stage', fmt: (v) => Math.round(v * 100) + '%' },
+  { k: 'wpBlur', label: '壁纸模糊', min: 0, max: 26, step: 1, set: 'stage', fmt: (v) => v.toFixed(0) + 'px' },
+  { k: 'wpParallax', label: '壁纸视差', min: 0, max: 1.6, step: 0.05, set: 'stage', fmt: (v) => v.toFixed(2) },
+  { k: 'lyricFollow', label: '歌词跟随', min: 0, max: 2, step: 0.05, set: 'stage', fmt: (v) => (v === 0 ? '关闭' : v.toFixed(2) + '×') },
+  { k: 'lyricSize', label: '歌词字号', min: 0.75, max: 1.5, step: 0.02, set: 'stage', fmt: (v) => Math.round(v * 100) + '%' },
 ];
+
+// ---------- 舞台参数（壁纸 + 歌词空间跟随） ----------
+const STAGEKEY = 'lunaxy.stage.v1';
+const WPKEY = 'lunaxy.wallpaper.v1';
+const STAGE_DEFAULTS = {
+  wpDim: 0.52,
+  wpBlur: 0,
+  wpParallax: 0.35,
+  lyricFollow: 0.8,
+  lyricSize: 1,
+};
+
+let stageParams = { ...STAGE_DEFAULTS };
+try { stageParams = { ...STAGE_DEFAULTS, ...(JSON.parse(localStorage.getItem(STAGEKEY) || '{}') || {}) }; } catch {}
+
+let wallpaper = null;
+try { wallpaper = JSON.parse(localStorage.getItem(WPKEY) || 'null'); } catch {}
+
+const wpLayer = $('#wallpaper');
+const wpImg = $('#wp-img');
+
+function applyStageVars() {
+  const p = stageParams;
+  const root = document.documentElement.style;
+  root.setProperty('--wp-dim', String(p.wpDim));
+  root.setProperty('--wp-blur', p.wpBlur + 'px');
+  root.setProperty('--lyric-scale', String(p.lyricSize));
+}
+
+function applyWallpaper() {
+  if (wallpaper && wallpaper.dataUrl) {
+    wpImg.src = wallpaper.dataUrl;
+    wpLayer.classList.add('on');
+  } else {
+    wpImg.removeAttribute('src');
+    wpLayer.classList.remove('on');
+    wpLayer.style.transform = '';
+  }
+  paintWallpaperCard();
+}
+
+function paintWallpaperCard() {
+  const thumb = $('#wp-thumb');
+  const name = $('#wp-name');
+  if (!thumb || !name) return;
+  const on = !!(wallpaper && wallpaper.dataUrl);
+  if (on) thumb.src = wallpaper.dataUrl;
+  else thumb.removeAttribute('src');
+  thumb.classList.toggle('empty', !on);
+  name.textContent = on ? (wallpaper.name + ' · ' + Math.round((wallpaper.bytes || 0) / 1024) + ' KB') : '未设置，当前用星河原背景';
+  $('#wp-clear').style.display = on ? '' : 'none';
+}
+
 
 let studioParams = {};
 try { studioParams = JSON.parse(localStorage.getItem(SKEY) || '{}') || {}; } catch { studioParams = {}; }
@@ -129,6 +188,9 @@ function paintRow(row, input, v) {
   input.style.background =
     `linear-gradient(90deg, rgba(146,124,255,.9) 0%, rgba(104,198,255,.9) ${p}%, rgba(255,255,255,.13) ${p}%, rgba(255,255,255,.13) 100%)`;
 }
+
+// 壁纸卡片固定在控制室顶部
+stBody.append(buildWallpaperCard());
 
 for (const row of STUDIO_ROWS) {
   const el = document.createElement('div');
@@ -151,12 +213,68 @@ for (const row of STUDIO_ROWS) {
 
   input.addEventListener('input', () => {
     const v = Number(input.value);
-    studioParams[row.k] = v;
-    galaxy().setParams({ [row.k]: v });
+    if (row.set === 'stage') {
+      stageParams[row.k] = v;
+      applyStageVars();
+    } else {
+      studioParams[row.k] = v;
+      galaxy().setParams({ [row.k]: v });
+    }
     paintRow(row, input, v);
     saveStudioSoon();
   });
 }
+
+function buildWallpaperCard() {
+  const box = document.createElement('div');
+  box.className = 'st-wp';
+  box.innerHTML =
+    '<div class="st-wp-head">背景壁纸</div>' +
+      '<div class="st-wp-body">' +
+      '<img class="st-wp-thumb empty" id="wp-thumb" alt="" draggable="false" />' +
+      '<div class="st-wp-meta">' +
+        '<div class="st-wp-name" id="wp-name">未设置</div>' +
+        '<div class="st-wp-actions">' +
+          '<button class="st-wp-btn" id="wp-pick">选择本地图片</button>' +
+          '<button class="st-wp-btn ghost" id="wp-clear">清除</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  return box;
+}
+
+$('#wp-pick').addEventListener('click', async (e) => {
+  e.stopPropagation();
+  if (!api.wallpaper || !api.wallpaper.pick) { toast('当前环境不支持选择壁纸'); return; }
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = '读取中…';
+  try {
+    const r = await api.wallpaper.pick();
+    if (!r) return;
+    if (!r.ok) { toast(r.error || '壁纸加载失败'); return; }
+    try {
+      localStorage.setItem(WPKEY, JSON.stringify(r));
+    } catch {
+      toast('图片放不下，换一张小一点的');
+      return;
+    }
+    wallpaper = r;
+    applyWallpaper();
+    toast('壁纸已更换');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '选择本地图片';
+  }
+});
+
+$('#wp-clear').addEventListener('click', (e) => {
+  e.stopPropagation();
+  wallpaper = null;
+  try { localStorage.removeItem(WPKEY); } catch {}
+  applyWallpaper();
+  toast('已切回星河背景');
+});
 
 let studioSaveTimer = 0;
 function saveStudioSoon() {
@@ -164,7 +282,10 @@ function saveStudioSoon() {
   stState.textContent = '调整中…';
   stState.classList.remove('flash');
   studioSaveTimer = setTimeout(() => {
-    try { localStorage.setItem(SKEY, JSON.stringify(studioParams)); } catch {}
+    try {
+      localStorage.setItem(SKEY, JSON.stringify(studioParams));
+      localStorage.setItem(STAGEKEY, JSON.stringify(stageParams));
+    } catch {}
     stState.textContent = '已保存';
     stState.classList.add('flash');
     setTimeout(() => stState.classList.remove('flash'), 1000);
@@ -172,14 +293,16 @@ function saveStudioSoon() {
 }
 
 function syncStudio() {
-  if (!galaxy().setParams) return;
-  const s = { ...GAL_DEFAULTS, ...studioParams };
-  galaxy().setParams(s);
+  const gal = { ...GAL_DEFAULTS, ...studioParams };
+  const stg = { ...STAGE_DEFAULTS, ...stageParams };
+  if (galaxy().setParams) galaxy().setParams(gal);
+  applyStageVars();
   for (const row of STUDIO_ROWS) {
     const input = stInputs.get(row.k);
     if (!input) continue;
-    input.value = s[row.k];
-    paintRow(row, input, s[row.k]);
+    const v = row.set === 'stage' ? stg[row.k] : gal[row.k];
+    input.value = v;
+    paintRow(row, input, v);
   }
 }
 
@@ -204,6 +327,7 @@ document.addEventListener('click', () => closeStudio());
 $('#st-reset').onclick = (e) => {
   e.stopPropagation();
   studioParams = { ...GAL_DEFAULTS };
+  stageParams = { ...STAGE_DEFAULTS };
   syncStudio();
   saveStudioSoon();
 };
@@ -786,6 +910,7 @@ function openDetail() {
   galaxy().setMode('detail');
   syncDetailModeToGalaxy();
   wakeUi();
+  startStage();
   if (state.lyrics) syncLyrics(audio.currentTime, true);
   else if (state.currentResult) loadLyrics(state.currentResult.songJson);
 }
@@ -796,6 +921,7 @@ function closeDetail() {
   npEl.classList.remove('open', 'ui', 'hot-top', 'hot-bottom');
   npEl.setAttribute('aria-hidden', 'true');
   $('#app').classList.remove('dimmed');
+  stopStage();
   galaxy().setMode('home');
 }
 
@@ -835,6 +961,78 @@ npEl.addEventListener('pointerleave', () => {
 });
 
 $('#np-back').onclick = closeDetail;
+// 详情页也能开控制室：调歌词跟随 / 壁纸视差不用退回首页
+$('#np-studio').onclick = (e) => { e.stopPropagation(); openStudio(); };
+
+// ---------- 歌词舞台：随视角转动 + 点击跳转 ----------
+const lyrWrap = document.querySelector('.np-lyrics-wrap');
+const DEG = 180 / Math.PI;
+let stageRaf = 0;
+let lastStageKey = '';
+
+function syncStageTransform() {
+  const p = stageParams;
+  const g = window.__galaxy;
+  const o = (g && g.getOrbit) ? g.getOrbit() : { turn: 0, pitch: 0, radius: 0, baseRadius: 0 };
+  const k = p.lyricFollow;
+  const yaw = Math.max(-32, Math.min(32, o.turn * DEG * 0.95 * k));
+  const pit = Math.max(-20, Math.min(20, -o.pitch * DEG * 0.72 * k));
+  const dz = Math.max(-200, Math.min(200, (o.baseRadius - o.radius) * 0.55 * k));
+  const key = yaw.toFixed(2) + '|' + pit.toFixed(2) + '|' + dz.toFixed(1);
+  if (key !== lastStageKey) {
+    lastStageKey = key;
+    lyrWrap.style.transform =
+      'rotateY(' + yaw.toFixed(2) + 'deg) rotateX(' + pit.toFixed(2) + 'deg) translateZ(' + dz.toFixed(1) + 'px)';
+  }
+  if (wallpaper && wallpaper.dataUrl && p.wpParallax > 0) {
+    const px = -o.turn * 82 * p.wpParallax;
+    const py = o.pitch * 64 * p.wpParallax;
+    wpLayer.style.transform = 'translate3d(' + px.toFixed(1) + 'px, ' + py.toFixed(1) + 'px, 0)';
+  }
+}
+
+function tickStage() {
+  if (!state.detailOpen) { stageRaf = 0; return; }
+  syncStageTransform();
+  stageRaf = requestAnimationFrame(tickStage);
+}
+
+function startStage() {
+  if (!stageRaf) stageRaf = requestAnimationFrame(tickStage);
+}
+
+function stopStage() {
+  if (stageRaf) cancelAnimationFrame(stageRaf);
+  stageRaf = 0;
+  lastStageKey = '';
+  lyrWrap.style.transform = '';
+  wpLayer.style.transform = '';
+}
+
+// 调试/截图用：虚拟时间会冻结 rAF，手动同步一次舞台变换
+window.__stageSync = () => { lastStageKey = ''; syncStageTransform(); };
+
+function seekToLyric(t) {
+  const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+  if (!dur) { toast('还没开始播放，先点一首歌'); return; }
+  try {
+    audio.currentTime = Math.max(0, Math.min(t + 0.02, dur - 0.2));
+  } catch {
+    toast('这个音源暂时不能跳转');
+    return;
+  }
+  if (audio.paused) audio.play().catch(() => {});
+  syncLyrics(audio.currentTime, true);
+}
+
+$('#np-lyrics').addEventListener('click', (e) => {
+  // 刚拖过视角就不算点击，避免转完镜头误跳进度
+  if (dragDist > 6) return;
+  const el = e.target.closest('.np-line');
+  if (!el || el.dataset.t == null) return;
+  seekToLyric(Number(el.dataset.t));
+});
+
 $('#btn-expand').onclick = openDetail;
 $('#btn-open-np').onclick = openDetail;
 $('#btn-lyrics').onclick = openDetail;
@@ -854,9 +1052,11 @@ document.addEventListener('keydown', (e) => {
 
 // 详情页拖动旋转 / 滚轮缩放
 let drag = null;
+let dragDist = 0;   // 本次按下累计位移，用来区分「拖视角」和「点歌词」
 npEl.addEventListener('pointerdown', (e) => {
   if (e.target.closest('.mini, .glass-btn, .np-topbar, .np-bottombar')) return;
   drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  dragDist = 0;
   npEl.setPointerCapture(e.pointerId);
   npEl.classList.add('dragging');
 });
@@ -865,6 +1065,7 @@ npEl.addEventListener('pointermove', (e) => {
   const dx = e.clientX - drag.x;
   const dy = e.clientY - drag.y;
   drag.x = e.clientX; drag.y = e.clientY;
+  dragDist += Math.abs(dx) + Math.abs(dy);
   galaxy().orbitBy(dx, dy);
 });
 function endDrag(e) {
@@ -872,6 +1073,8 @@ function endDrag(e) {
   drag = null;
   npEl.classList.remove('dragging');
   try { npEl.releasePointerCapture(e.pointerId); } catch {}
+  // 下一帧后清零，保证同一轮 click 仍能读到位移
+  setTimeout(() => { dragDist = 0; }, 0);
 }
 npEl.addEventListener('pointerup', endDrag);
 npEl.addEventListener('pointercancel', endDrag);
@@ -883,7 +1086,7 @@ npEl.addEventListener('wheel', (e) => {
 
 // 双击详情页回到列表
 npEl.addEventListener('dblclick', (e) => {
-  if (e.target.closest('.mini, .glass-btn')) return;
+  if (e.target.closest('.mini, .glass-btn, .np-line')) return;
   closeDetail();
 });
 
@@ -902,6 +1105,7 @@ async function loadLyrics(songJson) {
     lines.forEach((l) => {
       const div = document.createElement('div');
       div.className = 'np-line';
+      div.dataset.t = String(l.time);
       div.textContent = l.text || '·';
       box.appendChild(div);
     });
@@ -1058,8 +1262,10 @@ $('#matrix-reset').onclick = async () => {
 // ---------- 初始化 ----------
 placeNavPill(false);
 applyAppearance();
+applyStageVars();
+applyWallpaper();
 syncStudio();
-window.addEventListener('load', () => { applyAppearance(); syncStudio(); });
+window.addEventListener('load', () => { applyAppearance(); applyStageVars(); applyWallpaper(); syncStudio(); });
 window.addEventListener('resize', () => placeNavPill(false));
 api.matrix.status().then(s => { $('#tb-matrix').textContent = s.compact; }).catch(() => {});
 

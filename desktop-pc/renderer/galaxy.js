@@ -493,6 +493,9 @@ function setMode(mode) {
   const v = view();
   orbit.tRadius = v.radius;
   orbit.tPhi = v.phi;
+  userTurn = 0;
+  userPitch = 0;
+  baseRadius = v.radius;
   // 直接切到位：首帧就按目标模式渲染，不依赖逐帧过渡
   detailMix = mode === 'detail' ? 1 : 0;
   galaxyMat.uniforms.uDetail.value = detailMix;
@@ -536,11 +539,16 @@ function setTheme(rgb) {
 }
 
 let userHold = 0;   // 拖动/缩放后的"别自己转"冷却时间
+let userTurn = 0;   // 用户拖动累计的偏航（供歌词舞台做空间跟随，切模式归零）
+let userPitch = 0;  // 用户拖动累计的俯仰
+let baseRadius = 0; // 进入详情时的视距基准
 
 function orbitBy(dx, dy) {
   orbit.tTheta -= dx * 0.0042;
   orbit.tPhi = Math.max(-0.35, Math.min(1.32, orbit.tPhi - dy * 0.0032));
   orbit.spin += dx * 0.00008;
+  userTurn = Math.max(-1.15, Math.min(1.15, userTurn - dx * 0.0042));
+  userPitch = Math.max(-0.8, Math.min(0.8, userPitch - dy * 0.0032));
   userHold = 4;
 }
 
@@ -553,6 +561,13 @@ function zoom(deltaY) {
 window.__galaxy = {
   setPlaying, setMode, orbitBy, zoom, setPreset, setTheme, setParams, getParams,
   isDetail: () => orbit.mode === 'detail',
+  // 歌词舞台用：用户拖动的累计偏航/俯仰 + 当前视距，单位弧度 / 世界单位
+  getOrbit: () => ({
+    turn: userTurn,
+    pitch: userPitch,
+    radius: orbit.radius,
+    baseRadius: baseRadius || orbit.radius,
+  }),
   getPreset: () => preset,
   getDebug: () => ({
     detailMix: +detailMix.toFixed(3),

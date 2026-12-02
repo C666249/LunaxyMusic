@@ -38,6 +38,12 @@
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h8.2M17.6 7H20M4 12h2.4M10.8 12H20M4 17h7.2M15.4 17H20" /><circle cx="15" cy="7" r="1.9" /><circle cx="8.4" cy="12" r="1.9" /><circle cx="12.9" cy="17" r="1.9" /></symbol>
   </defs></svg>
 
+  <!-- 自定义壁纸层：在星河 canvas 之下（canvas 是 alpha 透明，粒子叠在照片上） -->
+  <div id="wallpaper" aria-hidden="true">
+    <img class="wp-img" id="wp-img" alt="" draggable="false" />
+    <div class="wp-veil" id="wp-veil"></div>
+  </div>
+
   <canvas id="galaxy"></canvas>
 
   <div id="app">
@@ -258,7 +264,9 @@
         <div class="np-title" id="np-title"></div>
         <div class="np-artist" id="np-artist"></div>
       </div>
-      <div class="np-side"></div>
+      <div class="np-side">
+        <button class="glass-btn" id="np-studio"><svg class="ico"><use href="#i-sliders" /></svg>调节</button>
+      </div>
     </div>
 
     <div class="np-stage">
