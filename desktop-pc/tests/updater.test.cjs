@@ -77,13 +77,25 @@ test('a redirect cannot send release downloads to an untrusted destination', asy
   assert.equal(called, 1);
 });
 
+test('updates create a private cache beneath the app profile', async () => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'lunaxy-update-profile-'));
+  try {
+    const entry = await findUpdate(async () => Response.json([release('1.4.0')]), '1.3.0', 'installer');
+    const file = await downloadUpdate(async () => new Response(payload), entry, profile);
+    assert.equal(file, path.join(profile, 'updates', entry.name));
+    assert.deepEqual(await fs.readdir(profile), ['updates']);
+    assert.deepEqual(await fs.readFile(file), payload);
+  } finally { await fs.rm(profile, { recursive: true, force: true }); }
+});
+
 test('only a complete and SHA-256 verified download becomes a runnable file', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lunaxy-update-'));
+  const cache = path.join(dir, 'updates');
   try {
     const entry = await findUpdate(async () => Response.json([release('1.4.0')]), '1.3.0', 'portable');
     const bad = async () => new Response(Buffer.alloc(payload.length, 66));
     await assert.rejects(downloadUpdate(bad, entry, dir));
-    assert.deepEqual(await fs.readdir(dir), []);
+    assert.deepEqual(await fs.readdir(cache), []);
     const progress = [];
     const success = async (url) => url.startsWith('https://github.com/')
       ? new Response(null, { status: 302, headers: { Location: 'https://release-assets.githubusercontent.com/fixture' } })

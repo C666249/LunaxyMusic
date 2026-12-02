@@ -53,7 +53,7 @@ export function bindUpdateSettings(api) {
       const result = await api.download();
       if (result.error) status.textContent = result.error;
       else {
-        status.textContent = 'v' + result.version + ' 已下载到「下载 / Lunaxy PC」并通过校验';
+        status.textContent = 'v' + result.version + ' 已下载并通过校验';
         open.textContent = result.type === 'portable' ? '打开新版' : '运行安装包';
         open.hidden = false;
         download.hidden = true;

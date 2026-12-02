@@ -173,7 +173,9 @@ async function verifiedFile(file, update) {
   }
 }
 
-async function downloadUpdate(fetch, update, directory, onProgress = () => {}) {
+async function downloadUpdate(fetch, update, profile, onProgress = () => {}) {
+  const directory = path.join(profile, 'updates');
+  await fsp.mkdir(directory, { recursive: true });
   const destination = path.join(directory, update.name);
   if (await verifiedFile(destination, update)) {
     onProgress(update.size);

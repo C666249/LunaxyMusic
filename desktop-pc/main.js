@@ -37,6 +37,8 @@ const packageType = process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'install
 const updateFetch = globalThis.fetch;
 
 function describeUpdateError(error) {
+  if (['EPERM', 'EACCES', 'EROFS', 'ENOTDIR'].includes(error.code)) return '无法访问应用的更新缓存，请检查应用数据目录的权限';
+  if (error.code === 'ENOSPC') return '应用数据所在磁盘空间不足，无法下载更新';
   return error.message === 'fetch failed' || error.name === 'AbortError' || error.name === 'TimeoutError'
     ? '连接 GitHub 更新服务超时或失败，请稍后重试' : error.message;
 }
@@ -57,10 +59,8 @@ function setupUpdateHandlers() {
     if (!pendingUpdate || checkJob) return { error: '请先检查更新' };
     const update = pendingUpdate;
     downloadJob = (async () => {
-      const directory = path.join(app.getPath('downloads'), 'Lunaxy PC');
-      await fs.promises.mkdir(directory, { recursive: true });
       let lastReport = 0;
-      const file = await downloadUpdate(updateFetch, update, directory, (received) => {
+      const file = await downloadUpdate(updateFetch, update, app.getPath('userData'), (received) => {
         const now = Date.now();
         if (received !== update.size && now - lastReport < 120) return;
         lastReport = now;

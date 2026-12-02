@@ -75,7 +75,7 @@ npm run dist           # = electron-builder --win --x64 --publish never
 
 ### 自动构建与发布
 
-在 PC 端齿轮设置中打开「检查更新」可下载 GitHub 发布的新版。更新器只选 `C666249/LunaxyMusic` 的稳定 `pc-v主.次.补丁` Release，并匹配正在运行的便携版或安装版。版本号应和 `desktop-pc/package.json` 及安装包文件名一致。更新文件保存在「下载 / Lunaxy PC」，通过 SHA-256 校验后可从设置运行。
+在 PC 端齿轮设置中打开「检查更新」可下载 GitHub 发布的新版。更新器只选 `C666249/LunaxyMusic` 的稳定 `pc-v主.次.补丁` Release，并匹配正在运行的便携版或安装版。版本号应和 `desktop-pc/package.json` 及安装包文件名一致。更新包暂存在应用数据目录的 `updates` 子目录，通过 SHA-256 校验后可从设置运行。安装版由安装器读取此前登记的安装位置。
 
 `.github/workflows/desktop-pc-release.yml` 只服务于本 PC 分支：
 
