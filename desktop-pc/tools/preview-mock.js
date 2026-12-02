@@ -281,13 +281,19 @@
     // 只拍外观面板：?panel=1
     if (q.get('panel') === '1') {
       document.addEventListener('DOMContentLoaded', () => {
-        setTimeout(() => document.querySelector('#btn-appearance').click(), 400);
+        setTimeout(() => {
+          document.querySelector('#btn-settings').click();
+          document.querySelector('[data-settings-page="appearance"]').click();
+        }, 400);
       });
     }
     // 只拍控制室：?studio=1
     if (q.get('studio') === '1') {
       document.addEventListener('DOMContentLoaded', () => {
-        setTimeout(() => document.querySelector('#btn-studio').click(), 400);
+        setTimeout(() => {
+          document.querySelector('#btn-settings').click();
+          document.querySelector('#btn-studio').click();
+        }, 400);
       });
     }
     return;
@@ -304,16 +310,13 @@
   document.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => {
       if (demo === 'search') {
-        const toggle = document.querySelector('#search-toggle');
-        if (toggle) toggle.click();
+        document.querySelector('#search-input')?.focus();
         return;
       }
       const input = document.querySelector('#search-input');
-      const toggle = document.querySelector('#search-toggle');
-      if (!input || !toggle) return;
-      toggle.click();
+      if (!input?.form) return;
       input.value = '晴天 周杰伦';
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      input.form.requestSubmit();
       if (demo === 'results') return;
       setTimeout(() => {
         const idx = Number(new URLSearchParams(location.search).get('idx') || 0);
@@ -321,20 +324,9 @@
         const row = rows[idx] || rows[0];
         if (row) row.click();
       }, 800);
-      if (demo === 'playing') {
-        // 截图更接近真实使用：播起来后把搜索条收回去
-        setTimeout(() => {
-          const shell = document.querySelector('#search-shell');
-          if (shell && shell.classList.contains('open')) document.querySelector('#search-toggle').click();
-        }, 1200);
-        return;
-      }
+      if (demo === 'playing') return;
       if (demo === 'barclick') {
         // 验证「点播放条进详情」：不手动 open，只模拟点歌名区
-        setTimeout(() => {
-          const shell = document.querySelector('#search-shell');
-          if (shell && shell.classList.contains('open')) document.querySelector('#search-toggle').click();
-        }, 1200);
         setTimeout(() => {
           const meta = document.querySelector('.pb-meta');
           if (meta) meta.click();
@@ -366,8 +358,8 @@
         // ?os=1 顺手把控制室打开，验证详情页里也能调参
         if (new URLSearchParams(location.search).get('os') === '1') {
           setTimeout(() => {
-            const b = document.getElementById('np-studio');
-            if (b) b.click();
+            document.querySelector('#mini-settings').click();
+            document.querySelector('#btn-studio').click();
           }, 1600);
         }
         // ?seek=N 点第 N 句歌词，验证「点词跳转」真的改了播放进度

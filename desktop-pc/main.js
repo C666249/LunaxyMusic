@@ -3,6 +3,7 @@
 const { app, BrowserWindow, ipcMain, shell, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { findUpdate, downloadUpdate, verifiedFile } = require('./src/updates');
 
 // 封面主色缓存：同一张封面只解一次
 const coverColorCache = new Map();
@@ -23,7 +24,62 @@ let win = null;
 let hub = null;
 let store = null;
 
-const urlCache = new Map(); // songKey|quality -> {url, candidate, songJson, t}
+const urlCache = new Map();
+const playbackReports = new Map();
+let playbackId = 0;
+let pendingUpdate = null;
+let downloadedUpdate = null;
+let checkJob = null;
+let downloadJob = null;
+const packageType = process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'installer';
+// Preserve the redirect response so the updater can validate each GitHub destination.
+const updateFetch = globalThis.fetch;
+
+function describeUpdateError(error) {
+  return error.message === 'fetch failed' || error.name === 'AbortError' || error.name === 'TimeoutError'
+    ? '连接 GitHub 更新服务超时或失败，请稍后重试' : error.message;
+}
+
+function setupUpdateHandlers() {
+  ipcMain.handle('updates:info', () => ({ version: app.getVersion(), type: packageType }));
+  ipcMain.handle('updates:check', () => {
+    if (downloadJob) return { error: '正在下载新版' };
+    checkJob ??= findUpdate(updateFetch, app.getVersion(), packageType).then((update) => {
+      pendingUpdate = update;
+      if (!update) return { upToDate: true, version: app.getVersion() };
+      return { version: update.version, type: update.type, size: update.size };
+    }).catch((error) => ({ error: describeUpdateError(error) })).finally(() => { checkJob = null; });
+    return checkJob;
+  });
+  ipcMain.handle('updates:download', (event) => {
+    if (downloadJob) return downloadJob;
+    if (!pendingUpdate || checkJob) return { error: '请先检查更新' };
+    const update = pendingUpdate;
+    downloadJob = (async () => {
+      const directory = path.join(app.getPath('downloads'), 'Lunaxy PC');
+      await fs.promises.mkdir(directory, { recursive: true });
+      let lastReport = 0;
+      const file = await downloadUpdate(updateFetch, update, directory, (received) => {
+        const now = Date.now();
+        if (received !== update.size && now - lastReport < 120) return;
+        lastReport = now;
+        if (!event.sender.isDestroyed()) event.sender.send('updates:progress', { received, total: update.size });
+      });
+      downloadedUpdate = { update, file };
+      return { name: update.name, type: update.type, version: update.version };
+    })().catch((error) => ({ error: describeUpdateError(error) })).finally(() => { downloadJob = null; });
+    return downloadJob;
+  });
+  ipcMain.handle('updates:open', async () => {
+    const entry = downloadedUpdate;
+    if (!entry) return { error: '请先下载新版' };
+    try {
+      if (!await verifiedFile(entry.file, entry.update)) return { error: '下载文件内容已改变，请重新下载' };
+      const error = await shell.openPath(entry.file);
+      return error ? { error: '无法打开更新文件' } : {};
+    } catch (error) { return { error: describeUpdateError(error) }; }
+  });
+}
 
 function appDataDir() {
   const dir = path.join(app.getPath('userData'), 'data');
@@ -31,13 +87,15 @@ function appDataDir() {
   return dir;
 }
 
-async function resolveForSong(songJson, quality, excludedRoutes, extraTrace) {
-  const song = require('./src/models').songFromJson(songJson);
-  const key = require('./src/models').songKey(song);
-  const cacheKey = key + '|' + quality;
+async function resolveForSong(songJson, quality, excludedRoutes) {
+  const { songFromJson, songToJson, recordingKey } = require('./src/models');
+  const song = songFromJson(songJson);
+  if (!song) throw new Error('缺少可识别的歌曲来源');
+  const cacheKey = JSON.stringify([recordingKey(song), quality]);
   const cached = urlCache.get(cacheKey);
-  if (cached && Date.now() - cached.t < 10 * 60 * 1000 && !(excludedRoutes && excludedRoutes.includes(cached.candidate.route))) {
-    return { url: cached.candidate.url, route: cached.candidate.route, providerId: cached.candidate.providerId, providerLabel: cached.candidate.providerLabel, trace: cached.trace, cached: true };
+  if (cached && Date.now() - cached.t < 10 * 60 * 1000 &&
+      playbackReports.has(cached.result.playbackId) && !excludedRoutes.includes(cached.result.route)) {
+    return { ...cached.result, cached: true };
   }
   const trace = { lines: [] };
   trace.add = function (tag, msg, route) { this.lines.push({ tag, msg, route, t: Date.now() }); };
@@ -45,18 +103,20 @@ async function resolveForSong(songJson, quality, excludedRoutes, extraTrace) {
   let enriched = song;
   try { enriched = await require('./src/search').enrichIfNeeded(song, trace); } catch {}
   const candidate = await hub.resolveMatrix(enriched, quality, new Set(excludedRoutes || []), trace);
-  const songJsonOut = require('./src/models').songToJson(enriched);
   const result = {
+    playbackId: ++playbackId,
     url: candidate.url,
     route: candidate.route,
     providerId: candidate.providerId,
     providerLabel: candidate.providerLabel,
     trace: trace.lines,
-    songJson: songJsonOut,
+    songJson: songToJson(enriched),
     quality,
   };
-  urlCache.set(cacheKey, { url: candidate.url, candidate, songJson: songJsonOut, t: Date.now(), trace: trace.lines, enriched });
+  urlCache.set(cacheKey, { result, t: Date.now() });
+  playbackReports.set(result.playbackId, { candidate, song: enriched, cacheKey });
   if (urlCache.size > 60) urlCache.delete(urlCache.keys().next().value);
+  if (playbackReports.size > 120) playbackReports.delete(playbackReports.keys().next().value);
   return result;
 }
 
@@ -110,6 +170,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  setupUpdateHandlers();
   const dir = appDataDir();
   hub = new (require('./src/matrix').AudioProviderHub)(dir);
   store = new (require('./src/store').Store)(dir);
@@ -127,20 +188,15 @@ app.whenReady().then(() => {
       return { ok: false, error: e.message, trace: e.trace || [] };
     }
   });
-  ipcMain.handle('markPlayback', (_e, songJson, quality, ok, reason, latencyMs) => {
-    try {
-      const song = require('./src/models').songFromJson(songJson);
-      const cached = urlCache.get(require('./src/models').songKey(song) + '|' + quality);
-      if (!cached) return;
-      const candidate = {
-        url: cached.url, quality,
-        providerId: cached.candidate.providerId, providerLabel: cached.candidate.providerLabel,
-        variant: song.variants.find(v => v.source === cached.candidate.variant.source) || song.variants[0],
-        route: cached.candidate.route,
-      };
-      if (ok) hub.markPlaybackSuccess(candidate, cached.enriched || song, latencyMs || 1);
-      else hub.markPlaybackFailure(candidate, cached.enriched || song, reason || 'playback failed');
-    } catch {}
+  ipcMain.handle('markPlayback', (_e, id, ok, reason, latencyMs) => {
+    const report = playbackReports.get(id);
+    if (!report) return;
+    if (ok) {
+      hub.markPlaybackSuccess(report.candidate, report.song, latencyMs || 1);
+      return;
+    }
+    if (urlCache.get(report.cacheKey)?.result.playbackId === id) urlCache.delete(report.cacheKey);
+    hub.markPlaybackFailure(report.candidate, report.song, reason || 'playback failed');
   });
 
   ipcMain.handle('playlists:list', () => store.listPlaylists());
@@ -164,7 +220,7 @@ app.whenReady().then(() => {
       const song = require('./src/models').songFromJson(songJson);
       if (!song) return { lrc: '', yrc: '' };
       const r = await require('./src/catalog/lyrics').resolveSongLyrics(song);
-      return { lrc: r.lrc || '', yrc: r.trans || '', source: r.source || '' };
+      return { lrc: r.lrc || '', yrc: r.yrc || '', source: r.source || '' };
     } catch {
       return { lrc: '', yrc: '' };
     }

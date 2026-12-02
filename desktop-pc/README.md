@@ -72,14 +72,16 @@ npm run dist           # = electron-builder --win --x64 --publish never
 常用变体：
 
 - `npm run dist:dir` —— 只出 `win-unpacked` 目录，方便本地调试
-- `npm run release` —— 构建并直接上传到 GitHub Releases（需 `GH_TOKEN`）
 
 ### 自动构建与发布
 
+在 PC 端齿轮设置中打开「检查更新」可下载 GitHub 发布的新版。更新器只选 `C666249/LunaxyMusic` 的稳定 `pc-v主.次.补丁` Release，并匹配正在运行的便携版或安装版。版本号应和 `desktop-pc/package.json` 及安装包文件名一致。更新文件保存在「下载 / Lunaxy PC」，通过 SHA-256 校验后可从设置运行。
+
 `.github/workflows/desktop-pc-release.yml` 只服务于本 PC 分支：
 
-- 推送 `pc-v*` tag（例如 `pc-v1.0.1`）→ 自动构建两个 EXE 并发布到 GitHub Releases
+- 更新 `package.json` 和 `package-lock.json` 的版本后，把 PC 源码提交推送到 `workbuddy/desktop-pc-v1`，再推送指向该提交的 `pc-v<版本号>` tag。GitHub Actions 会构建两个 EXE 和校验清单，再一起发布到 GitHub Releases。
 - 手动触发（Actions → Build Lunaxy PC (Windows x64) EXE）→ 可指定发布 tag，或 `publish=false` 只出 Actions 制品
+- GitHub Releases 是 PC 交付文件的存放位置。确认应用内更新能识别发布后，本机 `desktop-pc/release/` 的调试包和临时制品可以清理。
 
 工作流只操作 `desktop-pc/**` 与本工作流文件，不会改动安卓端代码和 `main` 分支。
 

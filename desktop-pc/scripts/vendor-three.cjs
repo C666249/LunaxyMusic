@@ -31,4 +31,5 @@ if (!src) {
 
 fs.mkdirSync(outDir, { recursive: true });
 fs.copyFileSync(src, outFile);
+fs.copyFileSync(path.join(root, 'build', 'icon.ico'), path.join(outDir, 'app-icon.ico'));
 console.log('[vendor-three] ' + path.basename(src) + ' -> renderer/vendor/three.module.min.js');

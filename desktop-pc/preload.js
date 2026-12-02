@@ -3,9 +3,18 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('lunaxy', {
+  updates: {
+    info: () => ipcRenderer.invoke('updates:info'),
+    check: () => ipcRenderer.invoke('updates:check'),
+    download: () => ipcRenderer.invoke('updates:download'),
+    open: () => ipcRenderer.invoke('updates:open'),
+    onProgress: (callback) => {
+      ipcRenderer.on('updates:progress', (_event, progress) => callback(progress));
+    },
+  },
   search: (q, limit) => ipcRenderer.invoke('search', q, limit),
   resolve: (song, quality, excludedRoutes) => ipcRenderer.invoke('resolve', song, quality, excludedRoutes),
-  markPlayback: (songJson, quality, ok, reason, latencyMs) => ipcRenderer.invoke('markPlayback', songJson, quality, ok, reason, latencyMs),
+  markPlayback: (id, ok, reason, latencyMs) => ipcRenderer.invoke('markPlayback', id, ok, reason, latencyMs),
   playlists: {
     list: () => ipcRenderer.invoke('playlists:list'),
     get: (id) => ipcRenderer.invoke('playlists:get', id),

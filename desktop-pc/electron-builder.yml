@@ -38,7 +38,7 @@ win:
 portable:
   artifactName: Lunaxy-PC-${version}-x64-portable.${ext}
   requestExecutionLevel: user
-  unpackDirName: LunaxyPC
+  unpackDirName: true
 
 nsis:
   artifactName: Lunaxy-PC-Setup-${version}-x64.${ext}

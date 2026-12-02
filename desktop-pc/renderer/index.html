@@ -3,14 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src https: http: data:; media-src https: http: blob:; style-src 'self' 'unsafe-inline'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; media-src https: http: blob:; style-src 'self' 'unsafe-inline'" />
   <title>Lunaxy PC</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <!-- 图标集：全部为几何 SVG，不使用字符图标 -->
   <svg class="svg-sprite" aria-hidden="true" focusable="false"><defs>
-    <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V6.6l9-2.1v9.1" /><circle cx="6.6" cy="18" r="2.6" /><circle cx="15.6" cy="16" r="2.6" /></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3" /><path d="M15.6 15.6 20 20" /></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 7h3M4 12h3M4 17h3" /><path d="M10.5 7H20M10.5 12H20M10.5 17H20" /></symbol>
     <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.6s-7.2-4.3-7.2-9.1A4.1 4.1 0 0 1 12 7.9a4.1 4.1 0 0 1 7.2 2.6c0 4.8-7.2 9.1-7.2 9.1z" /></symbol>
@@ -20,7 +19,12 @@
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M9.2 6.6 18 12l-8.8 5.4z" /></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><rect x="8" y="6.4" width="2.8" height="11.2" rx="1" /><rect x="13.2" y="6.4" width="2.8" height="11.2" rx="1" /></symbol>
     <symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7" /><path d="M18 15.4V8.2l3 -0.7" /><circle cx="16.4" cy="15.6" r="1.9" /></symbol>
-    <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M5 6.5h14M5 12h9M5 17.5h6" /><path d="M17.5 11.4v6.2" /><circle cx="16" cy="18" r="1.6" /></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10 3.6h4l.5 2.4 1.9 1.1 2.3-.8 2 3.5-1.8 1.6v2.2l1.8 1.6-2 3.5-2.3-.8-1.9 1.1-.5 2.4h-4l-.5-2.4-1.9-1.1-2.3.8-2-3.5 1.8-1.6v-2.2L3.3 9.8l2-3.5 2.3.8L9.5 6z" /><circle cx="12" cy="12.5" r="3.1" /></symbol>
+    <symbol id="i-glass" viewBox="0 0 24 24"><path d="M12 3.7c3.5 4.5 6.6 7.4 6.6 11a6.6 6.6 0 1 1-13.2 0c0-3.6 3.1-6.5 6.6-11zM8.6 15.8c.3 1.1 1 1.8 2.1 2.1" /></symbol>
+    <symbol id="i-progress" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="5" /><path d="M8.5 18.5h7" /></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v11m-4-4 4 4 4-4M5 15.5v3.8h14v-3.8" /></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.8 7h14.4M9 7V4h6v3M7 7l1 13h8l1-13M10.4 10v6.8m3.2-6.8v6.8" /></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></symbol>
     <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.6h3.2L12 5.8v12.4L7.2 14.4H4z" /><path d="M15.4 9.4a3.6 3.6 0 0 1 0 5.2" /><path d="M17.8 7.2a7 7 0 0 1 0 9.6" /></symbol>
     <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4.6 12a5.4 5.4 0 0 1 5.4-5.4h8.2" /><path d="M15.6 4.2 18.6 6.6l-3 2.4" /><path d="M19.4 12a5.4 5.4 0 0 1-5.4 5.4H5.8" /><path d="M8.4 19.8 5.4 17.4l3-2.4" /></symbol>
     <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M4.5 17.5 19.5 6.5" /><path d="M14.6 6.5h4.9v4.9" /><path d="M4.5 6.5 19.5 17.5" /><path d="M14.6 17.5h4.9v-4.9" /></symbol>
@@ -50,7 +54,7 @@
     <!-- 标题栏 -->
     <header id="titlebar">
       <div class="tb-left">
-        <span class="tb-logo"><svg class="ico"><use href="#i-note" /></svg></span>
+        <img class="tb-logo" src="vendor/app-icon.ico" alt="" width="24" height="24" draggable="false" />
         <span class="tb-name">Lunaxy</span>
         <span id="tb-matrix" class="tb-badge">矩阵初始化中</span>
       </div>
@@ -63,22 +67,6 @@
             <span class="flow-step" data-step="1"><i class="fs-dot"></i><b>匹配</b></span>
             <span class="flow-step" data-step="2"><i class="fs-dot"></i><b>选源</b></span>
             <span class="flow-step" data-step="3"><i class="fs-dot"></i><b>播放</b></span>
-          </div>
-        </div>
-        <!-- 搜索：放大镜 → 向左生长圆角搜索条 → 历史逐条级联 -->
-        <div class="search-shell" id="search-shell">
-          <div class="search-field" id="search-field">
-            <input id="search-input" type="text" placeholder="搜索歌曲、歌手…" autocomplete="off" spellcheck="false" />
-            <button class="search-clear hidden" id="search-clear" title="清空">
-              <svg class="ico"><use href="#i-close" /></svg>
-            </button>
-          </div>
-          <button class="search-toggle" id="search-toggle" title="搜索">
-            <svg class="ico"><use href="#i-search" /></svg>
-          </button>
-          <div class="search-panel" id="search-panel">
-            <div class="hs-head"><span>最近搜索</span><button id="hs-clear">清空</button></div>
-            <div class="hs-list" id="hs-list"></div>
           </div>
         </div>
         <div class="tb-controls">
@@ -108,38 +96,32 @@
           </button>
         </div>
         <div class="side-spacer"></div>
-        <button class="side-btn" id="btn-studio" title="星河控制室">
-          <svg class="ico"><use href="#i-sliders" /></svg><span>控制室</span>
-        </button>
-        <button class="side-btn" id="btn-appearance" title="背景与主题">
-          <svg class="ico"><use href="#i-palette" /></svg><span>外观</span>
-        </button>
-        <div class="side-foot">Lunaxy PC<span>v1.1</span></div>
-
-        <!-- 外观面板 -->
-        <div class="appear-pop" id="appear-pop">
-          <div class="ap-title">背景星河</div>
-          <div class="ap-presets">
-            <button class="ap-preset active" data-preset="spiral">
-              <i class="ap-thumb t-spiral"></i><span>螺旋星河</span>
-            </button>
-            <button class="ap-preset" data-preset="dust">
-              <i class="ap-thumb t-dust"></i><span>微光尘埃</span>
-            </button>
-          </div>
-          <div class="ap-row">
-            <div class="ap-label">跟随封面配色<small>取当前封面主色给星河换色</small></div>
-            <button class="ap-switch" id="ap-follow" role="switch" aria-checked="false"><i></i></button>
-          </div>
-        </div>
+        <button class="side-btn settings-trigger" id="btn-settings" data-player-panel="settings" aria-label="设置" aria-controls="settings-panel" aria-expanded="false" title="设置"><svg class="ico" aria-hidden="true"><use href="#i-settings" /></svg></button>
+        <div class="side-foot">Lunaxy PC<span id="pc-version">v1.3.0</span></div>
       </aside>
 
       <!-- 内容区 -->
       <main id="content">
         <section class="page active" id="page-search">
           <div class="hero">
-            <h1>在星河里听歌</h1>
-            <p class="hero-sub">二维矩阵播放链 · 网易 / QQ / 酷我 / 酷狗 四平台免费播放</p>
+            <div class="hero-header">
+              <h1>在星河里听歌</h1>
+              <form class="search-shell" id="search-shell" role="search">
+                <div class="search-field" id="search-field">
+                  <input id="search-input" type="search" aria-label="搜索歌曲或歌手" placeholder="搜索歌曲、歌手" autocomplete="off" spellcheck="false" aria-controls="search-panel" aria-expanded="false" />
+                  <button type="button" class="search-clear hidden" id="search-clear" aria-label="清空关键词">
+                    <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+                  </button>
+                  <button type="submit" class="search-toggle" id="search-toggle" aria-label="搜索">
+                    <svg class="ico" aria-hidden="true"><use href="#i-search" /></svg>
+                  </button>
+                </div>
+                <div class="search-panel" id="search-panel" inert>
+                  <div class="hs-head"><span>最近搜索</span><button type="button" id="hs-clear">清空</button></div>
+                  <div class="hs-list" id="hs-list"></div>
+                </div>
+              </form>
+            </div>
             <div class="hero-chips" id="hero-chips">
               <button class="hero-chip" data-q="周杰伦">周杰伦</button>
               <button class="hero-chip" data-q="晴天">晴天</button>
@@ -147,9 +129,8 @@
               <button class="hero-chip" data-q="邓紫棋">邓紫棋</button>
               <button class="hero-chip" data-q="夜曲">夜曲</button>
             </div>
-            <p class="hero-hint">点右上角放大镜搜索，或试试下面的关键词</p>
           </div>
-          <div id="search-status" class="status-line"></div>
+          <div id="search-status" class="status-line" role="status"></div>
           <div id="results" class="song-list"></div>
           <div id="skeleton" class="skeleton hidden">
             <div class="sk-row"></div><div class="sk-row"></div><div class="sk-row"></div>
@@ -189,10 +170,9 @@
     </div>
 
     <!-- 底部播放条：悬浮玻璃胶囊 -->
-    <footer id="playerbar">
-      <div class="pb-progress" id="pb-track" title="点击跳转">
-        <div class="pb-progress-fill" id="pb-fill"></div>
-        <span class="pb-progress-knob" id="pb-knob"></span>
+    <footer class="player-glass" id="playerbar">
+      <div class="player-progress" id="pb-track" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true">
+        <svg aria-hidden="true" focusable="false"><path class="player-progress-hit" /><path class="player-progress-fill" pathLength="1" /></svg>
       </div>
       <div class="pb-body">
         <div class="pb-left">
@@ -202,7 +182,8 @@
           </button>
           <div class="pb-meta">
             <div id="pb-title" class="pb-title">未在播放</div>
-            <div id="pb-artist" class="pb-artist">挑一首歌，开始你的星河</div>
+            <div id="pb-artist" class="pb-artist"></div>
+            <span id="pb-status" class="sr-only" role="status"></span>
           </div>
           <div class="pb-chips">
             <button class="chip" id="chip-quality" title="切换音质">HQ</button>
@@ -220,11 +201,10 @@
             </svg>
           </button>
           <button class="icon-btn" id="btn-next" title="下一首"><svg class="ico"><use href="#i-next" /></svg></button>
-          <button class="icon-btn" id="btn-queue" title="播放队列"><svg class="ico"><use href="#i-queue" /></svg></button>
         </div>
 
         <div class="pb-right">
-          <button class="icon-btn" id="btn-lyrics" title="歌词"><svg class="ico"><use href="#i-lyrics" /></svg></button>
+          <button class="icon-btn" id="btn-queue" data-player-panel="queue" title="播放队列" aria-label="播放队列" aria-controls="queue-panel" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-queue" /></svg></button>
           <div class="vol-wrap">
             <button class="icon-btn" id="btn-vol" title="音量"><svg class="ico"><use href="#i-volume" /></svg></button>
             <div class="vol-pop glass">
@@ -239,33 +219,92 @@
     </footer>
   </div>
 
-  <!-- 星河控制室：参数直接进 shader / 相机，拖动即生效 -->
-  <aside class="studio" id="studio" aria-hidden="true">
-    <div class="st-head">
-      <div>
-        <div class="st-title">星河控制室</div>
-        <div class="st-sub">拖动即时生效 · 自动保存</div>
-      </div>
-      <button class="icon-btn" id="st-close" title="收起"><svg class="ico"><use href="#i-close" /></svg></button>
+  <aside class="player-sheet queue-sheet" id="queue-panel" aria-labelledby="queue-heading" hidden inert>
+    <header class="player-sheet-head">
+      <h2 id="queue-heading">播放队列 <span id="queue-count"></span></h2>
+      <button type="button" class="icon-btn" data-close-player-panel aria-label="关闭播放队列"><svg class="ico"><use href="#i-close" /></svg></button>
+    </header>
+    <ol id="queue-list" class="queue-list"></ol>
+    <p class="sheet-empty" id="queue-empty">播放一首歌后，曲目会出现在这里</p>
+    <div class="queue-drop" id="queue-drop"><svg class="ico" aria-hidden="true"><use href="#i-trash" /></svg>拖到这里移出队列</div>
+    <span id="queue-status" class="sr-only" role="status"></span>
+  </aside>
+
+  <aside class="player-sheet settings-sheet" id="settings-panel" aria-labelledby="settings-heading" hidden inert>
+    <header class="player-sheet-head">
+      <h2 id="settings-heading">设置</h2>
+      <button type="button" class="icon-btn" data-close-player-panel aria-label="关闭设置"><svg class="ico"><use href="#i-close" /></svg></button>
+    </header>
+    <div class="settings-cards">
+      <button type="button" class="settings-card" data-settings-page="appearance" aria-controls="settings-subpanel" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-palette" /></svg><span>外观</span><svg class="ico end" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+      <button type="button" class="settings-card" data-settings-page="glass" aria-controls="settings-subpanel" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-glass" /></svg><span>液态玻璃</span><svg class="ico end" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+      <button type="button" class="settings-card" data-settings-page="progress" aria-controls="settings-subpanel" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-progress" /></svg><span>播放进度</span><svg class="ico end" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+      <button type="button" class="settings-card" id="btn-studio" data-settings-page="studio" aria-controls="settings-subpanel" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-sliders" /></svg><span>控制室</span><svg class="ico end" aria-hidden="true"><use href="#i-chevron" /></svg></button>
+      <button type="button" class="settings-card" data-settings-page="updates" aria-controls="settings-subpanel" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-download" /></svg><span>检查更新</span><svg class="ico end" aria-hidden="true"><use href="#i-chevron" /></svg></button>
     </div>
-    <div class="st-body" id="st-body"></div>
-    <div class="st-foot">
-      <button class="st-reset" id="st-reset">恢复默认</button>
-      <span class="st-state" id="st-state">已保存</span>
+  </aside>
+
+  <aside class="player-sheet settings-subpanel" id="settings-subpanel" aria-labelledby="settings-page-heading" hidden inert>
+    <header class="player-sheet-head">
+      <h2 id="settings-page-heading"></h2>
+      <button type="button" class="icon-btn" id="settings-page-close" aria-label="关闭二级设置"><svg class="ico"><use href="#i-close" /></svg></button>
+    </header>
+    <div class="settings-body">
+      <section class="settings-page" data-settings-content="appearance" hidden>
+        <div class="ap-presets">
+          <button type="button" class="ap-preset active" data-preset="spiral"><i class="ap-thumb t-spiral"></i><span>螺旋星河</span></button>
+          <button type="button" class="ap-preset" data-preset="dust"><i class="ap-thumb t-dust"></i><span>微光尘埃</span></button>
+        </div>
+        <div class="ap-row">
+          <span id="follow-label" class="ap-label">跟随封面配色</span>
+          <button type="button" class="ap-switch" id="ap-follow" role="switch" aria-labelledby="follow-label" aria-checked="false"><i></i></button>
+        </div>
+      </section>
+      <section class="settings-page" data-settings-content="glass" hidden>
+        <p class="glass-fallback-note">当前为轻量玻璃，折射和色散在星河 GPU 模式下生效。</p>
+        <div id="glass-settings"></div>
+        <button type="button" class="st-reset" id="glass-reset">恢复玻璃默认值</button>
+      </section>
+      <section class="settings-page" data-settings-content="progress" hidden>
+        <div class="progress-choices" role="group" aria-label="播放进度样式">
+          <label><input type="radio" name="progress-mode" value="bottom" /><span>贴合底边</span></label>
+          <label><input type="radio" name="progress-mode" value="ring" /><span>绕框一圈</span></label>
+        </div>
+      </section>
+      <section class="settings-page studio-page" data-settings-content="studio" hidden>
+        <div class="st-body" id="st-body"></div>
+        <div class="st-foot">
+          <button type="button" class="st-reset" id="st-reset">恢复默认</button>
+          <span class="st-state" id="st-state">已保存</span>
+        </div>
+      </section>
+      <section class="settings-page" data-settings-content="updates" hidden>
+        <p class="updates-current" id="updates-current">当前版本 1.3.0</p>
+        <p id="updates-status" class="updates-status" role="status"></p>
+        <progress id="updates-progress" max="100" aria-label="更新下载进度" hidden></progress>
+        <div class="updates-actions">
+          <button type="button" class="st-reset" id="updates-check">检查更新</button>
+          <button type="button" class="st-reset" id="updates-download" hidden>下载新版</button>
+          <button type="button" class="st-reset" id="updates-open" hidden>打开新版</button>
+        </div>
+      </section>
     </div>
   </aside>
 
   <!-- 播放详情页：星河 + 歌词，悬浮才出玻璃控件 -->
-  <div id="nowplaying" aria-hidden="true">
+  <div id="nowplaying" aria-hidden="true" tabindex="-1" inert>
     <div class="np-glow"></div>
-    <div class="np-topbar">
-      <button class="glass-btn np-back" id="np-back"><svg class="ico"><use href="#i-back" /></svg>返回</button>
-      <div class="np-meta">
-        <div class="np-title" id="np-title"></div>
-        <div class="np-artist" id="np-artist"></div>
-      </div>
-      <div class="np-side">
-        <button class="glass-btn" id="np-studio"><svg class="ico"><use href="#i-sliders" /></svg>调节</button>
+    <div class="np-edge np-edge-top">
+      <div class="np-topbar">
+        <button class="glass-btn np-back" id="np-back"><svg class="ico"><use href="#i-back" /></svg>返回</button>
+        <div class="np-meta">
+          <img class="np-cover" id="np-cover" alt="" />
+          <div class="np-meta-text">
+            <div class="np-title" id="np-title"></div>
+            <div class="np-artist" id="np-artist"></div>
+          </div>
+        </div>
+        <div aria-hidden="true"></div>
       </div>
     </div>
 
@@ -275,25 +314,31 @@
       </div>
     </div>
 
-    <div class="np-bottombar">
-      <div class="mini glass" id="mini">
-        <div class="mini-progress" id="mini-track"><div class="mini-fill" id="mini-fill"></div></div>
-        <img id="mini-cover" class="mini-cover" alt="" />
-        <div class="mini-meta">
-          <div class="mini-title" id="mini-title">未在播放</div>
-          <div class="mini-artist" id="mini-artist">—</div>
+    <div class="np-edge np-edge-bottom">
+      <div class="np-bottombar">
+        <div class="mini player-glass" id="mini">
+          <div class="player-progress" id="mini-track" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-disabled="true">
+            <svg aria-hidden="true" focusable="false"><path class="player-progress-hit" /><path class="player-progress-fill" pathLength="1" /></svg>
+          </div>
+          <img id="mini-cover" class="mini-cover" alt="" />
+          <div class="mini-meta">
+            <div class="mini-title" id="mini-title">未在播放</div>
+            <div class="mini-artist" id="mini-artist">—</div>
+          </div>
+          <div class="mini-ctls">
+            <button class="icon-btn" id="mini-prev" title="上一首"><svg class="ico"><use href="#i-prev" /></svg></button>
+            <button class="morph-play" id="mini-play" title="播放 / 暂停" aria-label="播放">
+              <svg class="mp-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path class="mp-a" />
+                <path class="mp-b" />
+              </svg>
+            </button>
+            <button class="icon-btn" id="mini-next" title="下一首"><svg class="ico"><use href="#i-next" /></svg></button>
+          </div>
+          <div class="mini-time"><span id="mini-time">0:00</span><span class="pb-time-sep">/</span><span id="mini-dur">0:00</span></div>
+          <button class="icon-btn" id="mini-queue" data-player-panel="queue" title="播放队列" aria-label="播放队列" aria-controls="queue-panel" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-queue" /></svg></button>
+          <button class="icon-btn settings-trigger" id="mini-settings" data-player-panel="settings" aria-label="设置" aria-controls="settings-panel" aria-expanded="false" title="设置"><svg class="ico" aria-hidden="true"><use href="#i-settings" /></svg></button>
         </div>
-        <div class="mini-ctls">
-          <button class="icon-btn" id="mini-prev" title="上一首"><svg class="ico"><use href="#i-prev" /></svg></button>
-          <button class="morph-play" id="mini-play" title="播放 / 暂停" aria-label="播放">
-            <svg class="mp-ico" viewBox="0 0 24 24" aria-hidden="true">
-              <path class="mp-a" />
-              <path class="mp-b" />
-            </svg>
-          </button>
-          <button class="icon-btn" id="mini-next" title="下一首"><svg class="ico"><use href="#i-next" /></svg></button>
-        </div>
-        <div class="mini-time"><span id="mini-time">0:00</span><span class="pb-time-sep">/</span><span id="mini-dur">0:00</span></div>
       </div>
     </div>
   </div>

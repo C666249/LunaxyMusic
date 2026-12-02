@@ -2,10 +2,16 @@
 // 支持两套预设：spiral（螺旋星河）/ dust（微光尘埃），以及按封面主色换主题色
 'use strict';
 import * as THREE from './vendor/three.module.min.js';
+import { drawMiniGlass } from './mini-glass.mjs';
 
 const canvas = document.getElementById('galaxy');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.8));
+const context = renderer.getContext();
+const gpuInfo = context.getExtension('WEBGL_debug_renderer_info');
+const gpuName = gpuInfo ? context.getParameter(gpuInfo.UNMASKED_RENDERER_WEBGL) : '';
+const softwareRenderer = /swiftshader|llvmpipe|software|basic render/i.test(gpuName);
+canvas.dataset.renderer = softwareRenderer ? 'software' : 'hardware';
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, softwareRenderer ? .8 : 1.5));
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x05060c, 0.0021);
@@ -193,6 +199,13 @@ function radialTexture(stops) {
   return t;
 }
 
+const starTexture = radialTexture([
+  [0, 'rgba(255,255,255,1)'],
+  [.35, 'rgba(255,255,255,.8)'],
+  [.7, 'rgba(255,255,255,.22)'],
+  [1, 'rgba(255,255,255,0)'],
+]);
+
 const coreTex = radialTexture([
   [0, 'rgba(255,236,255,0.95)'],
   [0.25, 'rgba(210,180,255,0.45)'],
@@ -291,6 +304,7 @@ const dustGeo = new THREE.BufferGeometry();
 dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
 dustGeo.setAttribute('color', new THREE.BufferAttribute(dustCol, 3));
 const dustMat = new THREE.PointsMaterial({
+  map: starTexture,
   size: 2.4, vertexColors: true, transparent: true, opacity: 0.85,
   depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
 });
@@ -330,6 +344,7 @@ const starGeo = new THREE.BufferGeometry();
 starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
 starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
 const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({
+  map: starTexture,
   size: 2.2, vertexColors: true, transparent: true, opacity: 0.7,
   depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
   fog: false,
@@ -356,6 +371,7 @@ const haloGeo = new THREE.BufferGeometry();
 haloGeo.setAttribute('position', new THREE.BufferAttribute(haloPos, 3));
 haloGeo.setAttribute('color', new THREE.BufferAttribute(haloCol, 3));
 const haloMat = new THREE.PointsMaterial({
+  map: starTexture,
   size: 1.9, vertexColors: true, transparent: true, opacity: 0.4,
   depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
   fog: false,
@@ -384,6 +400,7 @@ const rushGeo = new THREE.BufferGeometry();
 rushGeo.setAttribute('position', new THREE.BufferAttribute(rushPos, 3));
 rushGeo.setAttribute('color', new THREE.BufferAttribute(rushCol, 3));
 const rushMat = new THREE.PointsMaterial({
+  map: starTexture,
   size: 2.6, vertexColors: true, transparent: true, opacity: 0.5,
   depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
   fog: false,
@@ -416,7 +433,7 @@ function updateRush(dt) {
   }
   rushGeo.attributes.position.needsUpdate = true;
   rushGeo.attributes.color.needsUpdate = true;
-  rushMat.opacity = 0.30 + detailMix * 0.62;
+  rushMat.opacity = 0.28 + detailMix * 0.35;
 }
 
 // ---------- 相机轨道 ----------
@@ -459,6 +476,7 @@ let playing = false;
 function setPlaying(v) { playing = !!v; }
 
 const DETAIL_VIEW = { radius: DETAIL.radius, phi: DETAIL.phi, fov: DETAIL.fov };
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 function view() {
   if (preset === 'dust') return orbit.mode === 'detail' ? DUST_DETAIL : DUST_HOME;
   if (orbit.mode === 'detail') {
@@ -489,6 +507,7 @@ function setParams(patch) {
 function getParams() { return { ...params }; }
 
 function setMode(mode) {
+  if (mode === orbit.mode) return;
   orbit.mode = mode;
   const v = view();
   orbit.tRadius = v.radius;
@@ -496,11 +515,7 @@ function setMode(mode) {
   userTurn = 0;
   userPitch = 0;
   baseRadius = v.radius;
-  // 直接切到位：首帧就按目标模式渲染，不依赖逐帧过渡
-  detailMix = mode === 'detail' ? 1 : 0;
-  galaxyMat.uniforms.uDetail.value = detailMix;
-  camera.fov = v.fov;
-  camera.updateProjectionMatrix();
+  userHold = 0;
 }
 
 function setPreset(name) {
@@ -601,17 +616,28 @@ const TMP_C = new THREE.Color();
 const TMP_V = new THREE.Vector3();
 const TMP_V2 = new THREE.Vector3();
 const TMP_V3 = new THREE.Vector3();
+let lastFrame = -Infinity;
 
-function animate() {
+function animate(now = performance.now()) {
   requestAnimationFrame(animate);
+  if (softwareRenderer && now - lastFrame < 30) return;
+  lastFrame = now;
   const dt = Math.min(clock.getDelta(), 0.05);
-  const t = clock.elapsedTime;
+  if (document.hidden) return;
 
   const isDetail = orbit.mode === 'detail';
-  detailMix += ((isDetail ? 1 : 0) - detailMix) * 0.045;
+  const move = !reducedMotion.matches;
+  const ease = move ? (1 - Math.exp(-dt * 7)) : 1;
+  const targetMix = isDetail ? 1 : 0;
+  detailMix += (targetMix - detailMix) * ease;
+  const nextFov = view().fov;
+  if (Math.abs(camera.fov - nextFov) > 0.02) {
+    camera.fov += (nextFov - camera.fov) * ease;
+    camera.updateProjectionMatrix();
+  }
 
-  boost += ((playing ? 1.5 : 1) - boost) * 0.03;
-  galaxyMat.uniforms.uTime.value = t;
+  boost += ((playing ? 1.23 : 1) - boost) * 0.03;
+  if (move) galaxyMat.uniforms.uTime.value += dt;
   galaxyMat.uniforms.uBoost.value = boost;
   galaxyMat.uniforms.uDetail.value = detailMix;
 
@@ -627,7 +653,7 @@ function animate() {
   galaxyMat.uniforms.uCAccent.value.copy(palette.accent);
 
   // 自转：首页缓慢环绕；详情页几乎静止，只留极轻的漂移（太快会让人晕）
-  const spinK = params.spin;
+  const spinK = move ? params.spin : 0;
   const selfSpin = (isDetail ? (playing ? 0.0045 : 0.003) : (playing ? 0.05 : 0.022)) * spinK;
   galaxy.rotation.y += dt * selfSpin + orbit.spin * dt * 40;
   galaxy.rotation.x = 0.10 + detailMix * 0.04;
@@ -642,8 +668,8 @@ function animate() {
     if (userHold <= 0) orbit.tTheta += dt * 0.0025 * spinK;
   } else {
     // 微光尘埃预设保持构图稳定，避免尘云飘到列表文字上
-    orbit.tTheta += dt * (preset === 'dust' ? 0 : 0.02);
-    orbit.tPhi = view().phi + mouse.y * 0.06;
+    orbit.tTheta += dt * (move && preset !== 'dust' ? 0.02 : 0);
+    orbit.tPhi = view().phi + (move ? mouse.y * 0.06 : 0);
   }
 
   mouse.x += (mouse.tx - mouse.x) * 0.04;
@@ -653,7 +679,7 @@ function animate() {
   orbit.phi += (orbit.tPhi - orbit.phi) * 0.06;
   orbit.radius += (orbit.tRadius - orbit.radius) * 0.06;
 
-  const parallax = isDetail ? 0 : 1;
+  const parallax = isDetail || !move ? 0 : 1;
   const theta = orbit.theta + mouse.x * 0.09 * parallax;
   const phi = orbit.phi + mouse.y * 0.05 * parallax;
   const r = orbit.radius;
@@ -664,22 +690,21 @@ function animate() {
     r * Math.cos(phi) * Math.cos(theta)
   );
 
-  // 首页把视线目标向左偏一点，让星核落到列表右侧的空白区，不压歌名；
-  // 详情页 offset 归零，用 detailMix 平滑过渡，不会突然跳。
-  const lookOff = 130 * (1 - detailMix);
+  // 详情页让亮星核退到歌词右侧，并在视角过渡期间保持连续。
+  const lookOff = 130 + 40 * detailMix;
   TMP_V.copy(camera.position).multiplyScalar(-1).normalize();
   TMP_V2.set(0, 1, 0);
   TMP_V3.crossVectors(TMP_V, TMP_V2).normalize().multiplyScalar(-lookOff);
   camera.lookAt(TMP_V3);
 
-  coreSprite.material.opacity = 0.07 + detailMix * 0.10 + (playing ? 0.02 : 0);
-  coreSprite.scale.setScalar(300 + detailMix * 120);
+  coreSprite.material.opacity = 0.07 + detailMix * 0.05 + (playing ? 0.02 : 0);
+  coreSprite.scale.setScalar(300 + detailMix * 76);
   coreSprite.material.color.copy(palette.mid).lerp(WHITE, 0.55);
-  diskGlow.material.opacity = 0.10 + detailMix * 0.22;
+  diskGlow.material.opacity = 0.10 + detailMix * 0.11;
 
   // 远景星尘随主题色偏染，详情页提亮，铺满画面
   haloMat.color.copy(palette.mid).lerp(WHITE, 0.62);
-  haloMat.opacity = 0.14 + detailMix * 0.32;
+  haloMat.opacity = 0.14 + detailMix * 0.24;
 
   const cloudK = (0.5 + detailMix * 0.5) * (playing ? 1.12 : 1) * params.cloud;
   for (let i = 0; i < nebulaClouds.length; i++) {
@@ -694,8 +719,11 @@ function animate() {
   dustCloud.material.color.copy(palette.mid).lerp(WHITE, 0.25);
   dustCloud.material.opacity = 0.26 + detailMix * 0.12;
 
-  updateRush(dt);
+  if (move) updateRush(dt);
+  else rushMat.opacity = 0;
 
   renderer.render(scene, camera);
+  if (!softwareRenderer) drawMiniGlass(renderer, now);
 }
 animate();
+window.dispatchEvent(new Event('galaxy-ready'));

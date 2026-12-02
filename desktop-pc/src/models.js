@@ -55,6 +55,10 @@ function songKey(song) {
 
 function variantKey(v) { return v.source + ':' + v.sourceId; }
 
+function recordingKey(song) {
+  return JSON.stringify([songKey(song), ...song.variants.map(variantKey).sort()]);
+}
+
 function variant(song, sourceName) {
   if (!sourceName) return null;
   return song.variants.find(v => v.source === sourceName) || null;
@@ -137,7 +141,7 @@ function songFromJson(o) {
 }
 
 module.exports = {
-  makeSong, makeVariant, songKey, variantKey, variant, withVariant, preferSource,
+  makeSong, makeVariant, songKey, recordingKey, variantKey, variant, withVariant, preferSource,
   variantSupports, musicInfo, providerLabel, normalizeIdentity,
   songToJson, songFromJson,
 };
