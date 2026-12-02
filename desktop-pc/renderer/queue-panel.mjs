@@ -1,3 +1,5 @@
+import { coverArt } from './cover-art.mjs';
+
 const geometry = 'http://www.w3.org/2000/svg';
 
 export function bindQueuePanel({ play, remove, move }) {
@@ -26,7 +28,10 @@ export function bindQueuePanel({ play, remove, move }) {
         const artist = document.createElement('span');
         artist.className = 'queue-artist';
         artist.textContent = song.artist;
-        seek.append(title, artist);
+        const text = document.createElement('span');
+        text.className = 'queue-track-text';
+        text.append(title, artist);
+        seek.append(coverArt(song.coverUrl, 'queue-cover'), text);
         const erase = document.createElement('button');
         erase.type = 'button';
         erase.className = 'queue-erase icon-btn';

@@ -8,6 +8,8 @@ import { bindQueuePanel } from './queue-panel.mjs';
 import { bindSettingsPages } from './settings-pages.mjs';
 import { bindGlassPreferences } from './glass-preferences.mjs';
 import { bindUpdateSettings } from './update-settings.mjs';
+import { coverArt } from './cover-art.mjs';
+import { bindCoverStack } from './cover-stack.mjs';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -95,7 +97,7 @@ $('#ap-follow').onclick = () => {
 const SKEY = 'lunaxy.galaxy.params.v1';
 const GAL_DEFAULTS = {
   spin: 1, flow: 1, rush: 1, density: 1, bright: 1, size: 1,
-  dist: 660, tilt: 0.42, cloud: 1, detailStyle: 'spiral',
+  dist: 660, tilt: 0.42, cloud: 1, detailStyle: 'diffuse',
 };
 const STUDIO_ROWS = [
   { k: 'spin', label: '自转速度', min: 0, max: 3, step: 0.05, fmt: (v) => v.toFixed(2) + '×' },
@@ -308,7 +310,7 @@ function syncStudio() {
 }
 
 function applyDetailStyle() {
-  const style = studioParams.detailStyle === 'diffuse' ? 'diffuse' : 'spiral';
+  const style = studioParams.detailStyle === 'spiral' ? 'spiral' : GAL_DEFAULTS.detailStyle;
   sceneSelect.value = style;
   $('#nowplaying').dataset.galaxyStyle = style;
   galaxy().setParams({ detailStyle: style });
@@ -670,10 +672,16 @@ function highlightPlaying() {
     row.classList.toggle('pending', current && !!state.playback?.pending);
   }
   queuePanel.render(state.queue, state.index, state.playback?.pending === true);
+  coverStack.render(state.queue, state.index);
 }
 
+function playQueueIndex(index) {
+  if (state.index !== index || !state.currentResult) playFrom(state.queue, index);
+}
+
+const coverStack = bindCoverStack($('#cover-stack'), playQueueIndex, motionPreference);
 const queuePanel = bindQueuePanel({
-  play(index) { if (state.index !== index || !state.currentResult) playFrom(state.queue, index); },
+  play: playQueueIndex,
   remove: removeFromQueue,
   move(from, to) {
     const result = moveQueueItem(state.queue, state.index, from, to);
@@ -1073,6 +1081,7 @@ function openDetail(event) {
   closeSearch();
   playerPanels.close({ reverse: false });
   state.detailOpen = true;
+  coverStack.setActive(true);
   npEl.inert = false;
   npEl.classList.add('open');
   npEl.setAttribute('aria-hidden', 'false');
@@ -1092,6 +1101,7 @@ function closeDetail() {
   playerPanels.close({ reverse: false });
   settingsPages.close();
   state.detailOpen = false;
+  coverStack.setActive(false);
   npEl.classList.remove('open', 'dragging');
   npEl.setAttribute('aria-hidden', 'true');
   npEl.inert = true;
@@ -1350,14 +1360,24 @@ async function renderPlaylists() {
   grid.innerHTML = '';
   if (!list.length) grid.innerHTML = '<div class="status-line">还没有歌单。粘贴四平台歌单分享链接导入，或导入 .lunaxyplaylist 文件。</div>';
   list.forEach((p, i) => {
-    const card = document.createElement('div');
+    const card = document.createElement('article');
     card.className = 'pl-card';
     card.style.animationDelay = Math.min(i * 40, 600) + 'ms';
-    card.innerHTML = `
-      <div class="pl-name">${escapeHtml(p.name)}</div>
-      <div class="pl-meta"><span>${p.count} 首 · ${{ wy: '网易', tx: 'QQ', kw: '酷我', kg: '酷狗', lunaxy: 'Lunaxy' }[p.source] || p.source}</span>
-      <span class="pl-del" title="删除">✕</span></div>`;
-    card.onclick = async () => {
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'pl-open';
+    const text = document.createElement('span');
+    text.className = 'pl-text';
+    const name = document.createElement('span');
+    name.className = 'pl-name';
+    name.textContent = p.name;
+    const meta = document.createElement('span');
+    meta.className = 'pl-meta';
+    const source = { wy: '网易', tx: 'QQ', kw: '酷我', kg: '酷狗', lunaxy: 'Lunaxy' }[p.source] || p.source;
+    meta.textContent = `${p.count} 首` + (source ? ` · ${source}` : '');
+    text.append(name, meta);
+    open.append(text, coverArt(p.coverUrl, 'pl-cover'));
+    open.onclick = async () => {
       const detail = await api.playlists.get(p.id);
       if (!detail) return;
       grid.classList.add('hidden');
@@ -1365,11 +1385,17 @@ async function renderPlaylists() {
       $('#playlist-name').textContent = detail.name + ' · ' + detail.songs.length + ' 首';
       renderSongs(detail.songs, $('#playlist-songs'));
     };
-    card.querySelector('.pl-del').onclick = async (e) => {
-      e.stopPropagation();
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'pl-del icon-btn';
+    remove.setAttribute('aria-label', '删除歌单 ' + p.name);
+    remove.title = '删除歌单';
+    remove.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>';
+    remove.onclick = async () => {
       await api.playlists.remove(p.id);
       renderPlaylists();
     };
+    card.append(open, remove);
     grid.appendChild(card);
   });
 }

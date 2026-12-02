@@ -20,8 +20,12 @@ test('the lyric plane uses the galaxy center and homogeneous perspective', async
 test('drag updates only camera angles and clamps pitch', async () => {
   const { turnCamera } = await import('../renderer/galaxy-view.mjs');
   const orbit = { tTheta: 1, tPhi: .4, tRadius: 660, spin: .003 };
-  turnCamera(orbit, 100, -1000);
+  turnCamera(orbit, 100, -50);
   assert.ok(Math.abs(orbit.tTheta - .58) < 1e-9);
+  assert.ok(orbit.tPhi < .4);
+  turnCamera(orbit, 0, -1000);
+  assert.equal(orbit.tPhi, -.35);
+  turnCamera(orbit, 0, 1000);
   assert.equal(orbit.tPhi, 1.32);
   assert.equal(orbit.tRadius, 660);
   assert.equal(orbit.spin, .003);

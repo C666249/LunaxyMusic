@@ -1,6 +1,6 @@
 export function turnCamera(orbit, dx, dy) {
   orbit.tTheta -= dx * .0042;
-  orbit.tPhi = Math.max(-.35, Math.min(1.32, orbit.tPhi - dy * .0032));
+  orbit.tPhi = Math.max(-.35, Math.min(1.32, orbit.tPhi + dy * .0032));
 }
 
 // CSS receives the same homogeneous coordinates as WebGL, with a top-left Y axis.

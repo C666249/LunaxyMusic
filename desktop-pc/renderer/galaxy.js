@@ -471,8 +471,8 @@ const rush = new THREE.Points(rushGeo, rushMat);
 rush.frustumCulled = false;
 camera.add(rush);
 
-function updateRush(dt) {
-  const base = 78 * params.rush;
+function updateRush(dt, speed) {
+  const base = 78 * speed;
   if (base <= 0.01) { rushMat.opacity = 0; return; }
   const col = TMP_C.copy(palette.in).lerp(palette.mid, 0.55).lerp(palette.out, 0.18);
   for (let i = 0; i < RUSH_COUNT; i++) {
@@ -522,7 +522,7 @@ const PARAM_DEFAULTS = {
   dist: 660,     // 详情页相机距离
   tilt: 0.42,    // 详情页视线倾角
   cloud: 1,      // 星云浓度倍率
-  detailStyle: 'spiral',
+  detailStyle: 'diffuse',
 };
 const params = { ...PARAM_DEFAULTS };
 
@@ -547,17 +547,17 @@ function view() {
   return preset === 'dust' ? DUST_HOME : HOME;
 }
 
-function applyUniforms() {
-  galaxyMat.uniforms.uFlow.value = params.flow;
-  galaxyMat.uniforms.uBright.value = params.bright;
-  galaxyMat.uniforms.uSize.value = params.size;
-  galaxyMat.uniforms.uDensity.value = params.density;
+function applyUniforms(settings) {
+  galaxyMat.uniforms.uFlow.value = settings.flow;
+  galaxyMat.uniforms.uBright.value = settings.bright;
+  galaxyMat.uniforms.uSize.value = settings.size;
+  galaxyMat.uniforms.uDensity.value = settings.density;
 }
 
 function setParams(patch) {
   Object.assign(params, patch);
-  applyUniforms();
   if (orbit.mode === 'detail') {
+    applyUniforms(params);
     if ('dist' in patch) orbit.tRadius = params.dist;
     if ('tilt' in patch) orbit.tPhi = params.tilt;
   }
@@ -566,6 +566,9 @@ function setParams(patch) {
 
 function getParams() { return { ...params }; }
 
+let homeTheta = orbit.theta;
+let homeRotation = galaxy.rotation.y;
+
 function setMode(mode) {
   if (mode === orbit.mode) return;
   orbit.mode = mode;
@@ -573,6 +576,9 @@ function setMode(mode) {
   orbit.tRadius = v.radius;
   orbit.tPhi = v.phi;
   if (mode === 'detail') {
+    applyUniforms(params);
+    homeTheta = orbit.theta;
+    homeRotation = galaxy.rotation.y;
     orbit.tTheta = orbit.theta;
     detailTheta = orbit.theta;
     detailPhi = v.phi;
@@ -580,6 +586,10 @@ function setMode(mode) {
     lyricNormal.set(Math.cos(detailPhi) * Math.sin(detailTheta), Math.sin(detailPhi), Math.cos(detailPhi) * Math.cos(detailTheta));
     lyricRight.set(Math.cos(detailTheta), 0, -Math.sin(detailTheta));
     lyricDown.crossVectors(lyricRight, lyricNormal);
+  } else {
+    applyUniforms(PARAM_DEFAULTS);
+    orbit.theta = orbit.tTheta = homeTheta;
+    galaxy.rotation.y = homeRotation;
   }
 }
 
@@ -701,6 +711,7 @@ function animate(now = performance.now()) {
   if (document.hidden) return;
 
   const isDetail = orbit.mode === 'detail';
+  const settings = isDetail ? params : PARAM_DEFAULTS;
   const diffuse = isDetail && params.detailStyle === 'diffuse';
   const spiral = !diffuse && (isDetail || preset === 'spiral');
   galaxy.visible = coreSprite.visible = diskGlow.visible = spiral;
@@ -733,7 +744,7 @@ function animate(now = performance.now()) {
   galaxyMat.uniforms.uCAccent.value.copy(palette.accent);
 
   // Detail rotation is independent of playback and camera interaction.
-  const spinK = move ? params.spin : 0;
+  const spinK = move ? settings.spin : 0;
   const detailSpin = diffuse ? .012 : .003;
   currentSpinRate = (isDetail ? detailSpin : (playing ? .05 : .022)) * spinK;
   galaxy.rotation.y += dt * currentSpinRate;
@@ -777,7 +788,7 @@ function animate(now = performance.now()) {
   );
 
   // The detail camera looks at the shared center. Retain the home composition.
-  const lookOff = isDetail ? 0 : 130 * (1 - detailMix);
+  const lookOff = isDetail ? 0 : 130;
   TMP_V.copy(camera.position).multiplyScalar(-1).normalize();
   TMP_V2.set(0, 1, 0);
   TMP_V3.crossVectors(TMP_V, TMP_V2).normalize().multiplyScalar(-lookOff);
@@ -793,7 +804,7 @@ function animate(now = performance.now()) {
   haloMat.color.copy(palette.mid).lerp(WHITE, 0.62);
   haloMat.opacity = 0.14 + detailMix * 0.24;
 
-  const cloudK = (diffuse ? .19 : 0.5 + detailMix * 0.5) * (playing ? 1.12 : 1) * params.cloud;
+  const cloudK = (diffuse ? .19 : 0.5 + detailMix * 0.5) * (playing ? 1.12 : 1) * settings.cloud;
   for (let i = 0; i < nebulaClouds.length; i++) {
     const sp = nebulaClouds[i];
     sp.material.opacity = sp.userData.base * cloudK;
@@ -806,7 +817,7 @@ function animate(now = performance.now()) {
   dustCloud.material.color.copy(palette.mid).lerp(WHITE, 0.25);
   dustCloud.material.opacity = 0.26 + detailMix * 0.12;
 
-  if (move) updateRush(dt);
+  if (move) updateRush(dt, settings.rush);
   else rushMat.opacity = 0;
 
   renderer.render(scene, camera);

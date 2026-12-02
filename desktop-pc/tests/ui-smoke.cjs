@@ -78,6 +78,11 @@ function mockScript() {
     markPlayback: async () => {},
     settings: { get: async () => ({ quality:'128k' }) },
     favorites: { is: async () => false, toggle: async () => true },
+    playlists: {
+      list: async () => [{ id:'a', name:'我的歌单', count:3, source:'wy', coverUrl:${JSON.stringify(cover)} },
+        { id:'b', name:'夜航歌单', count:1, source:'tx' }, { id:'c', name:'收藏选集', count:1, source:'wy' }],
+      get: async () => ({ name:'我的歌单', songs:${JSON.stringify(songs)} })
+    },
     matrix: { status: async () => ({ compact:'矩阵 V4 · 本地验证' }) },
     updates: {
       info: async () => ({ version:'1.3.0', type:'portable' }),
@@ -189,6 +194,15 @@ async function run() {
     await win.loadURL('http://127.0.0.1:' + server.address().port + '/');
     await until('!!window.__galaxy && !!window.__np');
     await until('document.querySelector("img.tb-logo")?.naturalWidth > 0');
+    await click(...await point('[data-page=playlists]'));
+    await until('document.querySelectorAll(".pl-card").length === 3 && document.querySelector(".pl-cover img")?.naturalWidth > 0');
+    const cards = await js('[...document.querySelectorAll(".pl-card")].map(el => ({ x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth }))');
+    assert.equal(cards[0].y, cards[1].y);
+    assert.ok(cards[1].x > cards[0].x && cards[2].y > cards[1].y && cards[0].width > 300);
+    await screenshot(win, 'playlist-cards');
+    await click(...await point('.pl-open'));
+    await until('!document.querySelector("#playlist-detail").classList.contains("hidden") && document.querySelectorAll("#playlist-songs .song-row").length === 3');
+    await click(...await point('[data-page=search]'));
     assert.equal(await js('document.querySelector(".hero-header").contains(document.querySelector("#search-input"))'), true);
     const [titleY, searchY] = await js('[".hero h1","#search-input"].map(s=>{ const r=document.querySelector(s).getBoundingClientRect();return r.top+r.height/2;})');
     assert.ok(Math.abs(titleY - searchY) < 15);
@@ -198,16 +212,16 @@ async function run() {
     assert.equal(await js('localStorage.getItem("lunaxy.searchHistory.v1")'), '["夜航"]');
     await click(...await point('.hs-query'));
     await until('window.lastSearch === "夜航"');
-    await until('document.querySelectorAll(".song-row").length === 3');
-    await click(...await point('.song-row:nth-child(1) .song-dur'));
-    await until('document.querySelector("audio").currentTime > 0.05 && document.querySelector(".song-row:nth-child(1)").classList.contains("playing")');
-    await click(...await point('.song-row:nth-child(2) .song-dur'));
-    await until('document.querySelector("audio").currentSrc.endsWith("track=b") && document.querySelector("audio").duration === 45 && document.querySelector(".song-row:nth-child(2)").classList.contains("playing")');
+    await until('document.querySelectorAll("#results .song-row").length === 3');
+    await click(...await point('#results .song-row:nth-child(1) .song-dur'));
+    await until('document.querySelector("audio").currentTime > 0.05 && document.querySelector("#results .song-row:nth-child(1)").classList.contains("playing")');
+    await click(...await point('#results .song-row:nth-child(2) .song-dur'));
+    await until('document.querySelector("audio").currentSrc.endsWith("track=b") && document.querySelector("audio").duration === 45 && document.querySelector("#results .song-row:nth-child(2)").classList.contains("playing")');
     await screenshot(win, 'discover');
-    await click(...await point('.song-row:nth-child(3) .song-dur'));
+    await click(...await point('#results .song-row:nth-child(3) .song-dur'));
     await until('document.querySelector("#playerbar").dataset.playback === "error" && document.querySelector("audio").paused && !document.querySelector("audio").hasAttribute("src")');
-    await click(...await point('.song-row:nth-child(2) .song-dur'));
-    await until('document.querySelector(".song-row:nth-child(2)").classList.contains("playing")');
+    await click(...await point('#results .song-row:nth-child(2) .song-dur'));
+    await until('document.querySelector("#results .song-row:nth-child(2)").classList.contains("playing")');
 
     const renderMode = await js('document.querySelector("#galaxy").dataset.renderer');
     if (process.env.LUNAXY_TEST_SOFTWARE_GPU && !process.env.LUNAXY_TEST_GLASS_GPU) assert.equal(renderMode, 'software');
@@ -288,6 +302,7 @@ async function run() {
     const contextsBeforeDetail = await js('window.detailPerf.contexts');
     await click(...await point('#btn-open-np'));
     await until('document.querySelector("#nowplaying").classList.contains("open") && !!document.querySelector(".np-word")');
+    await until('window.__galaxy.getDebug().diffuse');
     // The pointer must stay at its actual click position inside the bottom reveal band.
     await delay(400);
     const entry = await js('window.detailPerf');
@@ -308,6 +323,7 @@ async function run() {
     await click(...studio);
     await settledPanel('settings-subpanel');
     assert.equal(await js('document.querySelector("#settings-subpanel").classList.contains("detail-studio")'), true);
+    assert.equal(await js('document.querySelector(".st-scene select").value'), 'diffuse');
     await js(`(() => {
       const select = document.querySelector('.st-scene select');
       select.value = 'diffuse';
@@ -331,15 +347,31 @@ async function run() {
     })()`);
     assert.equal(rotated.spinRate, initialOrbit.spinRate);
     assert.ok(Math.abs(rotated.cameraTarget[0] - initialOrbit.cameraTarget[0]) > .5);
+    assert.ok(rotated.cameraTarget[1] > initialOrbit.cameraTarget[1]);
     assert.ok(Math.abs(rotated.center[0]) < .01 && Math.abs(rotated.center[1]) < .01);
     assert.notEqual(rotated.perspective, 0);
     await screenshot(win, 'diffuse-starfield-orbit');
     await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 640, y: 390, deltaX: 0, deltaY: -220 });
     await until(`window.__galaxy.getDebug().cameraTarget[2] < ${rotated.cameraTarget[2]}`);
     assert.equal(await js('window.__galaxy.getDebug().spinRate'), initialOrbit.spinRate);
+    const zoomed = await js('window.__galaxy.getDebug().cameraTarget[2]');
+    await until('getComputedStyle(document.querySelector(".cover-stack-track")).opacity === "0"');
+    await move(1272, 383);
+    await until('getComputedStyle(document.querySelector(".cover-stack-track")).opacity === "1"');
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 1272, y: 383, deltaX: 0, deltaY: 135 });
+    await until('document.querySelector("#cover-stack").dataset.index === "1"');
+    assert.equal(await js('window.__galaxy.getDebug().cameraTarget[2]'), zoomed);
+    await until('document.querySelector(".cover-stack-card.centered img")?.naturalWidth > 0');
+    await screenshot(win, 'queue-cover-stack');
+    await click(...await point('.cover-stack-card.centered'));
+    await until('document.querySelector("audio").currentSrc.endsWith("track=b") && document.querySelector(".cover-stack-card.centered").getAttribute("aria-current") === "true"');
+    await move(640, 380);
+    await until('getComputedStyle(document.querySelector(".cover-stack-track")).opacity === "0"');
     await move(...await point('#mini-queue'));
     await click(...await point('#mini-queue'));
     await settledPanel('queue-panel');
+    assert.ok(await js('document.querySelector("#queue-panel").offsetWidth >= 500'));
+    await until('document.querySelector(".queue-cover img")?.naturalWidth > 0');
     assert.deepEqual(await queueTitles(), ['星光慢下来', '云层之下']);
     await click(...await point('.queue-row:nth-child(2) .queue-play'));
     await until('document.querySelector("audio").currentSrc.endsWith("track=b") && !document.querySelector("audio").paused');
@@ -374,8 +406,11 @@ async function run() {
     await click(...await point('#mini-play'));
     await until('!document.querySelector("audio").paused');
     await move(...back);
+    await js('window.__galaxy.setParams({bright:.6})');
+    assert.equal(await js('window.__galaxy.getDebug().uBright'), .6);
     await click(...back);
     await until('!document.querySelector("#nowplaying").classList.contains("open") && !document.querySelector("#app").inert');
+    await until('!window.__galaxy.getDebug().diffuse && window.__galaxy.getDebug().uBright === 1');
     assert.deepEqual(errors.filter(error => /Uncaught|Mini player glass unavailable|WebGLProgram|INVALID_OPERATION/i.test(error)), []);
     console.log('Electron smoke passed: playback, queue, hover previews, glass settings, in-app updates and synchronized progress (' + renderMode + ').');
   } finally {

@@ -34,6 +34,7 @@ class Store {
   listPlaylists() {
     return this.data.playlists.map(p => ({
       id: p.id, name: p.name, source: p.source, count: p.songs.length, addedAt: p.addedAt,
+      coverUrl: p.songs[0]?.coverUrl || '',
     }));
   }
 
