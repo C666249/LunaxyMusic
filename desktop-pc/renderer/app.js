@@ -693,8 +693,11 @@ const queuePanel = bindQueuePanel({
 const settingsPages = bindSettingsPages($('#settings-panel'), $('#settings-subpanel'), motionPreference, $('#np-studio'));
 const playerPanels = bindPlayerPanels({
   containsSettingsPage: settingsPages.contains,
+  afterOpen(panel) {
+    if (panel.id === 'queue-panel') queuePanel.reveal();
+  },
   afterClose(panel) {
-    if (panel.id === 'queue-panel') queuePanel.cancel();
+    if (panel.id === 'queue-panel') queuePanel.close();
     else settingsPages.close();
   },
 });

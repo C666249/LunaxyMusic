@@ -6,13 +6,42 @@ export function bindQueuePanel({ play, remove, move }) {
   const panel = document.querySelector('#queue-panel');
   const list = document.querySelector('#queue-list');
   const drop = document.querySelector('#queue-drop');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let entrance = [];
   let lastQueue = null;
   let gesture = null;
   let suppressClickUntil = 0;
 
+  function stopEntrance() {
+    for (const animation of entrance) animation.cancel();
+    entrance = [];
+  }
+
+  function reveal() {
+    stopEntrance();
+    if (reduced.matches) return;
+    const top = list.scrollTop;
+    const bottom = top + list.clientHeight;
+    const visible = [];
+    for (const row of list.children) {
+      if (row.offsetTop >= bottom) break;
+      if (row.offsetTop + row.offsetHeight > top) visible.push(row);
+    }
+    entrance = visible.map((row, index) => row.animate([
+      { opacity: 0, transform: 'translateY(12px)' },
+      { opacity: getComputedStyle(row).opacity, transform: 'none' },
+    ], {
+      delay: 45 + index * 24,
+      duration: 285,
+      fill: 'backwards',
+      easing: 'cubic-bezier(.16, 1, .3, 1)',
+    }));
+  }
+
   function render(queue, current, pending) {
     if (queue !== lastQueue) {
       cancel();
+      stopEntrance();
       lastQueue = queue;
       const fragment = document.createDocumentFragment();
       queue.forEach((song, index) => {
@@ -156,5 +185,5 @@ export function bindQueuePanel({ play, remove, move }) {
     if (event.target.closest('.queue-erase')) removeAndFocus(index);
     else if (event.target.closest('.queue-play')) play(index);
   });
-  return { render, cancel };
+  return { render, reveal, close() { cancel(); stopEntrance(); } };
 }

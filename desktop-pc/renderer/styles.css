@@ -885,7 +885,12 @@ body[data-open-player-panel] #nowplaying.open .np-bottombar {
 #queue-count { color: var(--text-dim); font-weight: 400; font-size: 11px; margin-left: 4px; }
 .queue-sheet { width: min(360px, calc(100vw - 24px)); }
 body:has(#nowplaying.open) .queue-sheet { width: min(510px, calc(100vw - 24px)); }
-.queue-list { list-style: none; max-height: min(340px, 53vh); overflow: auto; min-height: 0; scrollbar-width: thin; }
+.queue-list { position: relative; list-style: none; max-height: min(340px, 53vh); overflow: auto; min-height: 0; }
+.queue-list::-webkit-scrollbar { width: 6px; background: transparent; }
+.queue-list::-webkit-scrollbar-track { background: transparent; border: 0; }
+.queue-list::-webkit-scrollbar-thumb { background: rgba(213,211,241,.25); border: 0; border-radius: 999px; }
+.queue-list::-webkit-scrollbar-thumb:hover { background: rgba(213,211,241,.44); }
+.queue-list::-webkit-scrollbar-button { display: none; }
 .queue-row {
   display: flex; align-items: center; position: relative; gap: 4px; min-height: 42px;
   padding: 0 5px; border-radius: 10px;

@@ -1,6 +1,6 @@
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
-export function bindPlayerPanels({ afterClose, containsSettingsPage }) {
+export function bindPlayerPanels({ afterOpen, afterClose, containsSettingsPage }) {
   let active = null;
   let motion = null;
 
@@ -67,6 +67,7 @@ export function bindPlayerPanels({ afterClose, containsSettingsPage }) {
       motion = panel.animate([anchorFrame(panel, anchor), { transform: 'none', opacity: 1 }],
         { duration: 475, easing: 'cubic-bezier(.16, 1, .3, 1)' });
     }
+    afterOpen(panel);
     panel.querySelector('[data-close-player-panel]').focus({ preventScroll: true });
   }
 
