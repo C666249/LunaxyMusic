@@ -28,6 +28,7 @@ const state = {
 const audio = $('#audio');
 const galaxy = () => window.__galaxy || {
   setPlaying() {}, setMode() {}, orbitBy() {}, zoom() {}, setPreset() {}, setTheme() {},
+  setParams() {}, getParams() { return {}; },
 };
 
 // ---------- 外观：背景星河预设 + 跟随封面配色 ----------
@@ -93,6 +94,118 @@ $('#ap-follow').onclick = () => {
   applyAppearance();
   const cur = $('#pb-cover').getAttribute('src');
   if (appearance.follow && cur) refreshCoverColor(cur);
+};
+
+// ---------- 星河控制室：每个滑块都直接改 galaxy 的 shader uniform / 相机 ----------
+const SKEY = 'lunaxy.galaxy.params.v1';
+const GAL_DEFAULTS = {
+  spin: 1, flow: 1, rush: 1, density: 1, bright: 1, size: 1,
+  dist: 660, tilt: 0.42, cloud: 1,
+};
+const STUDIO_ROWS = [
+  { k: 'spin', label: '自转速度', min: 0, max: 3, step: 0.05, fmt: (v) => v.toFixed(2) + '×' },
+  { k: 'flow', label: '扩散速度', min: 0, max: 3, step: 0.05, fmt: (v) => v.toFixed(2) + '×' },
+  { k: 'rush', label: '迎面流速', min: 0, max: 3, step: 0.05, fmt: (v) => v.toFixed(2) + '×' },
+  { k: 'density', label: '粒子密度', min: 0.15, max: 1, step: 0.01, fmt: (v) => Math.round(v * 100) + '%' },
+  { k: 'bright', label: '亮度', min: 0.3, max: 2, step: 0.02, fmt: (v) => v.toFixed(2) },
+  { k: 'size', label: '粒子大小', min: 0.5, max: 2, step: 0.02, fmt: (v) => v.toFixed(2) },
+  { k: 'dist', label: '详情视距', min: 320, max: 1100, step: 10, fmt: (v) => v.toFixed(0) },
+  { k: 'tilt', label: '视线倾角', min: 0, max: 1.2, step: 0.01, fmt: (v) => v.toFixed(2) },
+  { k: 'cloud', label: '星云浓度', min: 0, max: 2, step: 0.02, fmt: (v) => v.toFixed(2) },
+];
+
+let studioParams = {};
+try { studioParams = JSON.parse(localStorage.getItem(SKEY) || '{}') || {}; } catch { studioParams = {}; }
+
+const studioEl = $('#studio');
+const stBody = $('#st-body');
+const stState = $('#st-state');
+const stInputs = new Map();
+const stVals = new Map();
+
+function paintRow(row, input, v) {
+  stVals.get(row.k).textContent = row.fmt(v);
+  const p = ((v - row.min) / (row.max - row.min)) * 100;
+  input.style.background =
+    `linear-gradient(90deg, rgba(146,124,255,.9) 0%, rgba(104,198,255,.9) ${p}%, rgba(255,255,255,.13) ${p}%, rgba(255,255,255,.13) 100%)`;
+}
+
+for (const row of STUDIO_ROWS) {
+  const el = document.createElement('div');
+  el.className = 'st-row';
+  const head = document.createElement('div');
+  head.className = 'st-label';
+  const name = document.createElement('span');
+  name.textContent = row.label;
+  const val = document.createElement('span');
+  val.className = 'st-val';
+  head.append(name, val);
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.className = 'st-range';
+  input.min = row.min; input.max = row.max; input.step = row.step;
+  el.append(head, input);
+  stBody.append(el);
+  stInputs.set(row.k, input);
+  stVals.set(row.k, val);
+
+  input.addEventListener('input', () => {
+    const v = Number(input.value);
+    studioParams[row.k] = v;
+    galaxy().setParams({ [row.k]: v });
+    paintRow(row, input, v);
+    saveStudioSoon();
+  });
+}
+
+let studioSaveTimer = 0;
+function saveStudioSoon() {
+  clearTimeout(studioSaveTimer);
+  stState.textContent = '调整中…';
+  stState.classList.remove('flash');
+  studioSaveTimer = setTimeout(() => {
+    try { localStorage.setItem(SKEY, JSON.stringify(studioParams)); } catch {}
+    stState.textContent = '已保存';
+    stState.classList.add('flash');
+    setTimeout(() => stState.classList.remove('flash'), 1000);
+  }, 320);
+}
+
+function syncStudio() {
+  if (!galaxy().setParams) return;
+  const s = { ...GAL_DEFAULTS, ...studioParams };
+  galaxy().setParams(s);
+  for (const row of STUDIO_ROWS) {
+    const input = stInputs.get(row.k);
+    if (!input) continue;
+    input.value = s[row.k];
+    paintRow(row, input, s[row.k]);
+  }
+}
+
+function openStudio() {
+  studioEl.classList.add('open');
+  studioEl.setAttribute('aria-hidden', 'false');
+  $('#btn-studio').classList.add('on');
+}
+function closeStudio() {
+  studioEl.classList.remove('open');
+  studioEl.setAttribute('aria-hidden', 'true');
+  $('#btn-studio').classList.remove('on');
+}
+$('#btn-studio').onclick = (e) => {
+  e.stopPropagation();
+  if (studioEl.classList.contains('open')) closeStudio(); else openStudio();
+};
+$('#st-close').onclick = (e) => { e.stopPropagation(); closeStudio(); };
+studioEl.addEventListener('click', (e) => e.stopPropagation());
+document.addEventListener('click', () => closeStudio());
+
+$('#st-reset').onclick = (e) => {
+  e.stopPropagation();
+  studioParams = { ...GAL_DEFAULTS };
+  syncStudio();
+  saveStudioSoon();
 };
 
 // ---------- 标题栏 ----------
@@ -503,10 +616,12 @@ function handlePlaybackError(e) {
 }
 
 function setPlayUI(playing) {
-  const icon = $('#play-icon');
-  if (icon) icon.setAttribute('href', playing ? '#i-pause' : '#i-play');
-  $('#btn-play').classList.toggle('playing', playing);
-  // 迷你条播放键走 CSS path 形变，不需要换图标
+  // 主播放键与迷你条共用同一套 CSS path 形变，不需要换图标
+  const big = $('#btn-play');
+  if (big) {
+    big.classList.toggle('playing', playing);
+    big.setAttribute('aria-label', playing ? '暂停' : '播放');
+  }
   $('#mini-play').classList.toggle('playing', playing);
   $('#mini-play').setAttribute('aria-label', playing ? '暂停' : '播放');
   galaxy().setPlaying(playing);
@@ -649,6 +764,19 @@ function toast(msg) {
 const npEl = $('#nowplaying');
 let uiIdleTimer = null;
 
+let npSyncTimer = 0;
+function syncDetailModeToGalaxy() {
+  // three 模块可能还没加载完（首屏立刻点开详情）：等它出现后再补切一次
+  if (window.__galaxy) { window.__galaxy.setMode('detail'); return; }
+  clearInterval(npSyncTimer);
+  npSyncTimer = setInterval(() => {
+    if (!window.__galaxy) return;
+    clearInterval(npSyncTimer);
+    if (state.detailOpen) window.__galaxy.setMode('detail');
+  }, 120);
+  setTimeout(() => clearInterval(npSyncTimer), 8000);
+}
+
 function openDetail() {
   if (state.detailOpen) return;
   state.detailOpen = true;
@@ -656,6 +784,7 @@ function openDetail() {
   npEl.setAttribute('aria-hidden', 'false');
   $('#app').classList.add('dimmed');
   galaxy().setMode('detail');
+  syncDetailModeToGalaxy();
   wakeUi();
   if (state.lyrics) syncLyrics(audio.currentTime, true);
 }
@@ -691,7 +820,10 @@ $('#btn-open-np').onclick = openDetail;
 $('#btn-lyrics').onclick = openDetail;
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.detailOpen) closeDetail();
+  if (e.key !== 'Escape') return;
+  // 控制室优先关闭，再退详情页
+  if (studioEl.classList.contains('open')) { closeStudio(); return; }
+  if (state.detailOpen) closeDetail();
 });
 
 // 详情页拖动旋转 / 滚轮缩放
@@ -891,7 +1023,8 @@ $('#matrix-reset').onclick = async () => {
 // ---------- 初始化 ----------
 placeNavPill(false);
 applyAppearance();
-window.addEventListener('load', applyAppearance);
+syncStudio();
+window.addEventListener('load', () => { applyAppearance(); syncStudio(); });
 window.addEventListener('resize', () => placeNavPill(false));
 api.matrix.status().then(s => { $('#tb-matrix').textContent = s.compact; }).catch(() => {});
 

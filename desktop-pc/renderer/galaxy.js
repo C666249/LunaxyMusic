@@ -35,13 +35,16 @@ const paletteTarget = {
 };
 
 // ---------- 螺旋星系粒子 ----------
-const GALAXY_COUNT = 32000;
-const RADIUS = 470;
+const GALAXY_COUNT = 46000;
+const RADIUS = 520;
 const ARMS = 3;
 const positions = new Float32Array(GALAXY_COUNT * 3);
 const mixArr = new Float32Array(GALAXY_COUNT);      // 0=核心 1=外缘
 const brightArr = new Float32Array(GALAXY_COUNT);
 const accentArr = new Float32Array(GALAXY_COUNT);
+const phaseArr = new Float32Array(GALAXY_COUNT);   // 扩散相位
+const randArr = new Float32Array(GALAXY_COUNT);    // 密度裁切用的随机数
+const pushArr = new Float32Array(GALAXY_COUNT);    // 向外扩散的权重
 const sizes = new Float32Array(GALAXY_COUNT);
 
 for (let i = 0; i < GALAXY_COUNT; i++) {
@@ -76,11 +79,14 @@ for (let i = 0; i < GALAXY_COUNT; i++) {
   positions[i3 + 2] = Math.sin(angle) * radius + rand(-jitter, jitter);
 
   mixArr[i] = t;
+  phaseArr[i] = Math.random();
+  randArr[i] = Math.random();
+  pushArr[i] = isCore ? rand(0.2, 0.45) : isHaze ? rand(0.55, 0.9) : rand(0.75, 1.0);
   brightArr[i] = isCore ? rand(0.95, 1.3) : isHaze ? rand(0.34, 0.62) : rand(0.6, 1.15);
   accentArr[i] = (!isCore && !isHaze && Math.random() < 0.06) ? 1 : 0;
   // 少量亮星让旋臂有层次；弥散粒子压小，只做底噪
-  if (isHaze) sizes[i] = rand(1.0, 2.2);
-  else sizes[i] = Math.random() < 0.05 ? rand(4.5, 7.5) : rand(1.5, 3.6);
+  if (isHaze) sizes[i] = rand(1.1, 2.6);
+  else sizes[i] = Math.random() < 0.05 ? rand(5.0, 8.5) : rand(1.8, 4.2);
 }
 
 const galaxyGeo = new THREE.BufferGeometry();
@@ -89,6 +95,9 @@ galaxyGeo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
 galaxyGeo.setAttribute('aMix', new THREE.BufferAttribute(mixArr, 1));
 galaxyGeo.setAttribute('aBright', new THREE.BufferAttribute(brightArr, 1));
 galaxyGeo.setAttribute('aAccent', new THREE.BufferAttribute(accentArr, 1));
+galaxyGeo.setAttribute('aPhase', new THREE.BufferAttribute(phaseArr, 1));
+galaxyGeo.setAttribute('aRand', new THREE.BufferAttribute(randArr, 1));
+galaxyGeo.setAttribute('aPush', new THREE.BufferAttribute(pushArr, 1));
 
 const galaxyMat = new THREE.ShaderMaterial({
   transparent: true,
@@ -102,33 +111,52 @@ const galaxyMat = new THREE.ShaderMaterial({
     uCMid: { value: new THREE.Color(0x9b86ff) },
     uCOut: { value: new THREE.Color(0x3f74ff) },
     uCAccent: { value: new THREE.Color(0x64e0ff) },
+    uFlow: { value: 1 },
+    uBright: { value: 1 },
+    uSize: { value: 1 },
+    uDensity: { value: 1 },
   },
   vertexShader: `
     attribute float size;
     attribute float aMix;
     attribute float aBright;
     attribute float aAccent;
+    attribute float aPhase;
+    attribute float aRand;
+    attribute float aPush;
     varying vec3 vColor;
     varying float vFade;
     uniform float uTime;
     uniform float uBoost;
     uniform float uDetail;
+    uniform float uFlow;
+    uniform float uBright;
+    uniform float uSize;
+    uniform float uDensity;
     uniform vec3 uCIn;
     uniform vec3 uCMid;
     uniform vec3 uCOut;
     uniform vec3 uCAccent;
     void main() {
+      // 密度：低于阈值的粒子直接不画（不用 discard，避免某些驱动整批点消失）
+      float keep = step(aRand, uDensity);
+
       vec3 col = mix(uCIn, uCMid, clamp(aMix / 0.2, 0.0, 1.0));
       col = mix(col, uCOut, clamp((aMix - 0.2) / 0.8, 0.0, 1.0));
       col = mix(col, uCAccent, aAccent * 0.85);
-      vColor = col * aBright;
+      vColor = col * aBright * uBright * keep;
 
       vec3 p = position;
+      // 缓慢扩散：全盘同一相位地"呼吸"放大，旋臂不会被各自位移抹散
+      // （逐粒子相位做径向漂移会把旋臂糊成一团，这个坑已经踩过）
+      float br = 1.0 + uFlow * 0.085 * (0.5 + 0.5 * sin(uTime * 0.15));
+      p.xz *= br;
+      p.y *= mix(1.0, br, 0.5);
       p.y += sin(uTime * 0.35 + p.x * 0.011 + p.z * 0.013) * 5.0 * uBoost;
       vec4 mv = modelViewMatrix * vec4(p, 1.0);
       float grow = 1.0 + uDetail * 0.35;
-      float sz = size * uBoost * grow * (360.0 / -mv.z);
-      gl_PointSize = clamp(sz, 1.0, 26.0);
+      float sz = size * uSize * uBoost * grow * (360.0 / -mv.z);
+      gl_PointSize = clamp(sz, 1.0, 30.0);
       gl_Position = projectionMatrix * mv;
       vFade = smoothstep(1400.0, 420.0, -mv.z) * 0.55 + 0.45;
     }
@@ -140,8 +168,8 @@ const galaxyMat = new THREE.ShaderMaterial({
     void main() {
       float d = length(gl_PointCoord - vec2(0.5));
       float a = smoothstep(0.5, 0.05, d);
-      // 首页只做氛围底，压到 45%，保证列表文字可读；详情页拉满甚至略提
-      float dim = mix(0.45, 1.14, uDetail);
+      // 首页只做氛围底（0.42），保证列表文字不被星核冲掉；详情页拉满
+      float dim = mix(0.42, 1.28, uDetail);
       gl_FragColor = vec4(vColor, a * vFade * dim);
     }
   `,
@@ -173,6 +201,7 @@ const coreTex = radialTexture([
 ]);
 const coreSprite = new THREE.Sprite(new THREE.SpriteMaterial({
   map: coreTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.26,
+  fog: false,
 }));
 coreSprite.scale.set(300, 300, 1);
 scene.add(coreSprite);
@@ -186,8 +215,9 @@ const diskTex = radialTexture([
 ]);
 const diskGlow = new THREE.Sprite(new THREE.SpriteMaterial({
   map: diskTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.55,
+  fog: false,
 }));
-diskGlow.scale.set(1040, 1040, 1);
+diskGlow.scale.set(1120, 1120, 1);
 scene.add(diskGlow);
 
 // ---------- 星云团块：只靠点云太"硬"，加一层体积雾 ----------
@@ -223,12 +253,13 @@ for (let k = 0; k < 11; k++) {
     map: makeCloudTexture(),
     color: new THREE.Color(CLOUD_TINTS[k % CLOUD_TINTS.length] > 0.5 ? 0xff98e8 : 0xae8eff),
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0,
+    fog: false,
   });
   const sp = new THREE.Sprite(mat);
   sp.position.set(Math.cos(ang) * rad, rand(-16, 16), Math.sin(ang) * rad);
   const size = rand(300, 560) * (1 - t * 0.22);
   sp.scale.set(size, size, 1);
-  sp.userData.base = rand(0.42, 0.78);
+  sp.userData.base = rand(0.16, 0.32);
   sp.userData.tint = CLOUD_TINTS[k % CLOUD_TINTS.length];   // 0=偏核心色 1=偏外缘色
   galaxy.add(sp);   // 挂在星系对象下，跟随自转
   nebulaClouds.push(sp);
@@ -274,6 +305,7 @@ const dustCloudTex = radialTexture([
 ]);
 const dustCloud = new THREE.Sprite(new THREE.SpriteMaterial({
   map: dustCloudTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.55,
+  fog: false,
 }));
 dustCloud.position.copy(DUST_CENTER);
 dustCloud.scale.set(560, 560, 1);
@@ -300,12 +332,96 @@ starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
 const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({
   size: 2.2, vertexColors: true, transparent: true, opacity: 0.7,
   depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
+  fog: false,
 }));
 scene.add(stars);
 
+// ---------- 远景星尘晕：把粒子铺到整个视野，避免只有画面下半部有东西 ----------
+const HALO_COUNT = 6200;
+const haloPos = new Float32Array(HALO_COUNT * 3);
+const haloCol = new Float32Array(HALO_COUNT * 3);
+for (let i = 0; i < HALO_COUNT; i++) {
+  const i3 = i * 3;
+  // 球壳 + 轻微压扁，靠近相机的部分更稀，避免糊住歌词
+  const r = 430 + Math.pow(Math.random(), 0.55) * 1500;
+  const theta = rand(0, Math.PI * 2);
+  const phi = Math.acos(rand(-1, 1));
+  haloPos[i3] = r * Math.sin(phi) * Math.cos(theta);
+  haloPos[i3 + 1] = r * Math.cos(phi) * 0.8;
+  haloPos[i3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+  const b = rand(0.16, 0.66) * (r < 700 ? 0.55 : 1);
+  haloCol[i3] = b; haloCol[i3 + 1] = b; haloCol[i3 + 2] = b;
+}
+const haloGeo = new THREE.BufferGeometry();
+haloGeo.setAttribute('position', new THREE.BufferAttribute(haloPos, 3));
+haloGeo.setAttribute('color', new THREE.BufferAttribute(haloCol, 3));
+const haloMat = new THREE.PointsMaterial({
+  size: 1.9, vertexColors: true, transparent: true, opacity: 0.4,
+  depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
+  fog: false,
+});
+const halo = new THREE.Points(haloGeo, haloMat);
+scene.add(halo);
+
+// ---------- 迎面星尘：从远处沿视线扑向相机，"慢慢扩散然后甩到脸上" ----------
+scene.add(camera);   // 让挂在相机下的粒子一起渲染
+const RUSH_COUNT = 2200;
+const RUSH_FAR = 2600;
+const RUSH_NEAR = 90;
+const rushPos = new Float32Array(RUSH_COUNT * 3);
+const rushCol = new Float32Array(RUSH_COUNT * 3);
+const rushSpd = new Float32Array(RUSH_COUNT);
+for (let i = 0; i < RUSH_COUNT; i++) {
+  const i3 = i * 3;
+  const z = -rand(RUSH_NEAR + 200, RUSH_FAR);
+  const spread = -z * 0.62;
+  rushPos[i3] = rand(-1, 1) * spread;
+  rushPos[i3 + 1] = rand(-1, 1) * spread * 0.58;
+  rushPos[i3 + 2] = z;
+  rushSpd[i] = rand(0.7, 1.6);
+}
+const rushGeo = new THREE.BufferGeometry();
+rushGeo.setAttribute('position', new THREE.BufferAttribute(rushPos, 3));
+rushGeo.setAttribute('color', new THREE.BufferAttribute(rushCol, 3));
+const rushMat = new THREE.PointsMaterial({
+  size: 2.6, vertexColors: true, transparent: true, opacity: 0.5,
+  depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
+  fog: false,
+});
+const rush = new THREE.Points(rushGeo, rushMat);
+rush.frustumCulled = false;
+camera.add(rush);
+
+function updateRush(dt) {
+  const base = 78 * params.rush;
+  if (base <= 0.01) { rushMat.opacity = 0; return; }
+  const col = TMP_C.copy(palette.in).lerp(palette.mid, 0.55).lerp(palette.out, 0.18);
+  for (let i = 0; i < RUSH_COUNT; i++) {
+    const i3 = i * 3;
+    let z = rushPos[i3 + 2] + base * rushSpd[i] * dt;
+    if (z > -RUSH_NEAR) {
+      z -= RUSH_FAR;
+      const spread = -z * 0.62;
+      rushPos[i3] = rand(-1, 1) * spread;
+      rushPos[i3 + 1] = rand(-1, 1) * spread * 0.58;
+    }
+    rushPos[i3 + 2] = z;
+    const d = -z;
+    const fadeFar = Math.min(1, Math.max(0, (RUSH_FAR - d) / 760));
+    const fadeNear = Math.min(1, Math.max(0, (d - RUSH_NEAR) / 260));
+    const a = fadeFar * fadeFar * fadeNear;
+    rushCol[i3] = col.r * a;
+    rushCol[i3 + 1] = col.g * a;
+    rushCol[i3 + 2] = col.b * a;
+  }
+  rushGeo.attributes.position.needsUpdate = true;
+  rushGeo.attributes.color.needsUpdate = true;
+  rushMat.opacity = 0.30 + detailMix * 0.62;
+}
+
 // ---------- 相机轨道 ----------
-const HOME = { radius: 360, phi: 0.40, fov: 58 };
-const DETAIL = { radius: 800, phi: 0.34, fov: 54 };
+const HOME = { radius: 400, phi: 0.40, fov: 58 };
+const DETAIL = { radius: 660, phi: 0.42, fov: 56 };
 const DUST_HOME = { radius: 420, phi: 0.30, fov: 58 };
 const DUST_DETAIL = { radius: 780, phi: 0.26, fov: 54 };
 
@@ -318,6 +434,20 @@ const orbit = {
 
 let preset = 'spiral';
 
+// 控制室参数（全部实时生效，见 setParams）
+const PARAM_DEFAULTS = {
+  spin: 1,       // 自转速度倍率
+  flow: 1,       // 向外扩散速度倍率
+  rush: 1,       // 迎面星尘速度倍率
+  density: 1,    // 粒子密度 0.15~1
+  bright: 1,     // 亮度倍率
+  size: 1,       // 粒子大小倍率
+  dist: 660,     // 详情页相机距离
+  tilt: 0.42,    // 详情页视线倾角
+  cloud: 1,      // 星云浓度倍率
+};
+const params = { ...PARAM_DEFAULTS };
+
 const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
 window.addEventListener('mousemove', (e) => {
   if (orbit.mode === 'detail') return;
@@ -328,16 +458,44 @@ window.addEventListener('mousemove', (e) => {
 let playing = false;
 function setPlaying(v) { playing = !!v; }
 
+const DETAIL_VIEW = { radius: DETAIL.radius, phi: DETAIL.phi, fov: DETAIL.fov };
 function view() {
   if (preset === 'dust') return orbit.mode === 'detail' ? DUST_DETAIL : DUST_HOME;
-  return orbit.mode === 'detail' ? DETAIL : HOME;
+  if (orbit.mode === 'detail') {
+    DETAIL_VIEW.radius = params.dist;
+    DETAIL_VIEW.phi = params.tilt;
+    return DETAIL_VIEW;
+  }
+  return HOME;
 }
+
+function applyUniforms() {
+  galaxyMat.uniforms.uFlow.value = params.flow;
+  galaxyMat.uniforms.uBright.value = params.bright;
+  galaxyMat.uniforms.uSize.value = params.size;
+  galaxyMat.uniforms.uDensity.value = params.density;
+}
+
+function setParams(patch) {
+  Object.assign(params, patch);
+  applyUniforms();
+  if (orbit.mode === 'detail' && preset === 'spiral') {
+    orbit.tRadius = params.dist;
+    orbit.tPhi = params.tilt;
+  }
+  return params;
+}
+
+function getParams() { return { ...params }; }
 
 function setMode(mode) {
   orbit.mode = mode;
   const v = view();
   orbit.tRadius = v.radius;
   orbit.tPhi = v.phi;
+  // 直接切到位：首帧就按目标模式渲染，不依赖逐帧过渡
+  detailMix = mode === 'detail' ? 1 : 0;
+  galaxyMat.uniforms.uDetail.value = detailMix;
   camera.fov = v.fov;
   camera.updateProjectionMatrix();
 }
@@ -377,21 +535,32 @@ function setTheme(rgb) {
   paletteTarget.accent.setHSL((h + 0.11) % 1, 0.9, 0.7);
 }
 
+let userHold = 0;   // 拖动/缩放后的"别自己转"冷却时间
+
 function orbitBy(dx, dy) {
   orbit.tTheta -= dx * 0.0042;
   orbit.tPhi = Math.max(-0.35, Math.min(1.32, orbit.tPhi - dy * 0.0032));
   orbit.spin += dx * 0.00008;
+  userHold = 4;
 }
 
 function zoom(deltaY) {
   const k = Math.exp(deltaY * 0.0011);
   orbit.tRadius = Math.max(180, Math.min(980, orbit.tRadius * k));
+  userHold = 4;
 }
 
 window.__galaxy = {
-  setPlaying, setMode, orbitBy, zoom, setPreset, setTheme,
+  setPlaying, setMode, orbitBy, zoom, setPreset, setTheme, setParams, getParams,
   isDetail: () => orbit.mode === 'detail',
   getPreset: () => preset,
+  getDebug: () => ({
+    detailMix: +detailMix.toFixed(3),
+    uDetail: galaxyMat.uniforms.uDetail.value,
+    uBright: galaxyMat.uniforms.uBright.value,
+    uDensity: galaxyMat.uniforms.uDensity.value,
+    visible: galaxy.visible,
+  }),
   getPalette: () => ({
     in: '#' + palette.in.getHexString(),
     mid: '#' + palette.mid.getHexString(),
@@ -414,6 +583,9 @@ let boost = 1;
 let detailMix = 0;
 const WHITE = new THREE.Color(0xffffff);
 const TMP_C = new THREE.Color();
+const TMP_V = new THREE.Vector3();
+const TMP_V2 = new THREE.Vector3();
+const TMP_V3 = new THREE.Vector3();
 
 function animate() {
   requestAnimationFrame(animate);
@@ -439,15 +611,20 @@ function animate() {
   galaxyMat.uniforms.uCOut.value.copy(palette.out);
   galaxyMat.uniforms.uCAccent.value.copy(palette.accent);
 
-  // 自转：播放时更快；详情页随拖动附加自转
-  galaxy.rotation.y += dt * (playing ? 0.05 : 0.022) + orbit.spin * dt * 40;
+  // 自转：首页缓慢环绕；详情页几乎静止，只留极轻的漂移（太快会让人晕）
+  const spinK = params.spin;
+  const selfSpin = (isDetail ? (playing ? 0.0045 : 0.003) : (playing ? 0.05 : 0.022)) * spinK;
+  galaxy.rotation.y += dt * selfSpin + orbit.spin * dt * 40;
   galaxy.rotation.x = 0.10 + detailMix * 0.04;
-  dustGroup.rotation.y += dt * 0.014;
-  stars.rotation.y -= dt * 0.006;
+  dustGroup.rotation.y += dt * 0.014 * spinK;
+  stars.rotation.y -= dt * 0.006 * spinK;
+  halo.rotation.y -= dt * 0.0035 * spinK;
 
   // 相机：首页自动缓慢环绕 + 鼠标视差；详情页交给用户
+  userHold = Math.max(0, userHold - dt);
   if (isDetail) {
-    orbit.tTheta += dt * 0.045;
+    // 拖动/缩放后先停 4 秒再恢复极慢的自动环绕，避免和用户抢镜头
+    if (userHold <= 0) orbit.tTheta += dt * 0.0025 * spinK;
   } else {
     // 微光尘埃预设保持构图稳定，避免尘云飘到列表文字上
     orbit.tTheta += dt * (preset === 'dust' ? 0 : 0.02);
@@ -471,14 +648,25 @@ function animate() {
     r * Math.sin(phi),
     r * Math.cos(phi) * Math.cos(theta)
   );
-  camera.lookAt(0, 0, 0);
 
-  coreSprite.material.opacity = 0.11 + detailMix * 0.17 + (playing ? 0.03 : 0);
-  coreSprite.scale.setScalar(270 + detailMix * 100);
+  // 首页把视线目标向左偏一点，让星核落到列表右侧的空白区，不压歌名；
+  // 详情页 offset 归零，用 detailMix 平滑过渡，不会突然跳。
+  const lookOff = 130 * (1 - detailMix);
+  TMP_V.copy(camera.position).multiplyScalar(-1).normalize();
+  TMP_V2.set(0, 1, 0);
+  TMP_V3.crossVectors(TMP_V, TMP_V2).normalize().multiplyScalar(-lookOff);
+  camera.lookAt(TMP_V3);
+
+  coreSprite.material.opacity = 0.07 + detailMix * 0.10 + (playing ? 0.02 : 0);
+  coreSprite.scale.setScalar(300 + detailMix * 120);
   coreSprite.material.color.copy(palette.mid).lerp(WHITE, 0.55);
-  diskGlow.material.opacity = 0.16 + detailMix * 0.34;
+  diskGlow.material.opacity = 0.10 + detailMix * 0.22;
 
-  const cloudK = (0.5 + detailMix * 0.5) * (playing ? 1.12 : 1);
+  // 远景星尘随主题色偏染，详情页提亮，铺满画面
+  haloMat.color.copy(palette.mid).lerp(WHITE, 0.62);
+  haloMat.opacity = 0.14 + detailMix * 0.32;
+
+  const cloudK = (0.5 + detailMix * 0.5) * (playing ? 1.12 : 1) * params.cloud;
   for (let i = 0; i < nebulaClouds.length; i++) {
     const sp = nebulaClouds[i];
     sp.material.opacity = sp.userData.base * cloudK;
@@ -489,7 +677,9 @@ function animate() {
   // 微光尘埃跟随主题色
   dustMat.color.copy(palette.mid).lerp(WHITE, 0.45);
   dustCloud.material.color.copy(palette.mid).lerp(WHITE, 0.25);
-  dustCloud.material.opacity = 0.4 + detailMix * 0.2;
+  dustCloud.material.opacity = 0.26 + detailMix * 0.12;
+
+  updateRush(dt);
 
   renderer.render(scene, camera);
 }

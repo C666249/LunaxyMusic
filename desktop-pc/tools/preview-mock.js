@@ -165,18 +165,77 @@
         const d = document.createElement('pre');
         d.style.cssText = 'position:fixed;left:8px;top:120px;z-index:9999;color:#7f7;font:12px monospace;background:#000a;padding:8px;border-radius:8px';
         const pal = window.__galaxy && window.__galaxy.getPalette ? window.__galaxy.getPalette() : 'no galaxy';
+        const par = window.__galaxy && window.__galaxy.getParams ? window.__galaxy.getParams() : 'no params';
         const cov = document.querySelector('#pb-cover');
-        d.textContent = 'palette ' + JSON.stringify(pal) + '\nappearance ' + localStorage.getItem('lunaxy.appearance.v1') + '\ncover ' + (cov ? cov.getAttribute('src').slice(0, 60) : 'none');
+        const rectOf = (sel) => {
+          const e = document.querySelector(sel);
+          if (!e) return 'na';
+          const b = e.getBoundingClientRect();
+          return 'cx=' + Math.round(b.left + b.width / 2) + ' cy=' + Math.round(b.top + b.height / 2) + ' ' + Math.round(b.width) + 'x' + Math.round(b.height);
+        };
+        const rects = 'prev ' + rectOf('#btn-prev') + ' | playBtn ' + rectOf('#btn-play') + ' | playSvg ' + rectOf('#btn-play .mp-ico') + ' | next ' + rectOf('#btn-next');
+        const mrects = 'mini prev ' + rectOf('#mini-prev') + ' | playBtn ' + rectOf('#mini-play') + ' | playSvg ' + rectOf('#mini-play .mp-ico') + ' | next ' + rectOf('#mini-next');
+        d.textContent = 'palette ' + JSON.stringify(pal) + '\nparams ' + JSON.stringify(par) + '\ndebug ' + JSON.stringify(window.__galaxy && window.__galaxy.getDebug ? window.__galaxy.getDebug() : 'n/a') + '\n' + rects + '\n' + mrects + '\nappearance ' + localStorage.getItem('lunaxy.appearance.v1') + '\nstudio ' + localStorage.getItem('lunaxy.galaxy.params.v1') + '\ncover ' + (cov ? cov.getAttribute('src').slice(0, 60) : 'none');
         document.body.appendChild(d);
       }, 2500);
     });
   }
 
+  // ?zoom=2 放大整页，便于截图检查小尺寸图标的对齐细节
+  const zoomArg = new URLSearchParams(location.search).get('zoom');
+  if (zoomArg) {
+    document.addEventListener('DOMContentLoaded', () => {
+      document.documentElement.style.zoom = zoomArg;
+    });
+  }
+
+  // ?mag=2 只把底部播放条放大（不改布局，纯放大镜），用来核对图标对齐
+  const magArg = new URLSearchParams(location.search).get('mag');
+  if (magArg) {
+    document.addEventListener('DOMContentLoaded', () => {
+      const pb = document.getElementById('playerbar');
+      if (pb) { pb.style.transform = 'scale(' + magArg + ')'; pb.style.transformOrigin = '50% 100%'; }
+      const mini = document.querySelector('#nowplaying .mini');
+      if (mini) { mini.style.transform = 'scale(' + magArg + ')'; mini.style.transformOrigin = '50% 100%'; }
+    });
+  }
+
+  // ?bars=1 强制播放态（两条竖杠），用于核对暂停图标的对齐
+  const barsArg = new URLSearchParams(location.search).get('bars');
+  if (barsArg) {
+    document.addEventListener('DOMContentLoaded', () => {
+      const f = () => {
+        document.querySelectorAll('#btn-play, #mini-play').forEach((b) => b.classList.add('playing'));
+      };
+      setTimeout(f, 300);
+      setTimeout(f, 1500);
+    });
+  }
+
+  // ?p_density=0.3&p_spin=2 直接把控制室参数打进去，用来验证滑块真的生效
+  const pArgs = new URLSearchParams(location.search);
+  const pPatch = {};
+  pArgs.forEach((v, k) => { if (k.indexOf('p_') === 0) pPatch[k.slice(2)] = Number(v); });
+  if (Object.keys(pPatch).length) {
+    document.addEventListener('DOMContentLoaded', () => {
+      setTimeout(() => {
+        if (window.__galaxy && window.__galaxy.setParams) window.__galaxy.setParams(pPatch);
+      }, 1400);
+    });
+  }
+
   if (!demo) {
+    const q = new URLSearchParams(location.search);
     // 只拍外观面板：?panel=1
-    if (new URLSearchParams(location.search).get('panel') === '1') {
+    if (q.get('panel') === '1') {
       document.addEventListener('DOMContentLoaded', () => {
         setTimeout(() => document.querySelector('#btn-appearance').click(), 400);
+      });
+    }
+    // 只拍控制室：?studio=1
+    if (q.get('studio') === '1') {
+      document.addEventListener('DOMContentLoaded', () => {
+        setTimeout(() => document.querySelector('#btn-studio').click(), 400);
       });
     }
     return;
@@ -221,6 +280,10 @@
       setTimeout(() => {
         if (window.__np) window.__np.open();
         if (window.__np) window.__np.lyrics({ title: '晴天' });
+        // 预览用虚拟时间会快进计时器，three 模块可能晚于 __np 就绪，这里持续补切
+        const forceDetail = () => { if (window.__galaxy) window.__galaxy.setMode('detail'); };
+        forceDetail();
+        setInterval(forceDetail, 300);
         const np = document.getElementById('nowplaying');
         if (np) np.classList.add('ui');
         // 无真实鼠标，周期性唤醒控件层

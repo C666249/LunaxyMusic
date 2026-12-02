@@ -35,6 +35,7 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5.6 12.6 10 17l8.4-9.2" /></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.4" /><path d="M12 8.2V12l2.6 1.8" /></symbol>
     <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 4.4a7.6 7.6 0 0 0 0 15.2c1.1 0 1.9-.8 1.9-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.1 0-.9.7-1.6 1.6-1.6h1.9a3.2 3.2 0 0 0 3.2-3.2c0-3.5-3.4-6.3-7.6-6.3Z" /><circle cx="8.6" cy="9.4" r="1.05" /><circle cx="12" cy="7.9" r="1.05" /><circle cx="15.4" cy="9.6" r="1.05" /></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h8.2M17.6 7H20M4 12h2.4M10.8 12H20M4 17h7.2M15.4 17H20" /><circle cx="15" cy="7" r="1.9" /><circle cx="8.4" cy="12" r="1.9" /><circle cx="12.9" cy="17" r="1.9" /></symbol>
   </defs></svg>
 
   <canvas id="galaxy"></canvas>
@@ -101,6 +102,9 @@
           </button>
         </div>
         <div class="side-spacer"></div>
+        <button class="side-btn" id="btn-studio" title="星河控制室">
+          <svg class="ico"><use href="#i-sliders" /></svg><span>控制室</span>
+        </button>
         <button class="side-btn" id="btn-appearance" title="背景与主题">
           <svg class="ico"><use href="#i-palette" /></svg><span>外观</span>
         </button>
@@ -203,9 +207,11 @@
 
         <div class="pb-center">
           <button class="icon-btn" id="btn-prev" title="上一首"><svg class="ico"><use href="#i-prev" /></svg></button>
-          <button class="play-btn" id="btn-play" title="播放 / 暂停">
-            <svg class="ico play-ico"><use id="play-icon" href="#i-play" /></svg>
-            <span class="play-ring"></span>
+          <button class="morph-play pb-morph" id="btn-play" title="播放 / 暂停" aria-label="播放">
+            <svg class="mp-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path class="mp-a" />
+              <path class="mp-b" />
+            </svg>
           </button>
           <button class="icon-btn" id="btn-next" title="下一首"><svg class="ico"><use href="#i-next" /></svg></button>
           <button class="icon-btn" id="btn-queue" title="播放队列"><svg class="ico"><use href="#i-queue" /></svg></button>
@@ -227,6 +233,22 @@
     </footer>
   </div>
 
+  <!-- 星河控制室：参数直接进 shader / 相机，拖动即生效 -->
+  <aside class="studio" id="studio" aria-hidden="true">
+    <div class="st-head">
+      <div>
+        <div class="st-title">星河控制室</div>
+        <div class="st-sub">拖动即时生效 · 自动保存</div>
+      </div>
+      <button class="icon-btn" id="st-close" title="收起"><svg class="ico"><use href="#i-close" /></svg></button>
+    </div>
+    <div class="st-body" id="st-body"></div>
+    <div class="st-foot">
+      <button class="st-reset" id="st-reset">恢复默认</button>
+      <span class="st-state" id="st-state">已保存</span>
+    </div>
+  </aside>
+
   <!-- 播放详情页：星河 + 歌词，悬浮才出玻璃控件 -->
   <div id="nowplaying" aria-hidden="true">
     <div class="np-glow"></div>
@@ -237,7 +259,7 @@
         <div class="np-artist" id="np-artist"></div>
       </div>
       <div class="np-side">
-        <span class="np-hint">拖动旋转 · 滚轮缩放</span>
+        <span class="np-hint">拖动旋转 · 滚轮缩放 · Esc 返回</span>
       </div>
     </div>
 
