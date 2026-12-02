@@ -160,11 +160,14 @@ app.whenReady().then(() => {
   ipcMain.handle('matrix:resetLearning', () => { hub.health.data.routes = {}; hub.health.save(); return true; });
 
   ipcMain.handle('lyrics', async (_e, songJson) => {
-    const song = require('./src/models').songFromJson(songJson);
-    const wy = require('./src/models').variant(song, 'wy');
-    if (!wy) return { lrc: '', yrc: '' };
-    try { return await require('./src/catalog/netease').lyricData(wy.sourceId); }
-    catch { return { lrc: '', yrc: '' }; }
+    try {
+      const song = require('./src/models').songFromJson(songJson);
+      if (!song) return { lrc: '', yrc: '' };
+      const r = await require('./src/catalog/lyrics').resolveSongLyrics(song);
+      return { lrc: r.lrc || '', yrc: r.trans || '', source: r.source || '' };
+    } catch {
+      return { lrc: '', yrc: '' };
+    }
   });
 
   ipcMain.handle('window:minimize', () => win.minimize());

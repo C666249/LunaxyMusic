@@ -221,4 +221,57 @@ async function playlistModern(id) {
   return { id: 'tx:' + id, name: title, source: 'tx', songs };
 }
 
-module.exports = { search, playlist };
+// ---------- 歌词（与播放链无关，独立旁路） ----------
+function decodeMaybe(text) {
+  const s = String(text || '');
+  if (!s) return '';
+  if (/^[A-Za-z0-9+/=\r\n]+$/.test(s) && s.length > 40) {
+    try { return Buffer.from(s, 'base64').toString('utf8'); } catch { return s; }
+  }
+  return s;
+}
+
+function parseLyricJson(raw) {
+  const t = String(raw || '').trim();
+  if (t.startsWith('{')) return JSON.parse(t);
+  const m = t.match(/^[^(]*\(([\s\S]*)\)\s*;?\s*$/);
+  return JSON.parse(m ? m[1] : t);
+}
+
+async function lyricLegacy(mid) {
+  const url = 'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=' + encodeURIComponent(mid)
+    + '&format=json&nobase64=1&g_tk=5381&loginUin=0&hostUin=0&platform=yqq&needNewCode=0';
+  const r = await http.get(url, headers({ Referer: 'https://y.qq.com/portal/player.html' }));
+  if (r.code < 200 || r.code >= 300) throw new Error('HTTP ' + r.code);
+  const root = parseLyricJson(r.body);
+  const lrc = decodeMaybe(root.lyric);
+  if (!lrc) throw new Error('无歌词内容');
+  return { lrc, trans: decodeMaybe(root.trans) };
+}
+
+async function lyricModern(mid) {
+  const payload = {
+    comm: { ct: 24, cv: 0, format: 'json' },
+    req: {
+      module: 'music.musichallSong.PlayLyricInfo', method: 'GetPlayLyricInfo',
+      param: { songMID: mid, songID: 0, format: 6 },
+    },
+  };
+  const r = await http.postJson('https://u.y.qq.com/cgi-bin/musicu.fcg', headers({ Referer: 'https://y.qq.com/portal/player.html' }), payload);
+  if (r.code < 200 || r.code >= 300) throw new Error('HTTP ' + r.code);
+  const root = parseJson(r.body);
+  const d = root.req && root.req.data;
+  if (!d) throw new Error('缺少歌词数据');
+  const lrc = decodeMaybe(d.lyric);
+  if (!lrc) throw new Error('无歌词内容');
+  return { lrc, trans: decodeMaybe(d.trans) };
+}
+
+async function lyricData(mid) {
+  if (!mid) return { lrc: '', trans: '' };
+  try { return await lyricLegacy(mid); } catch {}
+  try { return await lyricModern(mid); } catch {}
+  return { lrc: '', trans: '' };
+}
+
+module.exports = { search, playlist, lyricData };

@@ -175,9 +175,15 @@
         };
         const rects = 'prev ' + rectOf('#btn-prev') + ' | playBtn ' + rectOf('#btn-play') + ' | playSvg ' + rectOf('#btn-play .mp-ico') + ' | next ' + rectOf('#btn-next');
         const mrects = 'mini prev ' + rectOf('#mini-prev') + ' | playBtn ' + rectOf('#mini-play') + ' | playSvg ' + rectOf('#mini-play .mp-ico') + ' | next ' + rectOf('#mini-next');
-        d.textContent = 'palette ' + JSON.stringify(pal) + '\nparams ' + JSON.stringify(par) + '\ndebug ' + JSON.stringify(window.__galaxy && window.__galaxy.getDebug ? window.__galaxy.getDebug() : 'n/a') + '\n' + rects + '\n' + mrects + '\nappearance ' + localStorage.getItem('lunaxy.appearance.v1') + '\nstudio ' + localStorage.getItem('lunaxy.galaxy.params.v1') + '\ncover ' + (cov ? cov.getAttribute('src').slice(0, 60) : 'none');
+        const box = document.querySelector('#np-lyrics');
+        const lyrInfo = box
+          ? 'lines=' + box.querySelectorAll('.np-line').length
+            + ' current=' + JSON.stringify((box.querySelector('.np-line.current') || {}).textContent || '')
+            + ' html=' + JSON.stringify(box.innerHTML.slice(0, 100))
+          : 'no box';
+        d.textContent = 'palette ' + JSON.stringify(pal) + '\nparams ' + JSON.stringify(par) + '\ndebug ' + JSON.stringify(window.__galaxy && window.__galaxy.getDebug ? window.__galaxy.getDebug() : 'n/a') + '\n' + rects + '\n' + mrects + '\nlyrics ' + lyrInfo + '\nnp=' + (document.getElementById('nowplaying').classList.contains('open') ? 'open' : 'closed') + '\nappearance ' + localStorage.getItem('lunaxy.appearance.v1') + '\nstudio ' + localStorage.getItem('lunaxy.galaxy.params.v1') + '\ncover ' + (cov ? cov.getAttribute('src').slice(0, 60) : 'none');
         document.body.appendChild(d);
-      }, 2500);
+      }, 4600);
     });
   }
 
@@ -277,6 +283,18 @@
         }, 1200);
         return;
       }
+      if (demo === 'barclick') {
+        // 验证「点播放条进详情」：不手动 open，只模拟点歌名区
+        setTimeout(() => {
+          const shell = document.querySelector('#search-shell');
+          if (shell && shell.classList.contains('open')) document.querySelector('#search-toggle').click();
+        }, 1200);
+        setTimeout(() => {
+          const meta = document.querySelector('.pb-meta');
+          if (meta) meta.click();
+        }, 3000);
+        return;
+      }
       setTimeout(() => {
         if (window.__np) window.__np.open();
         if (window.__np) window.__np.lyrics({ title: '晴天' });
@@ -286,8 +304,15 @@
         setInterval(forceDetail, 300);
         const np = document.getElementById('nowplaying');
         if (np) np.classList.add('ui');
-        // 无真实鼠标，周期性唤醒控件层
-        setInterval(() => { if (np) np.classList.add('ui'); }, 700);
+        // 无真实鼠标：用 ?edge=top|bottom 模拟指针停在顶部 / 底部热区
+        const edge = new URLSearchParams(location.search).get('edge') || '';
+        const paintEdge = () => {
+          if (!np) return;
+          np.classList.toggle('hot-top', edge === 'top');
+          np.classList.toggle('hot-bottom', edge === 'bottom');
+        };
+        paintEdge();
+        setInterval(paintEdge, 400);
       }, 2400);
     }, 260);
   });

@@ -787,15 +787,27 @@ function openDetail() {
   syncDetailModeToGalaxy();
   wakeUi();
   if (state.lyrics) syncLyrics(audio.currentTime, true);
+  else if (state.currentResult) loadLyrics(state.currentResult.songJson);
 }
 
 function closeDetail() {
   if (!state.detailOpen) return;
   state.detailOpen = false;
-  npEl.classList.remove('open', 'ui');
+  npEl.classList.remove('open', 'ui', 'hot-top', 'hot-bottom');
   npEl.setAttribute('aria-hidden', 'true');
   $('#app').classList.remove('dimmed');
   galaxy().setMode('home');
+}
+
+// 边缘热区：指针浮到顶部 / 底部才让玻璃控件渐显，离开即散
+const EDGE_TOP = 92;
+const EDGE_BOTTOM = 176;
+
+function updateEdgeBand(y) {
+  if (!state.detailOpen) return;
+  const h = npEl.clientHeight || window.innerHeight;
+  npEl.classList.toggle('hot-top', y >= 0 && y <= EDGE_TOP);
+  npEl.classList.toggle('hot-bottom', y >= 0 && y >= h - EDGE_BOTTOM);
 }
 
 function wakeUi() {
@@ -803,21 +815,35 @@ function wakeUi() {
   npEl.classList.add('ui');
   clearTimeout(uiIdleTimer);
   uiIdleTimer = setTimeout(() => {
-    if (state.detailOpen && !isPointerOverControls) npEl.classList.remove('ui');
+    if (!state.detailOpen) return;
+    npEl.classList.remove('ui');
+    const onEdge = npEl.classList.contains('hot-top') || npEl.classList.contains('hot-bottom');
+    if (!isPointerOverControls && !onEdge) npEl.classList.remove('hot-top', 'hot-bottom');
   }, 2600);
 }
 
 let isPointerOverControls = false;
-$('#nowplaying').addEventListener('pointermove', (e) => {
+npEl.addEventListener('pointermove', (e) => {
   isPointerOverControls = !!e.target.closest('.mini, .glass-btn, .np-topbar');
+  updateEdgeBand(e.clientY);
   wakeUi();
 });
-npEl.addEventListener('pointerleave', () => { clearTimeout(uiIdleTimer); });
+npEl.addEventListener('pointerleave', () => {
+  clearTimeout(uiIdleTimer);
+  isPointerOverControls = false;
+  npEl.classList.remove('ui', 'hot-top', 'hot-bottom');
+});
 
 $('#np-back').onclick = closeDetail;
 $('#btn-expand').onclick = openDetail;
 $('#btn-open-np').onclick = openDetail;
 $('#btn-lyrics').onclick = openDetail;
+
+// 底部播放条整体即详情页入口（按钮 / 进度条 / 音量区仍走各自交互）
+$('#playerbar').addEventListener('click', (e) => {
+  if (e.target.closest('button, input, .pb-progress, .vol-wrap, .pb-chips')) return;
+  openDetail();
+});
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -886,12 +912,21 @@ async function loadLyrics(songJson) {
 
 function parseLrc(text) {
   const out = [];
-  for (const line of String(text).split(/\r?\n/)) {
+  for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
     const times = [...line.matchAll(/\[(\d+):(\d+)(?:[.:](\d+))?\]/g)];
-    const content = line.replace(/\[[^\]]*\]/g, '').trim();
+    if (!times.length) continue;
+    // 去掉时间轴、QQ 逐字标记 <mm:ss.xx>，并压缩空白
+    const content = line
+      .replace(/\[[^\]]*\]/g, '')
+      .replace(/<\d+:\d+(?:[.:]\d+)?>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!content) continue;
     for (const m of times) {
-      const t = parseInt(m[1]) * 60 + parseInt(m[2]) + (m[3] ? parseInt(m[3]) / (m[3].length >= 3 ? 1000 : 100) : 0);
-      if (content) out.push({ time: t, text: content });
+      const frac = m[3] ? parseInt(m[3], 10) / (m[3].length >= 3 ? 1000 : 100) : 0;
+      const t = parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + frac;
+      if (t < 0.4 && / - /.test(content)) continue;   // 抬头行：[00:00.00]歌名 - 歌手
+      out.push({ time: t, text: content });
     }
   }
   return out.sort((a, b) => a.time - b.time);
