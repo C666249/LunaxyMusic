@@ -3,6 +3,7 @@
 'use strict';
 import * as THREE from './vendor/three.module.min.js';
 import { drawMiniGlass } from './mini-glass.mjs';
+import { projectLyricPlane, turnCamera } from './galaxy-view.mjs';
 
 const canvas = document.getElementById('galaxy');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true });
@@ -379,6 +380,67 @@ const haloMat = new THREE.PointsMaterial({
 const halo = new THREE.Points(haloGeo, haloMat);
 scene.add(halo);
 
+// Scattered stars and staggered wave sheets in the same space as the lyric plane.
+const diffuseCount = softwareRenderer ? 15000 : 36000;
+const diffusePositions = new Float32Array(diffuseCount * 3);
+const diffuseBands = new Float32Array(diffuseCount);
+const diffuseLights = new Float32Array(diffuseCount);
+for (let i = 0; i < diffuseCount; i++) {
+  const offset = i * 3;
+  const z = rand(-1920, 1250);
+  const loose = i % 5 === 0;
+  diffuseBands[i] = loose ? -1 : Math.floor(rand(0, 9));
+  diffusePositions[offset] = rand(-1750, 1750);
+  diffusePositions[offset + 1] = loose ? rand(-1050, 1050) : (Math.random() - Math.random()) * 100;
+  diffusePositions[offset + 2] = z;
+  diffuseLights[i] = rand(.24, 1);
+}
+const diffuseGeo = new THREE.BufferGeometry();
+diffuseGeo.setAttribute('position', new THREE.BufferAttribute(diffusePositions, 3));
+diffuseGeo.setAttribute('aBand', new THREE.BufferAttribute(diffuseBands, 1));
+diffuseGeo.setAttribute('aLight', new THREE.BufferAttribute(diffuseLights, 1));
+const diffuseMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: {
+    uMotion: { value: 0 }, uSize: { value: 1 }, uBright: { value: 1 }, uTint: { value: new THREE.Color() },
+  },
+  vertexShader: `
+    uniform float uMotion, uSize;
+    attribute float aBand, aLight;
+    varying float vLight;
+    void main() {
+      vec3 p = position;
+      float band = aBand - 4.0;
+      if (aBand >= 0.0) {
+        float direction = mod(aBand, 2.0) * 2.0 - 1.0;
+        float phase = p.z * 0.0062 + direction * uMotion * 0.24 + band * 0.66;
+        phase += 0.36 * sin(p.x * 0.003 + band * 0.45);
+        p.y += band * 133.0 + 148.0 * cos(phase) + 22.0 * cos(phase * 2.0);
+        p.z += 30.0 * sin(phase + 1.3);
+      }
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      float distance = -mv.z;
+      gl_Position = projectionMatrix * mv;
+      gl_PointSize = clamp(1.0 + 620.0 / max(70.0, distance), 1.05, 3.45) * uSize;
+      vLight = aLight * smoothstep(32.0, 230.0, distance) * (1.0 - 0.64 * smoothstep(820.0, 3200.0, distance));
+      if (aBand < 0.0) vLight *= 0.67;
+    }
+  `,
+  fragmentShader: `
+    uniform float uBright;
+    uniform vec3 uTint;
+    varying float vLight;
+    void main() {
+      float fade = 1.0 - smoothstep(0.06, 0.5, length(gl_PointCoord - vec2(0.5)));
+      gl_FragColor = vec4(uTint, vLight * fade * uBright);
+    }
+  `,
+});
+const diffuseStars = new THREE.Points(diffuseGeo, diffuseMat);
+diffuseStars.visible = false;
+diffuseStars.frustumCulled = false;
+scene.add(diffuseStars);
+
 // ---------- 迎面星尘：从远处沿视线扑向相机，"慢慢扩散然后甩到脸上" ----------
 scene.add(camera);   // 让挂在相机下的粒子一起渲染
 const RUSH_COUNT = 2200;
@@ -440,13 +502,11 @@ function updateRush(dt) {
 const HOME = { radius: 400, phi: 0.40, fov: 58 };
 const DETAIL = { radius: 660, phi: 0.42, fov: 56 };
 const DUST_HOME = { radius: 420, phi: 0.30, fov: 58 };
-const DUST_DETAIL = { radius: 780, phi: 0.26, fov: 54 };
 
 const orbit = {
   theta: 0.6, phi: HOME.phi, radius: HOME.radius,
   tTheta: 0.6, tPhi: HOME.phi, tRadius: HOME.radius,
   mode: 'home',
-  spin: 0,
 };
 
 let preset = 'spiral';
@@ -462,6 +522,7 @@ const PARAM_DEFAULTS = {
   dist: 660,     // 详情页相机距离
   tilt: 0.42,    // 详情页视线倾角
   cloud: 1,      // 星云浓度倍率
+  detailStyle: 'spiral',
 };
 const params = { ...PARAM_DEFAULTS };
 
@@ -478,13 +539,12 @@ function setPlaying(v) { playing = !!v; }
 const DETAIL_VIEW = { radius: DETAIL.radius, phi: DETAIL.phi, fov: DETAIL.fov };
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 function view() {
-  if (preset === 'dust') return orbit.mode === 'detail' ? DUST_DETAIL : DUST_HOME;
   if (orbit.mode === 'detail') {
     DETAIL_VIEW.radius = params.dist;
     DETAIL_VIEW.phi = params.tilt;
     return DETAIL_VIEW;
   }
-  return HOME;
+  return preset === 'dust' ? DUST_HOME : HOME;
 }
 
 function applyUniforms() {
@@ -497,9 +557,9 @@ function applyUniforms() {
 function setParams(patch) {
   Object.assign(params, patch);
   applyUniforms();
-  if (orbit.mode === 'detail' && preset === 'spiral') {
-    orbit.tRadius = params.dist;
-    orbit.tPhi = params.tilt;
+  if (orbit.mode === 'detail') {
+    if ('dist' in patch) orbit.tRadius = params.dist;
+    if ('tilt' in patch) orbit.tPhi = params.tilt;
   }
   return params;
 }
@@ -512,24 +572,24 @@ function setMode(mode) {
   const v = view();
   orbit.tRadius = v.radius;
   orbit.tPhi = v.phi;
-  userTurn = 0;
-  userPitch = 0;
-  baseRadius = v.radius;
-  userHold = 0;
+  if (mode === 'detail') {
+    orbit.tTheta = orbit.theta;
+    detailTheta = orbit.theta;
+    detailPhi = v.phi;
+    diffuseStars.rotation.y = detailTheta;
+    lyricNormal.set(Math.cos(detailPhi) * Math.sin(detailTheta), Math.sin(detailPhi), Math.cos(detailPhi) * Math.cos(detailTheta));
+    lyricRight.set(Math.cos(detailTheta), 0, -Math.sin(detailTheta));
+    lyricDown.crossVectors(lyricRight, lyricNormal);
+  }
 }
 
 function setPreset(name) {
   preset = name === 'dust' ? 'dust' : 'spiral';
-  const spiral = preset === 'spiral';
-  galaxy.visible = spiral;
-  coreSprite.visible = spiral;
-  diskGlow.visible = spiral;
-  dustGroup.visible = !spiral;
-  const v = view();
-  orbit.tRadius = v.radius;
-  orbit.tPhi = v.phi;
-  camera.fov = v.fov;
-  camera.updateProjectionMatrix();
+  if (orbit.mode === 'home') {
+    const v = view();
+    orbit.tRadius = v.radius;
+    orbit.tPhi = v.phi;
+  }
   return preset;
 }
 
@@ -553,35 +613,46 @@ function setTheme(rgb) {
   paletteTarget.accent.setHSL((h + 0.11) % 1, 0.9, 0.7);
 }
 
-let userHold = 0;   // 拖动/缩放后的"别自己转"冷却时间
-let userTurn = 0;   // 用户拖动累计的偏航（供歌词舞台做空间跟随，切模式归零）
-let userPitch = 0;  // 用户拖动累计的俯仰
-let baseRadius = 0; // 进入详情时的视距基准
+let detailTheta = 0;
+let detailPhi = 0;
+const lyricNormal = new THREE.Vector3();
+const lyricRight = new THREE.Vector3();
+const lyricDown = new THREE.Vector3();
+const viewProjection = new THREE.Matrix4();
+const clipCenter = new THREE.Vector4();
+const clipRight = new THREE.Vector4();
+const clipDown = new THREE.Vector4();
+let lyricTransform = '';
+
+function positionLyricPlane() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const unit = (2 * DETAIL.radius * Math.tan(THREE.MathUtils.degToRad(DETAIL.fov / 2))) / h;
+  // The plane has readable text on both sides when orbiting behind the center.
+  const side = lyricNormal.dot(camera.position) < 0 ? -1 : 1;
+  camera.updateMatrixWorld();
+  viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  clipCenter.set(0, 0, 0, 1).applyMatrix4(viewProjection);
+  clipRight.set(lyricRight.x * unit * side, 0, lyricRight.z * unit * side, 0).applyMatrix4(viewProjection);
+  clipDown.set(lyricDown.x * unit, lyricDown.y * unit, lyricDown.z * unit, 0).applyMatrix4(viewProjection);
+  lyricTransform = `matrix3d(${projectLyricPlane(clipCenter, clipRight, clipDown, w, h).map(v => v.toFixed(8)).join(',')})`;
+}
 
 function orbitBy(dx, dy) {
-  orbit.tTheta -= dx * 0.0042;
-  orbit.tPhi = Math.max(-0.35, Math.min(1.32, orbit.tPhi - dy * 0.0032));
-  orbit.spin += dx * 0.00008;
-  userTurn = Math.max(-1.15, Math.min(1.15, userTurn - dx * 0.0042));
-  userPitch = Math.max(-0.8, Math.min(0.8, userPitch - dy * 0.0032));
-  userHold = 4;
+  turnCamera(orbit, dx, dy);
 }
 
 function zoom(deltaY) {
   const k = Math.exp(deltaY * 0.0011);
-  orbit.tRadius = Math.max(180, Math.min(980, orbit.tRadius * k));
-  userHold = 4;
+  orbit.tRadius = Math.max(180, Math.min(1100, orbit.tRadius * k));
 }
 
 window.__galaxy = {
   setPlaying, setMode, orbitBy, zoom, setPreset, setTheme, setParams, getParams,
   isDetail: () => orbit.mode === 'detail',
-  // 歌词舞台用：用户拖动的累计偏航/俯仰 + 当前视距，单位弧度 / 世界单位
+  getLyricTransform: () => lyricTransform,
   getOrbit: () => ({
-    turn: userTurn,
-    pitch: userPitch,
-    radius: orbit.radius,
-    baseRadius: baseRadius || orbit.radius,
+    turn: orbit.theta - detailTheta,
+    pitch: orbit.phi - detailPhi,
   }),
   getPreset: () => preset,
   getDebug: () => ({
@@ -590,6 +661,9 @@ window.__galaxy = {
     uBright: galaxyMat.uniforms.uBright.value,
     uDensity: galaxyMat.uniforms.uDensity.value,
     visible: galaxy.visible,
+    diffuse: diffuseStars.visible,
+    cameraTarget: [orbit.tTheta, orbit.tPhi, orbit.tRadius],
+    spinRate: currentSpinRate,
   }),
   getPalette: () => ({
     in: '#' + palette.in.getHexString(),
@@ -611,6 +685,7 @@ resize();
 const clock = new THREE.Clock();
 let boost = 1;
 let detailMix = 0;
+let currentSpinRate = 0;
 const WHITE = new THREE.Color(0xffffff);
 const TMP_C = new THREE.Color();
 const TMP_V = new THREE.Vector3();
@@ -626,6 +701,11 @@ function animate(now = performance.now()) {
   if (document.hidden) return;
 
   const isDetail = orbit.mode === 'detail';
+  const diffuse = isDetail && params.detailStyle === 'diffuse';
+  const spiral = !diffuse && (isDetail || preset === 'spiral');
+  galaxy.visible = coreSprite.visible = diskGlow.visible = spiral;
+  dustGroup.visible = !isDetail && preset === 'dust';
+  diffuseStars.visible = diffuse;
   const move = !reducedMotion.matches;
   const ease = move ? (1 - Math.exp(-dt * 7)) : 1;
   const targetMix = isDetail ? 1 : 0;
@@ -652,21 +732,27 @@ function animate(now = performance.now()) {
   galaxyMat.uniforms.uCOut.value.copy(palette.out);
   galaxyMat.uniforms.uCAccent.value.copy(palette.accent);
 
-  // 自转：首页缓慢环绕；详情页几乎静止，只留极轻的漂移（太快会让人晕）
+  // Detail rotation is independent of playback and camera interaction.
   const spinK = move ? params.spin : 0;
-  const selfSpin = (isDetail ? (playing ? 0.0045 : 0.003) : (playing ? 0.05 : 0.022)) * spinK;
-  galaxy.rotation.y += dt * selfSpin + orbit.spin * dt * 40;
+  const detailSpin = diffuse ? .012 : .003;
+  currentSpinRate = (isDetail ? detailSpin : (playing ? .05 : .022)) * spinK;
+  galaxy.rotation.y += dt * currentSpinRate;
+  if (diffuse) {
+    diffuseStars.rotation.y += dt * currentSpinRate;
+    diffuseGeo.setDrawRange(0, Math.round(diffuseCount * params.density));
+    const uniforms = diffuseMat.uniforms;
+    if (move) uniforms.uMotion.value += dt * params.flow;
+    uniforms.uSize.value = params.size * renderer.getPixelRatio();
+    uniforms.uBright.value = .78 * params.bright;
+    uniforms.uTint.value.copy(palette.mid).lerp(WHITE, .80);
+  }
   galaxy.rotation.x = 0.10 + detailMix * 0.04;
   dustGroup.rotation.y += dt * 0.014 * spinK;
   stars.rotation.y -= dt * 0.006 * spinK;
   halo.rotation.y -= dt * 0.0035 * spinK;
 
   // 相机：首页自动缓慢环绕 + 鼠标视差；详情页交给用户
-  userHold = Math.max(0, userHold - dt);
-  if (isDetail) {
-    // 拖动/缩放后先停 4 秒再恢复极慢的自动环绕，避免和用户抢镜头
-    if (userHold <= 0) orbit.tTheta += dt * 0.0025 * spinK;
-  } else {
+  if (!isDetail) {
     // 微光尘埃预设保持构图稳定，避免尘云飘到列表文字上
     orbit.tTheta += dt * (move && preset !== 'dust' ? 0.02 : 0);
     orbit.tPhi = view().phi + (move ? mouse.y * 0.06 : 0);
@@ -690,12 +776,13 @@ function animate(now = performance.now()) {
     r * Math.cos(phi) * Math.cos(theta)
   );
 
-  // 详情页让亮星核退到歌词右侧，并在视角过渡期间保持连续。
-  const lookOff = 130 + 40 * detailMix;
+  // The detail camera looks at the shared center. Retain the home composition.
+  const lookOff = isDetail ? 0 : 130 * (1 - detailMix);
   TMP_V.copy(camera.position).multiplyScalar(-1).normalize();
   TMP_V2.set(0, 1, 0);
   TMP_V3.crossVectors(TMP_V, TMP_V2).normalize().multiplyScalar(-lookOff);
   camera.lookAt(TMP_V3);
+  if (isDetail) positionLyricPlane();
 
   coreSprite.material.opacity = 0.07 + detailMix * 0.05 + (playing ? 0.02 : 0);
   coreSprite.scale.setScalar(300 + detailMix * 76);
@@ -706,7 +793,7 @@ function animate(now = performance.now()) {
   haloMat.color.copy(palette.mid).lerp(WHITE, 0.62);
   haloMat.opacity = 0.14 + detailMix * 0.24;
 
-  const cloudK = (0.5 + detailMix * 0.5) * (playing ? 1.12 : 1) * params.cloud;
+  const cloudK = (diffuse ? .19 : 0.5 + detailMix * 0.5) * (playing ? 1.12 : 1) * params.cloud;
   for (let i = 0; i < nebulaClouds.length; i++) {
     const sp = nebulaClouds[i];
     sp.material.opacity = sp.userData.base * cloudK;

@@ -1,4 +1,4 @@
-export function bindSettingsPages(primary, panel, reduced) {
+export function bindSettingsPages(primary, panel, reduced, directTrigger) {
   const cards = [...primary.querySelectorAll('[data-settings-page]')];
   const pages = [...panel.querySelectorAll('[data-settings-content]')];
   const back = panel.querySelector('#settings-page-close');
@@ -12,6 +12,11 @@ export function bindSettingsPages(primary, panel, reduced) {
     const anchor = card.getBoundingClientRect();
     const width = panel.offsetWidth;
     const height = panel.offsetHeight;
+    if (card === directTrigger) {
+      panel.style.left = Math.max(12, anchor.right - width) + 'px';
+      panel.style.top = anchor.bottom + 8 + 'px';
+      return { anchor, right: false };
+    }
     const rightEdge = primary.offsetLeft + primary.offsetWidth;
     const right = rightEdge + width + 9 <= innerWidth - 12;
     const left = right ? rightEdge + 9 : primary.offsetLeft - width - 9;
@@ -30,6 +35,7 @@ export function bindSettingsPages(primary, panel, reduced) {
     animation?.cancel();
     panel.inert = true;
     panel.hidden = true;
+    panel.classList.remove('detail-studio');
     previous.setAttribute('aria-expanded', 'false');
     if (restoreFocus) previous.focus({ preventScroll: true });
     return true;
@@ -50,12 +56,14 @@ export function bindSettingsPages(primary, panel, reduced) {
     panel.querySelector('#settings-page-heading').textContent = card.querySelector('span').textContent;
     for (const page of pages) page.hidden = page.dataset.settingsContent !== card.dataset.settingsPage;
     panel.querySelector('.settings-body').scrollTop = 0;
+    panel.classList.toggle('detail-studio', card === directTrigger);
     panel.hidden = false;
     panel.inert = false;
     const { anchor, right } = position(card);
     if (!reduced.matches) {
       const target = panel.getBoundingClientRect();
-      const originX = (right ? anchor.right : anchor.left - target.width * .34) - target.left;
+      const originX = card === directTrigger ? target.width * .66
+        : (right ? anchor.right : anchor.left - target.width * .34) - target.left;
       const originY = anchor.top + 3 - target.top;
       animation = panel.animate([
         { transform: `translate(${originX}px,${originY}px) scale(.34,.62)`, opacity: .18 },
@@ -64,6 +72,13 @@ export function bindSettingsPages(primary, panel, reduced) {
     }
     if (pin) back.focus({ preventScroll: true });
   }
+  directTrigger.addEventListener('click', () => {
+    if (current === directTrigger) close(true);
+    else show(directTrigger, true);
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (current === directTrigger && !panel.contains(event.target) && !directTrigger.contains(event.target)) close();
+  });
 
   function hidePreviewSoon() {
     clearTimeout(closeTimer);

@@ -1,6 +1,7 @@
 // Electron 主进程：窗口 + IPC（矩阵播放链 / 搜索 / 歌单 / 歌词 / 矩阵状态）
 'use strict';
 const { app, BrowserWindow, ipcMain, shell, nativeImage, dialog } = require('electron');
+const { applyRoundedWindow } = require('./src/window-shape');
 const path = require('path');
 const fs = require('fs');
 const { findUpdate, downloadUpdate, verifiedFile } = require('./src/updates');
@@ -136,6 +137,7 @@ function createWindow() {
       webSecurity: true,
     },
   });
+  applyRoundedWindow(win);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.setMenuBarVisibility(false);
   if (process.env.LUNAXY_DEBUG) {

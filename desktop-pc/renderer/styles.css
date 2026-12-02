@@ -354,12 +354,17 @@ input { font-family: inherit; }
 .hero-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .hero h1 { font-size: 30px; font-weight: 600; letter-spacing: 2.4px; }
 
-.import-box { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; max-width: 620px; }
+.import-box {
+  display: flex; align-items: center; gap: 10px; padding: 6px; max-width: 620px;
+  border-radius: 24px; transition: border-color .18s, background .18s;
+}
+.import-box:focus-within { border-color: rgba(163,144,255,.65); background: var(--surface-strong); }
 .search-ico { color: var(--text-faint); }
 .import-box input {
-  flex: 1; background: none; border: none; outline: none; color: var(--text);
-  font-size: 13.5px; padding: 8px 2px; letter-spacing: .3px;
+  flex: 1; min-width: 0; background: none; border: none; outline: none; color: var(--text);
+  font-size: 13.5px; padding: 8px 12px; border-radius: 18px; letter-spacing: .3px;
 }
+.import-box .btn-primary { flex: none; border-radius: 18px; }
 .import-box input::placeholder { color: var(--text-faint); }
 
 /* 发现页标题同行的搜索框 */
@@ -672,8 +677,11 @@ input { font-family: inherit; }
 .np-glow {
   position: absolute; inset: 0; pointer-events: none;
   background:
-    radial-gradient(ellipse at 65% 50%, transparent 10%, rgba(4,5,13,.26) 64%, rgba(3,4,10,.62) 100%),
+    radial-gradient(ellipse at center, transparent 22%, rgba(4,5,13,.23) 70%, rgba(3,4,10,.5) 100%),
     linear-gradient(180deg, rgba(4,5,12,.54), transparent 22%, transparent 78%, rgba(4,5,12,.53));
+}
+[data-galaxy-style="diffuse"] .np-glow {
+  background: linear-gradient(180deg, rgba(4,5,12,.24), transparent 20%, transparent 82%, rgba(4,5,12,.2));
 }
 
 .np-edge {
@@ -688,12 +696,14 @@ input { font-family: inherit; }
 .np-topbar .glass-btn, .np-bottombar {
   opacity: 0; pointer-events: none; transition: opacity .15s var(--soft);
 }
-.np-edge-top:is(:hover, :focus-within) .glass-btn,
+.np-edge-top:is(:hover, :has(:focus-visible)) .glass-btn,
+.np-topbar .glass-btn[aria-expanded="true"],
 .np-edge-bottom:is(:hover, :focus-within, :has(.player-progress:active)) .np-bottombar,
 body[data-open-player-panel] #nowplaying.open .np-bottombar {
   opacity: 1; pointer-events: auto;
 }
 .np-back { justify-self: start; }
+.np-studio { justify-self: end; }
 .np-bottombar { margin-bottom: 25px; }
 .glass-btn {
   display: inline-flex; align-items: center; gap: 7px;
@@ -723,7 +733,6 @@ body[data-open-player-panel] #nowplaying.open .np-bottombar {
 
 .np-stage {
   position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
-  perspective: 1100px; perspective-origin: 50% 46%;
 }
 .np-stage::before {
   content: ''; position: absolute; inset: 0; pointer-events: none;
@@ -872,6 +881,7 @@ body[data-open-player-panel] #nowplaying.open .np-bottombar {
 
 .settings-sheet { width: min(216px, calc(100vw - 24px)); }
 .settings-subpanel { z-index: 75; width: min(333px, calc(100vw - 24px)); max-height: min(530px, calc(100vh - 24px)); }
+.settings-subpanel.detail-studio { max-height: min(540px, calc(100vh - 94px)); }
 .settings-body { overflow: auto; min-height: 0; padding: 2px 5px 4px; scrollbar-width: thin; }
 .settings-page { padding: 4px 0 3px; }
 .settings-page[hidden], .updates-actions [hidden] { display: none; }
@@ -888,6 +898,11 @@ body[data-open-player-panel] #nowplaying.open .np-bottombar {
 .settings-page .ap-row { margin-top: 11px; }
 .studio-page .st-body { padding: 0; overflow: visible; }
 .studio-page .st-foot { padding: 10px 0 0; margin-top: 8px; }
+.st-scene { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; font-size: 12px; }
+.st-scene select {
+  font: inherit; color: var(--text); background: #202035; border: 1px solid var(--border-strong);
+  border-radius: 12px; padding: 7px 10px; color-scheme: dark;
+}
 
 .glass-option { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 5px 0; color: #dedff2; font-size: 11.5px; }
 .glass-option output { color: #bdb0ed; min-width: 40px; text-align: right; font-variant-numeric: tabular-nums; }

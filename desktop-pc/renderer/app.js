@@ -95,7 +95,7 @@ $('#ap-follow').onclick = () => {
 const SKEY = 'lunaxy.galaxy.params.v1';
 const GAL_DEFAULTS = {
   spin: 1, flow: 1, rush: 1, density: 1, bright: 1, size: 1,
-  dist: 660, tilt: 0.42, cloud: 1,
+  dist: 660, tilt: 0.42, cloud: 1, detailStyle: 'spiral',
 };
 const STUDIO_ROWS = [
   { k: 'spin', label: '自转速度', min: 0, max: 3, step: 0.05, fmt: (v) => v.toFixed(2) + '×' },
@@ -111,7 +111,6 @@ const STUDIO_ROWS = [
   { k: 'wpDim', label: '壁纸压暗', min: 0, max: 0.92, step: 0.02, set: 'stage', fmt: (v) => Math.round(v * 100) + '%' },
   { k: 'wpBlur', label: '壁纸模糊', min: 0, max: 26, step: 1, set: 'stage', fmt: (v) => v.toFixed(0) + 'px' },
   { k: 'wpParallax', label: '壁纸视差', min: 0, max: 1.6, step: 0.05, set: 'stage', fmt: (v) => v.toFixed(2) },
-  { k: 'lyricFollow', label: '歌词跟随', min: 0, max: 2, step: 0.05, set: 'stage', fmt: (v) => (v === 0 ? '关闭' : v.toFixed(2) + '×') },
   { k: 'lyricSize', label: '歌词字号', min: 0.75, max: 1.5, step: 0.02, set: 'stage', fmt: (v) => Math.round(v * 100) + '%' },
 ];
 
@@ -122,7 +121,6 @@ const STAGE_DEFAULTS = {
   wpDim: 0.52,
   wpBlur: 0,
   wpParallax: 0.35,
-  lyricFollow: 0.8,
   lyricSize: 1,
 };
 
@@ -183,8 +181,16 @@ function paintRow(row, input, v) {
     `linear-gradient(90deg, rgba(146,124,255,.9) 0%, rgba(104,198,255,.9) ${p}%, rgba(255,255,255,.13) ${p}%, rgba(255,255,255,.13) 100%)`;
 }
 
-// 壁纸卡片固定在控制室顶部
-stBody.append(buildWallpaperCard());
+const sceneChoice = document.createElement('label');
+sceneChoice.className = 'st-scene';
+sceneChoice.innerHTML = '<span>详情星河</span><select aria-label="详情星河"><option value="spiral">螺旋星河</option><option value="diffuse">弥漫星河</option></select>';
+const sceneSelect = sceneChoice.querySelector('select');
+sceneSelect.addEventListener('change', () => {
+  studioParams.detailStyle = sceneSelect.value;
+  applyDetailStyle();
+  saveStudioSoon();
+});
+stBody.append(sceneChoice, buildWallpaperCard());
 
 for (const row of STUDIO_ROWS) {
   const el = document.createElement('div');
@@ -289,7 +295,8 @@ function saveStudioSoon() {
 function syncStudio() {
   const gal = { ...GAL_DEFAULTS, ...studioParams };
   const stg = { ...STAGE_DEFAULTS, ...stageParams };
-  if (galaxy().setParams) galaxy().setParams(gal);
+  galaxy().setParams(gal);
+  applyDetailStyle();
   applyStageVars();
   for (const row of STUDIO_ROWS) {
     const input = stInputs.get(row.k);
@@ -300,6 +307,12 @@ function syncStudio() {
   }
 }
 
+function applyDetailStyle() {
+  const style = studioParams.detailStyle === 'diffuse' ? 'diffuse' : 'spiral';
+  sceneSelect.value = style;
+  $('#nowplaying').dataset.galaxyStyle = style;
+  galaxy().setParams({ detailStyle: style });
+}
 
 $('#st-reset').onclick = (e) => {
   e.stopPropagation();
@@ -669,7 +682,7 @@ const queuePanel = bindQueuePanel({
     highlightPlaying();
   },
 });
-const settingsPages = bindSettingsPages($('#settings-panel'), $('#settings-subpanel'), motionPreference);
+const settingsPages = bindSettingsPages($('#settings-panel'), $('#settings-subpanel'), motionPreference, $('#np-studio'));
 const playerPanels = bindPlayerPanels({
   containsSettingsPage: settingsPages.contains,
   afterClose(panel) {
@@ -1077,6 +1090,7 @@ function closeDetail() {
   sharedTransition?.();
   const from = captureTrackVisuals('detail');
   playerPanels.close({ reverse: false });
+  settingsPages.close();
   state.detailOpen = false;
   npEl.classList.remove('open', 'dragging');
   npEl.setAttribute('aria-hidden', 'true');
@@ -1090,33 +1104,29 @@ function closeDetail() {
 }
 
 window.addEventListener('galaxy-ready', () => {
+  applyAppearance();
+  syncStudio();
   galaxy().setMode(state.detailOpen ? 'detail' : 'home');
   galaxy().setPlaying(state.playing);
 });
 
 $('#np-back').onclick = closeDetail;
 const lyrWrap = document.querySelector('.np-lyrics-wrap');
-const DEG = 180 / Math.PI;
 let stageRaf = 0;
 let lastStageKey = '';
 
 function syncStageTransform() {
   const p = stageParams;
   const g = window.__galaxy;
-  const o = (g && g.getOrbit) ? g.getOrbit() : { turn: 0, pitch: 0, radius: 0, baseRadius: 0 };
-  const k = p.lyricFollow;
-  const yaw = Math.max(-32, Math.min(32, o.turn * DEG * 0.95 * k));
-  const pit = Math.max(-20, Math.min(20, -o.pitch * DEG * 0.72 * k));
-  const dz = Math.max(-200, Math.min(200, (o.baseRadius - o.radius) * 0.55 * k));
-  const key = yaw.toFixed(2) + '|' + pit.toFixed(2) + '|' + dz.toFixed(1);
-  if (key !== lastStageKey) {
-    lastStageKey = key;
-    lyrWrap.style.transform =
-      'rotateY(' + yaw.toFixed(2) + 'deg) rotateX(' + pit.toFixed(2) + 'deg) translateZ(' + dz.toFixed(1) + 'px)';
+  const transform = g?.getLyricTransform() || '';
+  if (transform !== lastStageKey) {
+    lastStageKey = transform;
+    lyrWrap.style.transform = transform;
   }
-  if (wallpaper && wallpaper.dataUrl && p.wpParallax > 0) {
-    const px = -o.turn * 82 * p.wpParallax;
-    const py = o.pitch * 64 * p.wpParallax;
+  if (g && wallpaper?.dataUrl && p.wpParallax > 0) {
+    const o = g.getOrbit();
+    const px = -Math.sin(o.turn) * 82 * p.wpParallax;
+    const py = Math.sin(o.pitch) * 64 * p.wpParallax;
     wpLayer.style.transform = 'translate3d(' + px.toFixed(1) + 'px, ' + py.toFixed(1) + 'px, 0)';
   }
 }
@@ -1421,7 +1431,6 @@ resetLyrics('暂无歌词');
 highlightPlaying();
 bindGlassPreferences($('#glass-settings'), $('#glass-reset'));
 bindUpdateSettings(api.updates);
-window.addEventListener('load', () => { applyAppearance(); applyStageVars(); applyWallpaper(); syncStudio(); });
 window.addEventListener('resize', () => { placeNavPill(false); sharedTransition?.(); });
 api.matrix.status().then(s => { $('#tb-matrix').textContent = s.compact; }).catch(() => {});
 

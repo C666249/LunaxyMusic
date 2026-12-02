@@ -299,6 +299,44 @@ async function run() {
     await move(55, 30);
     const back = await point('#np-back');
     assert.equal(await js(`document.elementFromPoint(${back.join(',')}).closest('button').id`), 'np-back');
+    await move(640, 340);
+    await until('getComputedStyle(document.querySelector("#np-studio")).opacity === "0"');
+    const studio = await point('#np-studio');
+    assert.ok(studio[0] > 1000 && studio[1] < 75);
+    await move(...studio);
+    await until('getComputedStyle(document.querySelector("#np-studio")).opacity === "1"');
+    await click(...studio);
+    await settledPanel('settings-subpanel');
+    assert.equal(await js('document.querySelector("#settings-subpanel").classList.contains("detail-studio")'), true);
+    await js(`(() => {
+      const select = document.querySelector('.st-scene select');
+      select.value = 'diffuse';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await until('window.__galaxy.getDebug().diffuse && JSON.parse(localStorage.getItem("lunaxy.galaxy.params.v1") || "{}").detailStyle === "diffuse"');
+    await click(...await point('#settings-page-close'));
+    await move(620, 350);
+    await until('getComputedStyle(document.querySelector("#np-studio")).opacity === "0"');
+    await until('!!document.querySelector(".np-lyrics-wrap").style.transform');
+    await screenshot(win, 'diffuse-starfield');
+    const initialOrbit = await js('window.__galaxy.getDebug()');
+    const initialTransform = await js('document.querySelector(".np-lyrics-wrap").style.transform');
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x: 620, y: 350, button: 'left', buttons: 1, clickCount: 1 });
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 810, y: 407, buttons: 1 });
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 810, y: 407, button: 'left', clickCount: 1 });
+    await until(`document.querySelector('.np-lyrics-wrap').style.transform !== ${JSON.stringify(initialTransform)}`);
+    const rotated = await js(`(() => {
+      const matrix = new DOMMatrix(document.querySelector('.np-lyrics-wrap').style.transform);
+      return { ...window.__galaxy.getDebug(), center: [matrix.m41, matrix.m42], perspective: matrix.m14 };
+    })()`);
+    assert.equal(rotated.spinRate, initialOrbit.spinRate);
+    assert.ok(Math.abs(rotated.cameraTarget[0] - initialOrbit.cameraTarget[0]) > .5);
+    assert.ok(Math.abs(rotated.center[0]) < .01 && Math.abs(rotated.center[1]) < .01);
+    assert.notEqual(rotated.perspective, 0);
+    await screenshot(win, 'diffuse-starfield-orbit');
+    await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 640, y: 390, deltaX: 0, deltaY: -220 });
+    await until(`window.__galaxy.getDebug().cameraTarget[2] < ${rotated.cameraTarget[2]}`);
+    assert.equal(await js('window.__galaxy.getDebug().spinRate'), initialOrbit.spinRate);
     await move(...await point('#mini-queue'));
     await click(...await point('#mini-queue'));
     await settledPanel('queue-panel');
@@ -349,6 +387,6 @@ async function run() {
 const watchdog = setTimeout(() => {
   console.error('Electron UI smoke test exceeded its overall deadline');
   app.exit(1);
-}, 115000);
+}, 160000);
 app.whenReady().then(run).then(() => app.exit(0), (error) => { console.error(error); app.exit(1); })
   .finally(() => clearTimeout(watchdog));
