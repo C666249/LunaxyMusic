@@ -144,6 +144,7 @@
           <div class="import-box glass">
             <input id="import-input" type="text" placeholder="粘贴网易云 / QQ / 酷我 / 酷狗 歌单分享链接或 ID…" autocomplete="off" />
             <button id="import-btn" class="btn-primary">导入</button>
+            <button id="import-file" type="button" class="import-file" title="选择手机导出的 Lunaxy 歌单文件">导入文件</button>
           </div>
           <div id="import-status" class="status-line"></div>
           <div id="playlist-list" class="playlist-grid"></div>
@@ -298,6 +299,7 @@
   <div id="nowplaying" aria-hidden="true" tabindex="-1" inert>
     <div class="np-glow"></div>
     <div class="np-edge np-edge-top">
+      <div class="np-window-drag" aria-hidden="true"></div>
       <div class="np-topbar">
         <button class="glass-btn np-back" id="np-back"><svg class="ico"><use href="#i-back" /></svg>返回</button>
         <div class="np-meta">

@@ -109,8 +109,8 @@ input { font-family: inherit; }
 }
 .tb-badge.live { color: var(--ok); border-color: rgba(126,232,162,.3); background: rgba(126,232,162,.07); }
 
-.tb-right { display: flex; align-items: center; gap: 10px; -webkit-app-region: no-drag; }
-.tb-controls { display: flex; }
+.tb-right { display: flex; align-items: center; gap: 10px; }
+.tb-controls { display: flex; -webkit-app-region: no-drag; }
 .tb-btn {
   width: 44px; height: 46px; display: grid; place-items: center; color: var(--text-dim);
   transition: background .18s, color .18s, transform .3s var(--spring);
@@ -365,6 +365,10 @@ input { font-family: inherit; }
   font-size: 13.5px; padding: 8px 12px; border-radius: 18px; letter-spacing: .3px;
 }
 .import-box .btn-primary { flex: none; border-radius: 18px; }
+.import-file { flex: none; padding: 8px 11px; border-radius: 16px; font-size: 12px; color: var(--text); background: rgba(175,160,241,.1); transition: background .2s, transform .28s var(--spring); }
+.import-file:hover { background: rgba(175,160,241,.21); }
+.import-file:active { transform: scale(.95); }
+.import-box.drop-ready { border-color: var(--accent); box-shadow: 0 0 0 3px #9b84ff26, inset 0 0 20px #ab91ff1c; }
 .import-box input::placeholder { color: var(--text-faint); }
 
 /* 发现页标题同行的搜索框 */
@@ -734,6 +738,8 @@ input { font-family: inherit; }
   position: absolute; left: 0; right: 0; z-index: 3; -webkit-app-region: no-drag; cursor: default;
 }
 .np-edge-top { top: 0; height: 88px; }
+.np-window-drag { display: none; position: absolute; inset: 0 42px auto; height: 15px; -webkit-app-region: drag; }
+#nowplaying.open .np-window-drag { display: block; }
 .np-edge-bottom { bottom: 0; height: 120px; display: grid; justify-content: center; align-items: end; }
 .np-topbar {
   display: grid; grid-template-columns: minmax(106px, 1fr) minmax(0, max-content) minmax(106px, 1fr);

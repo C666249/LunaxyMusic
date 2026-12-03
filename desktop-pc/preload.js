@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('lunaxy', {
     append: (id, song) => ipcRenderer.invoke('playlists:append', id, song),
     merge: (name, ids) => ipcRenderer.invoke('playlists:merge', name, ids),
     import: (input) => ipcRenderer.invoke('playlists:import', input),
+    importFile: () => ipcRenderer.invoke('playlists:import-file'),
+    importBundle: (text) => ipcRenderer.invoke('playlists:import-bundle', text),
     remove: (id) => ipcRenderer.invoke('playlists:remove', id),
     export: (id) => ipcRenderer.invoke('playlists:export', id),
   },
@@ -46,6 +48,7 @@ contextBridge.exposeInMainWorld('lunaxy', {
   window: {
     minimize: () => ipcRenderer.invoke('window:minimize'),
     maximize: () => ipcRenderer.invoke('window:maximize'),
+    drag: phase => ipcRenderer.send('window:drag', phase),
     close: () => ipcRenderer.invoke('window:close'),
   },
 });

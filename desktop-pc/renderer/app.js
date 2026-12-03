@@ -332,6 +332,31 @@ $('#btn-min').onclick = () => api.window.minimize();
 $('#btn-max').onclick = () => api.window.maximize();
 $('#btn-close').onclick = () => api.window.close();
 
+// Native caption regions consume the gesture when available. Receiving a pointer
+// event here means the frameless window needs the main-process fallback.
+for (const bar of [$('#titlebar'), $('.np-window-drag')]) {
+  let pointer = null;
+  bar.addEventListener('pointerdown', event => {
+    if (!api.window.drag || event.button !== 0 || !event.isPrimary || event.target.closest('button')) return;
+    pointer = event.pointerId;
+    bar.setPointerCapture(pointer);
+    api.window.drag('start');
+  });
+  const end = event => {
+    if (event.pointerId !== pointer) return;
+    pointer = null;
+    api.window.drag('end');
+  };
+  window.addEventListener('pointermove', event => {
+    if (event.pointerId !== pointer) return;
+    if (event.buttons & 1) api.window.drag('move');
+    else end(event);
+  }, true);
+  for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, end, true);
+  window.addEventListener('blur', () => { pointer = null; });
+  bar.addEventListener('dblclick', event => { if (!event.target.closest('button')) api.window.maximize?.(); });
+}
+
 // ---------- 播放链路步骤（右上角） ----------
 const flowEl = $('#source-flow');
 const flowSteps = $$('.flow-step');
@@ -1490,7 +1515,7 @@ async function renderPlaylists() {
   $('#playlist-detail').classList.add('hidden');
   grid.classList.remove('hidden');
   grid.innerHTML = '';
-  if (!list.length) grid.innerHTML = '<div class="status-line">还没有歌单。粘贴四平台歌单分享链接导入，或导入 .lunaxyplaylist 文件。</div>';
+  if (!list.length) grid.innerHTML = '<div class="status-line">还没有歌单。可粘贴分享链接，或选择、拖入 Lunaxy 歌单文件。</div>';
   list.forEach((p, i) => {
     const card = document.createElement('article');
     card.className = 'pl-card';
@@ -1535,19 +1560,58 @@ async function renderPlaylists() {
   });
 }
 
-$('#import-btn').onclick = async () => {
-  const input = $('#import-input').value.trim();
-  if (!input) return;
-  $('#import-status').textContent = '导入中…';
-  const r = await api.playlists.import(input);
-  if (r.ok) {
-    $('#import-status').textContent = `✓ 已导入「${r.name}」${r.count} 首`;
-    $('#import-input').value = '';
-    renderPlaylists();
-  } else {
-    $('#import-status').textContent = '✕ ' + r.error;
-  }
+const importPage = $('#page-playlists');
+const importBox = $('.import-box');
+const importInput = $('#import-input');
+const importStatus = $('#import-status');
+const importLink = $('#import-btn');
+const importFile = $('#import-file');
+let importing = false;
+
+async function runPlaylistImport(operation, clearInput = false) {
+  if (importing) return;
+  importing = importLink.disabled = importFile.disabled = true;
+  importStatus.textContent = '导入中…';
+  try {
+    const result = await operation();
+    if (result.canceled) { importStatus.textContent = ''; return; }
+    if (!result.ok) throw new Error(result.error);
+    importStatus.textContent = `✓ 已导入「${result.name}」${result.count} 首`;
+    if (clearInput) importInput.value = '';
+    if (importPage.classList.contains('active')) await renderPlaylists();
+  } catch (error) { importStatus.textContent = '✕ ' + error.message; }
+  finally { importing = importLink.disabled = importFile.disabled = false; }
+}
+
+importLink.onclick = () => {
+  const input = importInput.value.trim();
+  if (input) runPlaylistImport(() => api.playlists.import(input), true);
 };
+importInput.addEventListener('keydown', event => { if (event.key === 'Enter') importLink.click(); });
+importFile.onclick = () => runPlaylistImport(() => api.playlists.importFile());
+
+document.addEventListener('dragover', event => {
+  if (!event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  const canImport = !importing && importPage.classList.contains('active');
+  event.dataTransfer.dropEffect = canImport ? 'copy' : 'none';
+  importBox.classList.toggle('drop-ready', canImport);
+});
+document.addEventListener('dragleave', event => {
+  if (!event.relatedTarget) importBox.classList.remove('drop-ready');
+});
+document.addEventListener('drop', event => {
+  const files = event.dataTransfer.files;
+  if (!files.length) return;
+  event.preventDefault();
+  importBox.classList.remove('drop-ready');
+  if (!importPage.classList.contains('active')) return;
+  runPlaylistImport(async () => {
+    if (files.length !== 1) throw new Error('请一次拖入一个歌单文件');
+    if (files[0].size > 32 * 1024 * 1024) throw new Error('歌单文件不能超过 32 MB');
+    return api.playlists.importBundle(await files[0].text());
+  });
+});
 $('#playlist-back').onclick = () => {
   ++playlistRequest;
   sharedTransition?.();

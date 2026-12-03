@@ -9,6 +9,7 @@ const netease = require('./catalog/netease');
 const qq = require('./catalog/qq');
 const kuwo = require('./catalog/kuwo');
 const kugou = require('./catalog/kugou');
+const MAX_PLAYLIST_BYTES = 32 * 1024 * 1024;
 
 class Store {
   constructor(appDir) {
@@ -106,9 +107,9 @@ class Store {
     const text = String(input || '').trim();
     if (!text) throw new Error('请输入歌单链接或 ID');
     // Lunaxy 歌单文件（JSON）
-    if (text.startsWith('{')) {
-      const root = JSON.parse(text);
-      if (root.format === 'lunaxy-playlist') return this.importLunaxyBundle(root);
+    if (text.startsWith('{')) return this.importBundleText(text);
+    if (/\.(?:lunaxyplaylist(?:\.json)?|json)$/i.test(text) && !/^https?:\/\//i.test(text)) {
+      throw new Error('请选择「导入文件」，或将原始歌单文件拖到这里');
     }
     const lower = text.toLowerCase();
     // 平台判定
@@ -129,8 +130,6 @@ class Store {
         attempts.push(['tx', () => qq.playlist(text)]);
         attempts.push(['kw', () => kuwo.playlist(text)]);
         attempts.push(['kg', () => kugou.playlist(text)]);
-      } else if (text.startsWith('{')) {
-        throw new Error('不是 Lunaxy 歌单文件');
       } else {
         throw new Error('无法识别歌单来源，请粘贴网易云/QQ/酷我/酷狗的分享链接或歌单 ID');
       }
@@ -146,14 +145,33 @@ class Store {
     throw new Error('歌单导入失败：' + errors.join('; '));
   }
 
-  importLunaxyBundle(root) {
+  async importPlaylistFile(filename) {
+    const file = await fs.promises.open(filename, 'r');
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile()) throw new Error('请选择一个歌单文件');
+      if (stat.size > MAX_PLAYLIST_BYTES) throw new Error('歌单文件超过 32 MB');
+      return this.importBundleText(await file.readFile('utf8'));
+    } finally { await file.close(); }
+  }
+
+  importBundleText(text) {
+    if (typeof text !== 'string' || !text.trim()) throw new Error('歌单文件是空的');
+    if (Buffer.byteLength(text) > MAX_PLAYLIST_BYTES) throw new Error('歌单文件超过 32 MB');
+    let root;
+    try { root = JSON.parse(text.trim()); } catch { throw new Error('歌单文件不是有效的 JSON'); }
+    if (root?.format !== 'lunaxy-playlist') throw new Error('不是 Lunaxy 歌单文件');
     if (root.version !== 1) throw new Error('歌单文件版本暂不支持');
+    if (!Array.isArray(root.songs)) throw new Error('歌单文件缺少歌曲列表');
     const name = String(root.name || 'Lunaxy 歌单').trim() || 'Lunaxy 歌单';
-    const songs = (root.songs || []).map(models.songFromJson).filter(Boolean)
-      .map(s => models.makeSong(s.title, s.artist, s.album, s.coverUrl, s.durationMs,
-        s.variants.filter(v => v.source !== 'local')));
-    const id = 'local:' + Date.now();
-    this.addPlaylist({ id, name, source: 'lunaxy', songs });
+    let songs;
+    try {
+      songs = root.songs.filter(s => s && typeof s.title === 'string').map(models.songFromJson)
+        .map(s => models.makeSong(s.title, s.artist, s.album, s.coverUrl, s.durationMs,
+          s.variants.filter(v => v.source !== 'local')));
+    } catch { throw new Error('歌单文件的歌曲信息格式有误'); }
+    const id = 'local:' + randomUUID();
+    this.writePlaylists([...this.data.playlists, { id, name, source: 'lunaxy', addedAt: Date.now(), songs }]);
     return { id, name, source: 'lunaxy', count: songs.length };
   }
 

@@ -30,4 +30,29 @@ function applyRoundedWindow(window, radius = 34) {
   apply();
 }
 
-module.exports = { applyRoundedWindow, roundedWindowRegion };
+function createWindowDrag(window, cursor) {
+  let drag = null;
+  return phase => {
+    if (phase === 'end') { drag = null; return; }
+    if (window.isFullScreen()) return;
+    if (phase === 'start') {
+      const point = cursor();
+      const bounds = window.getBounds();
+      drag = { point, bounds, moved: false, x: point.x - bounds.x, y: point.y - bounds.y };
+      return;
+    }
+    if (phase !== 'move' || !drag) return;
+    const point = cursor();
+    if (!drag.moved && Math.hypot(point.x - drag.point.x, point.y - drag.point.y) < 4) return;
+    if (!drag.moved && window.isMaximized()) {
+      const normal = window.getNormalBounds();
+      drag.x = Math.round(normal.width * Math.max(0, Math.min(1, drag.x / drag.bounds.width)));
+      drag.y = Math.max(8, Math.min(32, drag.y));
+      window.unmaximize();
+    }
+    drag.moved = true;
+    if (!window.isMaximized()) window.setPosition(point.x - drag.x, point.y - drag.y);
+  };
+}
+
+module.exports = { applyRoundedWindow, roundedWindowRegion, createWindowDrag };

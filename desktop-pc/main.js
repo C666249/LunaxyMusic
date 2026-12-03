@@ -1,7 +1,7 @@
 // Electron 主进程：窗口 + IPC（矩阵播放链 / 搜索 / 歌单 / 歌词 / 矩阵状态）
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, nativeImage, dialog } = require('electron');
-const { applyRoundedWindow } = require('./src/window-shape');
+const { app, BrowserWindow, ipcMain, shell, nativeImage, dialog, screen } = require('electron');
+const { applyRoundedWindow, createWindowDrag } = require('./src/window-shape');
 const path = require('path');
 const fs = require('fs');
 const { findUpdate, downloadUpdate, verifiedFile } = require('./src/updates');
@@ -22,6 +22,7 @@ process.on('uncaughtException', (err) => {
 });
 
 let win = null;
+let dragWindow;
 let hub = null;
 let store = null;
 
@@ -138,6 +139,8 @@ function createWindow() {
     },
   });
   applyRoundedWindow(win);
+  dragWindow = createWindowDrag(win, () => screen.getCursorScreenPoint());
+  win.on('blur', () => dragWindow?.('end'));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.setMenuBarVisibility(false);
   if (process.env.LUNAXY_DEBUG) {
@@ -208,6 +211,20 @@ app.whenReady().then(() => {
   ipcMain.handle('playlists:append', (_e, id, song) => store.appendPlaylistSong(id, song));
   ipcMain.handle('playlists:merge', (_e, name, ids) => store.mergePlaylists(name, ids));
   ipcMain.handle('playlists:import', async (_e, input) => { try { return { ok: true, ...(await store.importFromInput(input)) }; } catch (e) { return { ok: false, error: e.message }; } });
+  ipcMain.handle('playlists:import-file', async () => {
+    try {
+      const selection = await dialog.showOpenDialog(win, {
+        title: '导入 Lunaxy 歌单文件', properties: ['openFile'],
+        filters: [{ name: 'Lunaxy 歌单', extensions: ['lunaxyplaylist', 'json'] }],
+      });
+      if (selection.canceled || !selection.filePaths[0]) return { canceled: true };
+      return { ok: true, ...(await store.importPlaylistFile(selection.filePaths[0])) };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('playlists:import-bundle', (_e, text) => {
+    try { return { ok: true, ...store.importBundleText(text) }; }
+    catch (error) { return { ok: false, error: error.message }; }
+  });
   ipcMain.handle('playlists:remove', (_e, id) => { store.removePlaylist(id); return true; });
   ipcMain.handle('playlists:export', (_e, id) => store.exportPlaylist(id));
 
@@ -269,6 +286,9 @@ app.whenReady().then(() => {
 
   ipcMain.handle('window:minimize', () => win.minimize());
   ipcMain.handle('window:maximize', () => (win.isMaximized() ? win.unmaximize() : win.maximize()));
+  ipcMain.on('window:drag', (event, phase) => {
+    if (win && !win.isDestroyed() && event.sender === win.webContents) dragWindow?.(phase);
+  });
   ipcMain.handle('window:close', () => win.close());
   ipcMain.handle('shell:openExternal', (_e, url) => shell.openExternal(url));
 

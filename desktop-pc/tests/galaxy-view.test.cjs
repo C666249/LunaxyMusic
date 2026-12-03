@@ -39,3 +39,29 @@ test('window mask rounds the four corners without narrowing the resize edges', (
   for (const [x, y] of [[640, 0], [0, 400], [1279, 400], [640, 799]]) assert.equal(includes(x, y), true);
   assert.deepEqual(roundedWindowRegion(1280, 800, 0), []);
 });
+
+test('custom title drag only moves after the threshold and restores a maximized window', () => {
+  const { createWindowDrag } = require('../src/window-shape');
+  let point = { x: 650, y: 110 };
+  let maximized = false;
+  const moves = [];
+  const window = {
+    getBounds: () => ({ x: 50, y: 90, width: 1200, height: 800 }),
+    getNormalBounds: () => ({ x: 180, y: 160, width: 1000, height: 640 }),
+    isMaximized: () => maximized, isFullScreen: () => false,
+    unmaximize: () => { maximized = false; },
+    setPosition: (x,y) => moves.push([x,y]),
+  };
+  const handle = createWindowDrag(window, () => point);
+  handle('start');
+  point = { x: 651, y: 112 }; handle('move');
+  point = { x: 685, y: 133 }; handle('move');
+  handle('end');
+  point = { x: 700, y: 140 }; handle('move');
+  assert.deepEqual(moves, [[85,113]]);
+  maximized = true;
+  point = { x: 650, y: 110 }; handle('start');
+  point = { x: 650, y: 151 }; handle('move');
+  assert.equal(maximized, false);
+  assert.deepEqual(moves[1], [150,131]);
+});

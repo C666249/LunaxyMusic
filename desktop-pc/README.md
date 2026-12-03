@@ -26,7 +26,7 @@
 ## 功能
 
 - 四平台聚合搜索，精确录制合并为 canonical 轨道（Live/翻唱/Remix 版本降权）
-- 歌单导入：网易云 / QQ / 酷我 / 酷狗 分享链接或 ID，以及 `.lunaxyplaylist` 文件
+- 歌单导入：网易云 / QQ / 酷我 / 酷狗分享链接或 ID。手机导出的 `.lunaxyplaylist` 和 `.lunaxyplaylist.json` 可用「导入文件」打开，也可拖入歌单页。
 - 收藏、播放队列、128k/320k 切换、网易逐行歌词（含卡拉OK）
 - 矩阵状态页：Provider × 平台 READY 网格、冷却倒计时、最近求解轨迹（disclosure cascade 展开）
 
