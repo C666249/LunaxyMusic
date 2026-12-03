@@ -38,6 +38,15 @@ const KIND = {
   UNKNOWN: 'UNKNOWN',
 };
 
+const STRING_METADATA_ERROR = /^(?:typeerror:\s*)?cannot create property ['"][^'"]+['"] on string\b/i;
+const HTTP_LIMIT = /(?:^|\b(?:http(?:\/\d+(?:\.\d+)?)?|status\s*(?:code)?|code)\s*[:=]?\s*|状态码\s*[:：]?\s*)429\b/i;
+const LIMIT_MESSAGE = /\btoo many requests\b|\brate[- ]limit(?:s|ed|ing)?\b|请求频率受限|请求过于频繁|请求频繁/i;
+
+function isRateLimited(message) {
+  const text = String(message || '').trim();
+  return !STRING_METADATA_ERROR.test(text) && (HTTP_LIMIT.test(text) || LIMIT_MESSAGE.test(text));
+}
+
 class ResolverFailure extends Error {
   constructor(kind, message, lowerQualityMayHelp) {
     super(message);
@@ -45,9 +54,10 @@ class ResolverFailure extends Error {
     this.lowerQualityMayHelp = !!lowerQualityMayHelp;
   }
   static classify(message) {
-    const s = String(message || '').toLowerCase();
+    const s = String(message || '').trim().toLowerCase();
+    if (STRING_METADATA_ERROR.test(s)) return new ResolverFailure(KIND.INVALID_CANDIDATE, '音源元数据格式错误', false);
     if (s.includes('block ip') || s.includes('ip 被限制')) return new ResolverFailure(KIND.RATE_LIMITED, message, false);
-    if (s.includes('too many') || s.includes('429') || s.includes('频繁') || s.includes('rate')) return new ResolverFailure(KIND.RATE_LIMITED, message, false);
+    if (isRateLimited(s)) return new ResolverFailure(KIND.RATE_LIMITED, message, false);
     if (s.includes('初始化') || s.includes('音源初始化')) return new ResolverFailure(KIND.PROVIDER_INIT_FAILED, message, false);
     if (s.includes('超时') || s.includes('timeout') || s.includes('timed out') || s.includes('network') || s.includes('enotfound') || s.includes('econnrefused'))
       return new ResolverFailure(KIND.NETWORK, message, false);
@@ -59,10 +69,11 @@ class ResolverFailure extends Error {
 
 function friendlyReason(m) {
   const s = String(m || '').trim();
+  if (STRING_METADATA_ERROR.test(s)) return '音源元数据格式错误';
   const first = s.replace(/\r/g, '\n').split('\n', 2)[0].trim();
   const lower = first.toLowerCase();
   if (lower.includes('block ip') || lower.includes('ip 被限制')) return '当前网络被该 Provider 限制，已进入保护冷却';
-  if (lower.includes('too many') || first.includes('请求过于频繁') || lower.includes('429')) return '请求频率受限，已进入保护冷却';
+  if (isRateLimited(first)) return '请求频率受限，已进入保护冷却';
   if (first.includes('初始化')) return ('Provider 初始化失败' + suffix(first)).slice(0, 130);
   if (first.length > 130) return first.slice(0, 130) + '…';
   return first || '暂时不可用';
@@ -75,6 +86,15 @@ class HealthStore {
     this.filePath = filePath;
     this.data = { routes: {}, readyAffinity: {}, trackRoutes: {} };
     try { this.data = { ...this.data, ...JSON.parse(fs.readFileSync(filePath, 'utf-8')) }; } catch {}
+    let repaired = false;
+    for (const [key, route] of Object.entries(this.data.routes || {})) {
+      if (key.startsWith('global:') && route?.cooldownUntil && STRING_METADATA_ERROR.test(route.cooldownReason || '')) {
+        route.cooldownUntil = 0;
+        route.cooldownReason = '';
+        repaired = true;
+      }
+    }
+    if (repaired) this.save();
   }
   save() {
     try { fs.mkdirSync(path.dirname(this.filePath), { recursive: true }); fs.writeFileSync(this.filePath, JSON.stringify(this.data)); } catch {}
@@ -375,7 +395,8 @@ class AudioProviderHub {
             const probe = await http.probe(candidate.url);
             if (probe.checked && !probe.playable) {
               let failure = new ResolverFailure(KIND.NETWORK, 'HTTP ' + probe.statusCode + ' · ' + probe.reason, false);
-              if (probe.statusCode >= 500 && probe.statusCode <= 599 || probe.statusCode === 401 || probe.statusCode === 403)
+              if (probe.statusCode === 429) failure = new ResolverFailure(KIND.RATE_LIMITED, failure.message, false);
+              else if (probe.statusCode >= 500 && probe.statusCode <= 599 || probe.statusCode === 401 || probe.statusCode === 403)
                 failure = new ResolverFailure(KIND.TRACK_UNAVAILABLE, failure.message, false);
               log.add('candidate-reject', `${p.label()} × ${providerLabel(v.source)} / ${failure.message}`);
               this.health.routeFailure(p.id(), v.source, quality, failure.message, 0);
@@ -440,7 +461,7 @@ class AudioProviderHub {
     const lower = String(reason || '').toLowerCase();
     this.health.routeFailure(candidate.providerId, candidate.variant.source, candidate.quality, reason, 0);
     this.health.markFreshFailure(require('./models').songKey(song), candidate.variant.source, candidate.quality, candidate.providerId);
-    if (lower.includes('429') || lower.includes('too many') || lower.includes('请求过于频繁') || lower.includes('rate'))
+    if (isRateLimited(lower))
       this.health.globalFailure(candidate.providerId, reason, RATE_COOLDOWN);
     else if (lower.includes('block ip') || lower.includes('ip 被限制') || lower.includes('当前网络被该音源限制'))
       this.health.globalFailure(candidate.providerId, reason, BLOCK_COOLDOWN);
@@ -475,4 +496,4 @@ class AudioProviderHub {
   }
 }
 
-module.exports = { AudioProviderHub, ResolverFailure, KIND, MATRIX_PLATFORMS };
+module.exports = { AudioProviderHub, HealthStore, ResolverFailure, KIND, MATRIX_PLATFORMS };

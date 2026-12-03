@@ -11,13 +11,22 @@ function normalizeIdentity(s) {
     .replace(/[\s\p{P}，。！？：；、“”‘’《》【】（）()]+/gu, '');
 }
 
+function copyMusicInfo(raw) {
+  if (!raw) return null;
+  try {
+    // Android exports rawMusicInfo as JSON text. PC catalogs supply an object.
+    const info = typeof raw === 'string' ? JSON.parse(raw) : JSON.parse(JSON.stringify(raw));
+    return info && typeof info === 'object' && !Array.isArray(info) ? info : null;
+  } catch { return null; }
+}
+
 function makeVariant(source, sourceId, quality128, quality320, rawMusicInfo) {
   return {
     source: safe(source, ''),
     sourceId: safe(sourceId, ''),
     quality128: quality128 !== false,
     quality320: quality320 !== false,
-    rawMusicInfo: rawMusicInfo ? JSON.parse(JSON.stringify(rawMusicInfo)) : null,
+    rawMusicInfo: copyMusicInfo(rawMusicInfo),
   };
 }
 
@@ -89,8 +98,8 @@ function variantSupports(v, quality) {
 
 // 平台原生 musicInfo（V140 移植：保留原始对象，只补缺失别名）
 function musicInfo(variant, song) {
-  const out = variant.rawMusicInfo ? JSON.parse(JSON.stringify(variant.rawMusicInfo)) : {};
-  const putIfMissing = (k, val) => { if (!out[k] && val != null && val !== '') out[k] = val; };
+  const out = copyMusicInfo(variant.rawMusicInfo) || {};
+  const putIfMissing = (k, val) => { if (!Object.hasOwn(out, k) && val != null && val !== '') out[k] = val; };
   putIfMissing('id', variant.sourceId);
   putIfMissing('songmid', variant.sourceId);
   putIfMissing('songId', variant.sourceId);
@@ -104,12 +113,12 @@ function musicInfo(variant, song) {
     putIfMissing('artist', song.artist);
     putIfMissing('singer', song.artist);
     putIfMissing('albumName', song.album);
-    if (!out.album) out.album = song.album;
+    if (!Object.hasOwn(out, 'album')) out.album = song.album;
     if (song.durationMs > 0) {
       const total = Math.max(0, Math.floor(song.durationMs / 1000));
-      if (!out.interval) out.interval = String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
-      if (!out.duration) out.duration = song.durationMs;
-      if (!out.durationMs) out.durationMs = song.durationMs;
+      putIfMissing('interval', String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0'));
+      putIfMissing('duration', song.durationMs);
+      putIfMissing('durationMs', song.durationMs);
     }
   }
   return out;
