@@ -87,6 +87,11 @@ npm run dist           # = electron-builder --win --x64 --publish never
 
 工作流只操作 `desktop-pc/**` 与本工作流文件，不会改动安卓端代码和 `main` 分支。
 
+## FMV 组件复用
+
+- 新建歌单标签使用双端弹性下划线。 [Lunaxy 实现](renderer/library-panel.mjs) · [FMV 模块与接入说明](https://github.com/C666249/FMV/blob/d8523b811c1b5001423690314f90c3f761571c4a/skills/fluid-motion-vault/references/motion/lunaxy-tab-underline.md)
+- 主页播放条与详情迷你条共享薄边液态玻璃。 [Lunaxy 着色器](renderer/glass-material.mjs) · [Lunaxy 渲染接法](renderer/mini-glass.mjs) · [FMV 模块、预设与接入说明](https://github.com/C666249/FMV/blob/d8523b811c1b5001423690314f90c3f761571c4a/docs/materials/lume-glass/lunaxy-pc-v1/README.md)
+
 ## 与安卓 V140 的对应关系
 
 | 安卓（Java） | PC（Node.js） |
