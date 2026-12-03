@@ -6,6 +6,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const repository = 'C666249/LunaxyMusic';
 const releasesUrl = 'https://api.github.com/repos/' + repository + '/releases';
@@ -16,6 +17,7 @@ const trustedHosts = new Set([
 ]);
 const versionPattern = '(0|[1-9]\\d{0,7})\\.(0|[1-9]\\d{0,7})\\.(0|[1-9]\\d{0,7})';
 const pcTag = new RegExp('^pc-v(' + versionPattern + ')$');
+const installerName = new RegExp('^Lunaxy-PC-Setup-(' + versionPattern + ')-x64\\.exe$');
 const sha256 = /^[a-f0-9]{64}$/i;
 const maxPackageBytes = 512 * 1024 * 1024;
 
@@ -173,6 +175,41 @@ async function verifiedFile(file, update) {
   }
 }
 
+async function removeCachedInstaller(file, retryDelays) {
+  for (let attempt = 0; ; attempt++) {
+    try { await fsp.unlink(file); return; }
+    catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (attempt >= retryDelays.length || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+      // The installer can still hold its executable open while starting the new app.
+      await delay(retryDelays[attempt]);
+    }
+  }
+}
+
+async function cleanupInstalledUpdates(profile, version, { retryDelays = [1000, 2000, 4000, 8000, 15000] } = {}) {
+  if (!pcTag.test('pc-v' + version)) return;
+  const directory = path.join(profile, 'updates');
+  let entries;
+  try {
+    if (!(await fsp.lstat(directory)).isDirectory()) return;
+    entries = await fsp.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+
+  const removals = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const cachedVersion = installerName.exec(entry.name)?.[1];
+    if (cachedVersion && compareVersions(cachedVersion, version) <= 0) {
+      removals.push(removeCachedInstaller(path.join(directory, entry.name), retryDelays));
+    }
+  }
+  await Promise.all(removals);
+}
+
 async function downloadUpdate(fetch, update, profile, onProgress = () => {}) {
   const directory = path.join(profile, 'updates');
   await fsp.mkdir(directory, { recursive: true });
@@ -211,4 +248,4 @@ async function downloadUpdate(fetch, update, profile, onProgress = () => {}) {
   }
 }
 
-module.exports = { findUpdate, downloadUpdate, verifiedFile, readableGitHubResponse };
+module.exports = { findUpdate, downloadUpdate, verifiedFile, readableGitHubResponse, cleanupInstalledUpdates };

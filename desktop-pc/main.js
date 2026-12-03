@@ -4,7 +4,7 @@ const { app, BrowserWindow, ipcMain, shell, nativeImage, dialog, screen } = requ
 const { applyRoundedWindow, createWindowDrag } = require('./src/window-shape');
 const path = require('path');
 const fs = require('fs');
-const { findUpdate, downloadUpdate, verifiedFile } = require('./src/updates');
+const { findUpdate, downloadUpdate, verifiedFile, cleanupInstalledUpdates } = require('./src/updates');
 
 // 封面主色缓存：同一张封面只解一次
 const coverColorCache = new Map();
@@ -176,6 +176,10 @@ function createWindow() {
 
 app.whenReady().then(() => {
   setupUpdateHandlers();
+  if (process.platform === 'win32' && app.isPackaged && packageType === 'installer') {
+    cleanupInstalledUpdates(app.getPath('userData'), app.getVersion())
+      .catch(error => console.warn('[update-cache]', error.message));
+  }
   const dir = appDataDir();
   hub = new (require('./src/matrix').AudioProviderHub)(dir);
   store = new (require('./src/store').Store)(dir);

@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { findUpdate, downloadUpdate, readableGitHubResponse } = require('../src/updates');
+const { findUpdate, downloadUpdate, readableGitHubResponse, cleanupInstalledUpdates } = require('../src/updates');
 
 const repo = 'C666249/LunaxyMusic';
 const payload = Buffer.from('fixture update');
@@ -85,6 +85,65 @@ test('updates create a private cache beneath the app profile', async () => {
     assert.equal(file, path.join(profile, 'updates', entry.name));
     assert.deepEqual(await fs.readdir(profile), ['updates']);
     assert.deepEqual(await fs.readFile(file), payload);
+  } finally { await fs.rm(profile, { recursive: true, force: true }); }
+});
+
+test('startup removes cached installers through the installed version and preserves other downloads and data', async () => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'lunaxy-update-clean-'));
+  const cache = path.join(profile, 'updates');
+  const old = 'Lunaxy-PC-Setup-1.4.9-x64.exe';
+  const current = 'Lunaxy-PC-Setup-1.4.10-x64.exe';
+  const keep = ['Lunaxy-PC-Setup-1.4.11-x64.exe', 'Lunaxy-PC-Setup-1.5.0-x64.exe',
+    'Lunaxy-PC-1.4.10-x64-portable.exe', 'Uninstall Lunaxy PC.exe', '.lunaxy-downloading.part'];
+  try {
+    await cleanupInstalledUpdates(profile, '1.4.10');
+    await fs.mkdir(cache);
+    await fs.mkdir(path.join(cache, 'Lunaxy-PC-Setup-1.3.0-x64.exe'));
+    await fs.writeFile(path.join(profile, old), payload);
+    await Promise.all([old, current, ...keep].map(name => fs.writeFile(path.join(cache, name), payload)));
+    await cleanupInstalledUpdates(profile, '1.4.10-preview.1');
+    assert.ok((await fs.stat(path.join(cache, current))).isFile());
+    await cleanupInstalledUpdates(profile, '1.4.10');
+    assert.deepEqual((await fs.readdir(cache)).sort(), [...keep, 'Lunaxy-PC-Setup-1.3.0-x64.exe'].sort());
+    assert.deepEqual(await fs.readFile(path.join(profile, old)), payload);
+    await cleanupInstalledUpdates(profile, '1.4.10');
+  } finally { await fs.rm(profile, { recursive: true, force: true }); }
+});
+
+test('startup does not clean a cache redirected to another directory', async (t) => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'lunaxy-update-link-'));
+  const cache = path.join(profile, 'updates');
+  try {
+    await fs.mkdir(cache);
+    const file = path.join(cache, 'Lunaxy-PC-Setup-1.4.3-x64.exe');
+    await fs.writeFile(file, payload);
+    const lstat = fs.lstat;
+    const redirected = t.mock.method(fs, 'lstat', async name =>
+      name === cache ? { isDirectory: () => false, isSymbolicLink: () => true } : lstat(name));
+    await cleanupInstalledUpdates(profile, '1.4.3');
+    redirected.mock.restore();
+    assert.deepEqual(await fs.readFile(file), payload);
+  } finally { await fs.rm(profile, { recursive: true, force: true }); }
+});
+
+test('startup retries an installer still held open by Windows', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'lunaxy-update-lock-'));
+  const cache = path.join(profile, 'updates');
+  const file = path.join(cache, 'Lunaxy-PC-Setup-1.4.3-x64.exe');
+  const unlink = fs.unlink;
+  let attempts = 0;
+  try {
+    await fs.mkdir(cache);
+    await fs.writeFile(file, payload);
+    const mock = t.mock.method(fs, 'unlink', async name => {
+      assert.equal(name, file);
+      if (++attempts === 1) throw Object.assign(new Error('in use'), { code: 'EPERM' });
+      return unlink(name);
+    });
+    await cleanupInstalledUpdates(profile, '1.4.3', { retryDelays: [0] });
+    mock.mock.restore();
+    assert.deepEqual(await fs.readdir(cache), []);
+    assert.equal(mock.mock.callCount(), 2);
   } finally { await fs.rm(profile, { recursive: true, force: true }); }
 });
 
