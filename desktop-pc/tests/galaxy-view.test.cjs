@@ -50,7 +50,7 @@ test('custom title drag only moves after the threshold and restores a maximized 
     getNormalBounds: () => ({ x: 180, y: 160, width: 1000, height: 640 }),
     isMaximized: () => maximized, isFullScreen: () => false,
     unmaximize: () => { maximized = false; },
-    setPosition: (x,y) => moves.push([x,y]),
+    setBounds: bounds => moves.push(bounds),
   };
   const handle = createWindowDrag(window, () => point);
   handle('start');
@@ -58,10 +58,38 @@ test('custom title drag only moves after the threshold and restores a maximized 
   point = { x: 685, y: 133 }; handle('move');
   handle('end');
   point = { x: 700, y: 140 }; handle('move');
-  assert.deepEqual(moves, [[85,113]]);
+  assert.deepEqual(moves, [{ x: 85, y: 113, width: 1200, height: 800 }]);
   maximized = true;
   point = { x: 650, y: 110 }; handle('start');
   point = { x: 650, y: 151 }; handle('move');
   assert.equal(maximized, false);
-  assert.deepEqual(moves[1], [150,131]);
+  assert.deepEqual(moves[1], { x: 150, y: 131, width: 1000, height: 640 });
+});
+
+test('DPI rounding never feeds back into the requested size across moves or gestures', () => {
+  const { createWindowDrag } = require('../src/window-shape');
+  let actual = { x: 100, y: 100, width: 1184, height: 704 };
+  let point;
+  const calls = [];
+  const window = {
+    isMaximized: () => false, isFullScreen: () => false,
+    getBounds: () => ({ ...actual }),
+    setBounds: bounds => {
+      calls.push(bounds);
+      actual = { ...bounds, width: bounds.width + 1, height: bounds.height + 2 };
+    },
+  };
+  const drag = createWindowDrag(window, () => point);
+  function move() {
+    point = { x: actual.x + 40, y: actual.y + 16 };
+    drag('start');
+    for (let i = 0; i < 30; i++) { point = { x: point.x + 5, y: point.y + 1 }; drag('move'); }
+    drag('end');
+  }
+  move(); move();
+  assert.ok(calls.length === 60 && calls.every(b => b.width === 1184 && b.height === 704));
+  actual.width = 1250;
+  actual.height = 810;
+  move();
+  assert.ok(calls.slice(60).every(b => b.width === 1250 && b.height === 810));
 });
