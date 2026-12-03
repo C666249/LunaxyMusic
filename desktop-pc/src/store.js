@@ -2,7 +2,9 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('node:crypto');
 const models = require('./models');
+const { uniqueRecordings, mergeRecordings } = require('./playlist-songs');
 const netease = require('./catalog/netease');
 const qq = require('./catalog/qq');
 const kuwo = require('./catalog/kuwo');
@@ -35,12 +37,52 @@ class Store {
     return this.data.playlists.map(p => ({
       id: p.id, name: p.name, source: p.source, count: p.songs.length, addedAt: p.addedAt,
       coverUrl: p.songs[0]?.coverUrl || '',
+      coverUrls: p.songs.slice(0, 3).map(song => song.coverUrl || ''),
     }));
   }
 
   getPlaylist(id) {
     const p = this.data.playlists.find(x => x.id === id);
     return p ? { id: p.id, name: p.name, source: p.source, songs: p.songs.map(models.songToJson) } : null;
+  }
+
+  writePlaylists(playlists) {
+    const data = { ...this.data, playlists };
+    const temporary = this.file + '.' + randomUUID() + '.tmp';
+    fs.mkdirSync(this.dir, { recursive: true });
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(data, null, 1), { flag: 'wx' });
+      fs.renameSync(temporary, this.file);
+    } finally { try { fs.unlinkSync(temporary); } catch {} }
+    this.data = data;
+  }
+
+  createPlaylist(name, input) {
+    const title = typeof name === 'string' ? name.trim() : '';
+    if (!title || title.length > 80) throw new Error('请输入 1 至 80 字的歌单名称');
+    if (!Array.isArray(input)) throw new Error('歌单歌曲格式有误');
+    const songs = uniqueRecordings(input.filter(song => song && typeof song.title === 'string')
+      .map(models.songFromJson).filter(song => song.title && song.variants.length));
+    const id = 'local:' + randomUUID();
+    this.writePlaylists([...this.data.playlists, { id, name: title, source: 'lunaxy', addedAt: Date.now(), songs }]);
+    return { id, name: title, count: songs.length };
+  }
+
+  appendPlaylistSong(id, input) {
+    const playlist = this.data.playlists.find(p => p.id === id);
+    if (!playlist) throw new Error('歌单不存在');
+    const song = models.songFromJson(input);
+    if (!song?.title || !song.variants.length) throw new Error('歌曲信息不完整');
+    const songs = uniqueRecordings([...playlist.songs, song]);
+    this.writePlaylists(this.data.playlists.map(p => p === playlist ? { ...p, songs } : p));
+    return { id, name: playlist.name, count: songs.length, added: songs.length > playlist.songs.length };
+  }
+
+  mergePlaylists(name, ids) {
+    if (!Array.isArray(ids) || ids.length !== 2 || ids[0] === ids[1]) throw new Error('请选择两个不同的歌单');
+    const selected = ids.map(id => this.data.playlists.find(p => p.id === id));
+    if (selected.some(p => !p)) throw new Error('所选歌单已不存在');
+    return this.createPlaylist(name, mergeRecordings(selected.flatMap(p => p.songs)));
   }
 
   addPlaylist(pl) {

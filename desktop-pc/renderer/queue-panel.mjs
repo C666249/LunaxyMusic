@@ -1,47 +1,24 @@
 import { coverArt } from './cover-art.mjs';
+import { revealRows, stopRowReveal } from './row-reveal.mjs';
 
 const geometry = 'http://www.w3.org/2000/svg';
 
-export function bindQueuePanel({ play, remove, move }) {
+export function bindQueuePanel({ play, remove, move, next, actions }) {
   const panel = document.querySelector('#queue-panel');
   const list = document.querySelector('#queue-list');
   const drop = document.querySelector('#queue-drop');
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let entrance = [];
   let lastQueue = null;
   let gesture = null;
   let suppressClickUntil = 0;
 
-  function stopEntrance() {
-    for (const animation of entrance) animation.cancel();
-    entrance = [];
-  }
-
   function reveal() {
-    stopEntrance();
-    if (reduced.matches) return;
-    const top = list.scrollTop;
-    const bottom = top + list.clientHeight;
-    const visible = [];
-    for (const row of list.children) {
-      if (row.offsetTop >= bottom) break;
-      if (row.offsetTop + row.offsetHeight > top) visible.push(row);
-    }
-    entrance = visible.map((row, index) => row.animate([
-      { opacity: 0, transform: 'translateY(12px)' },
-      { opacity: getComputedStyle(row).opacity, transform: 'none' },
-    ], {
-      delay: 45 + index * 24,
-      duration: 285,
-      fill: 'backwards',
-      easing: 'cubic-bezier(.16, 1, .3, 1)',
-    }));
+    revealRows(list, list);
   }
 
   function render(queue, current, pending) {
     if (queue !== lastQueue) {
       cancel();
-      stopEntrance();
+      stopRowReveal(list);
       lastQueue = queue;
       const fragment = document.createDocumentFragment();
       queue.forEach((song, index) => {
@@ -71,7 +48,10 @@ export function bindQueuePanel({ play, remove, move }) {
         use.setAttribute('href', '#i-close');
         icon.appendChild(use);
         erase.appendChild(icon);
-        item.append(seek, erase);
+        const add = makeAction('queue-next', '添加到下一首', 'i-plus');
+        const more = makeAction('queue-more', '更多歌曲操作', 'i-more');
+        more.setAttribute('aria-expanded', 'false');
+        item.append(seek, add, more, erase);
         fragment.appendChild(item);
       });
       list.replaceChildren(fragment);
@@ -85,6 +65,16 @@ export function bindQueuePanel({ play, remove, move }) {
       if (selected) row.firstElementChild.setAttribute('aria-current', 'true');
       else row.firstElementChild.removeAttribute('aria-current');
     }
+  }
+
+  function makeAction(className, label, icon) {
+    const action = document.createElement('button');
+    action.className = 'icon-btn queue-action ' + className;
+    action.type = 'button';
+    action.title = label;
+    action.setAttribute('aria-label', label);
+    action.innerHTML = `<svg class="ico" aria-hidden="true"><use href="#${icon}" /></svg>`;
+    return action;
   }
 
   function cancel() {
@@ -158,7 +148,7 @@ export function bindQueuePanel({ play, remove, move }) {
 
   list.addEventListener('pointerdown', (event) => {
     const row = event.target.closest('.queue-row');
-    if (event.button !== 0 || !row || event.target.closest('.queue-erase')) return;
+    if (event.button !== 0 || !row || !event.target.closest('.queue-play')) return;
     cancel();
     gesture = { row, pointer: event.pointerId, x: event.clientX, y: event.clientY, timer: setTimeout(lift, 340) };
   });
@@ -183,7 +173,9 @@ export function bindQueuePanel({ play, remove, move }) {
     if (!row) return;
     const index = Number(row.dataset.index);
     if (event.target.closest('.queue-erase')) removeAndFocus(index);
+    else if (event.target.closest('.queue-next')) next(lastQueue[index], index);
+    else if (event.target.closest('.queue-more')) actions(event.target.closest('.queue-more'), lastQueue[index], index);
     else if (event.target.closest('.queue-play')) play(index);
   });
-  return { render, reveal, close() { cancel(); stopEntrance(); } };
+  return { render, reveal, close() { cancel(); stopRowReveal(list); } };
 }

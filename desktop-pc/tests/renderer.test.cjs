@@ -26,14 +26,14 @@ function element() {
   return { style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {} } };
 }
 
-function renderer(api, audio) {
+function renderer(api, audio, queueModel = {}) {
   const elements = new Map();
   const reports = [];
   const shown = [];
   const state = { index: -1, queue: [], quality: '128k', mode: 'all', resolveSeq: 0 };
   const timers = [];
   const context = {
-    state, audio, INPUT: { value: '' },
+    state, audio, INPUT: { value: '' }, searchCatalog: 'all', ...queueModel, toast() {},
     api: { markPlayback(...args) { reports.push(args); }, ...api },
     $: (key) => {
       if (!elements.has(key)) elements.set(key, element());
@@ -47,7 +47,7 @@ function renderer(api, audio) {
   };
   const functions = loadFunctions('renderer/app.js', [
     'playFrom', 'playCurrent', 'attemptPlayback', 'resetAudio', 'handlePlaybackError',
-    'nextSong', 'prevSong', 'moveInQueue', 'doSearch',
+    'nextSong', 'prevSong', 'moveInQueue', 'doSearch', 'addNext',
   ], context, 'let searchSeq = 0;');
   return { ...functions, state, reports, shown, timers, input: context.INPUT };
 }
@@ -134,6 +134,22 @@ test('only the latest search response is rendered', async () => {
   assert.deepEqual(app.shown, ['B']);
 });
 
+test('search starts only the chosen track and explicit play-next takes priority', async () => {
+  const { insertNext } = await import('../renderer/player-model.mjs');
+  const audio = createAudio();
+  const app = renderer({ resolve: async song => source(song) }, audio, { insertNext });
+  await app.playFrom(songs.slice(0, 2), 0);
+  await app.addNext(songs[2], undefined, true);
+  assert.deepEqual(Array.from(app.state.queue, song => song.title), ['A', 'C', 'B']);
+  assert.ok(audio.src.endsWith('/C'));
+  app.state.mode = 'one';
+  app.addNext(songs[0]);
+  assert.ok(audio.src.endsWith('/C'));
+  await app.nextSong();
+  assert.ok(audio.src.endsWith('/A'));
+  assert.deepEqual(Array.from(app.state.queue, song => song.title), ['C', 'A', 'B']);
+});
+
 test('search history migrates null entries and retains usable queries', () => {
   let persisted = '[null,"  夜航 ",42,"","夜航","晴天"]';
   const localStorage = {
@@ -146,6 +162,8 @@ test('search history migrates null entries and retains usable queries', () => {
   persisted = '[null,null]';
   assert.deepEqual(Array.from(readHistory()), []);
   assert.equal(persisted, '[]');
+  persisted = '["A","B","C","D","E","F"]';
+  assert.deepEqual(Array.from(readHistory()), ['A','B','C','D','E']);
 });
 
 test('cache preserves playback identity and does not serve a different recording', async () => {

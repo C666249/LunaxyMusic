@@ -32,6 +32,7 @@
     <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4.6H4.6V9M15 4.6h4.4V9M9 19.4H4.6V15M15 19.4h4.4V15" /></symbol>
     <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M4.6 9H9V4.6M19.4 9H15V4.6M4.6 15H9v4.4M19.4 15H15v4.4" /></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.4v13.2M5.4 12h13.2" /></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3" /></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M10.2 6.4 4.6 12l5.6 5.6" /><path d="M4.6 12h14.8" /></symbol>
     <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12" /></symbol>
     <symbol id="i-max" viewBox="0 0 24 24"><rect x="6.4" y="6.4" width="11.2" height="11.2" rx="1.6" /></symbol>
@@ -122,12 +123,12 @@
                 </div>
               </form>
             </div>
-            <div class="hero-chips" id="hero-chips">
-              <button class="hero-chip" data-q="周杰伦">周杰伦</button>
-              <button class="hero-chip" data-q="晴天">晴天</button>
-              <button class="hero-chip" data-q="Coldplay">Coldplay</button>
-              <button class="hero-chip" data-q="邓紫棋">邓紫棋</button>
-              <button class="hero-chip" data-q="夜曲">夜曲</button>
+            <div class="hero-chips" id="hero-chips" role="group" aria-label="搜索平台">
+              <button class="hero-chip" type="button" data-source="all" aria-pressed="true">全部</button>
+              <button class="hero-chip" type="button" data-source="wy" aria-pressed="false">网易</button>
+              <button class="hero-chip" type="button" data-source="tx" aria-pressed="false">QQ</button>
+              <button class="hero-chip" type="button" data-source="kg" aria-pressed="false">酷狗</button>
+              <button class="hero-chip" type="button" data-source="kw" aria-pressed="false">酷我</button>
             </div>
           </div>
           <div id="search-status" class="status-line" role="status"></div>
@@ -148,7 +149,7 @@
           <div id="playlist-list" class="playlist-grid"></div>
           <div id="playlist-detail" class="hidden">
             <button id="playlist-back" class="btn-ghost"><svg class="ico"><use href="#i-back" /></svg>返回</button>
-            <h3 id="playlist-name"></h3>
+            <header class="playlist-heading"><div id="playlist-detail-cover"></div><h3 id="playlist-name"></h3></header>
             <div id="playlist-songs" class="song-list"></div>
           </div>
         </section>
@@ -188,7 +189,8 @@
           <div class="pb-chips">
             <button class="chip" id="chip-quality" title="切换音质">HQ</button>
             <button class="icon-btn" id="btn-fav" title="收藏"><svg class="ico"><use href="#i-heart" /></svg></button>
-            <button class="icon-btn" id="btn-add" title="加入队列"><svg class="ico"><use href="#i-plus" /></svg></button>
+            <button class="icon-btn" id="btn-add" aria-label="添加到歌单" title="添加到歌单"><svg class="ico"><use href="#i-plus" /></svg></button>
+            <button class="icon-btn song-more" id="btn-song-more" type="button" aria-label="更多歌曲操作" aria-controls="song-action-menu" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-more" /></svg></button>
           </div>
         </div>
 
@@ -217,6 +219,7 @@
         </div>
       </div>
     </footer>
+    <button id="library-fab" type="button" aria-label="新建或合并歌单" title="新建或合并歌单"><svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg></button>
   </div>
 
   <aside class="player-sheet queue-sheet" id="queue-panel" aria-labelledby="queue-heading" hidden inert>
@@ -341,6 +344,7 @@
             <button class="icon-btn" id="mini-next" title="下一首"><svg class="ico"><use href="#i-next" /></svg></button>
           </div>
           <div class="mini-time"><span id="mini-time">0:00</span><span class="pb-time-sep">/</span><span id="mini-dur">0:00</span></div>
+          <button class="icon-btn song-more" id="mini-more" type="button" aria-label="更多歌曲操作" aria-controls="song-action-menu" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-more" /></svg></button>
           <button class="icon-btn" id="mini-queue" data-player-panel="queue" title="播放队列" aria-label="播放队列" aria-controls="queue-panel" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-queue" /></svg></button>
           <button class="icon-btn settings-trigger" id="mini-settings" data-player-panel="settings" aria-label="设置" aria-controls="settings-panel" aria-expanded="false" title="设置"><svg class="ico" aria-hidden="true"><use href="#i-settings" /></svg></button>
         </div>
@@ -348,6 +352,23 @@
     </div>
   </div>
 
+  <div class="song-action-menu" id="song-action-menu" hidden>
+    <button type="button" data-action="next"><svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>添加到下一首</button>
+    <button type="button" data-action="playlist"><svg class="ico" aria-hidden="true"><use href="#i-queue" /></svg>添加到歌单</button>
+  </div>
+  <dialog id="library-dialog" class="library-dialog" aria-labelledby="library-dialog-title">
+    <header class="library-dialog-head"><h2 id="library-dialog-title"></h2><button class="icon-btn" type="button" id="library-close" aria-label="关闭"><svg class="ico" aria-hidden="true"><use href="#i-close" /></svg></button></header>
+    <div class="library-modes" aria-label="歌单操作"><button type="button" data-mode="create">新建歌单</button><button type="button" data-mode="merge">合并歌单</button></div>
+    <label class="library-name">歌单名称<input maxlength="80" placeholder="输入歌单名称" /></label>
+    <div class="library-tabs" role="tablist" aria-label="歌曲来源">
+      <button type="button" role="tab" data-tab="playlists" id="library-tab-playlists" aria-controls="library-choices">从歌单</button>
+      <button type="button" role="tab" data-tab="favorites" id="library-tab-favorites" aria-controls="library-choices">收藏</button>
+      <button type="button" role="tab" data-tab="search" id="library-tab-search" aria-controls="library-choices">搜索</button>
+      <span class="library-tab-line" aria-hidden="true"></span>
+    </div>
+    <div class="library-choices" id="library-choices"></div>
+    <footer class="library-dialog-foot"><span class="library-status" role="status"></span><button type="button" class="btn-primary" id="library-save"></button></footer>
+  </dialog>
   <audio id="audio" preload="auto"></audio>
   <script type="module" src="galaxy.js"></script>
   <script type="module" src="app.js"></script>

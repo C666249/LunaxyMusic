@@ -1,3 +1,24 @@
+export function queueTrackKey(song) {
+  return JSON.stringify([song.title, song.artist, song.album, song.durationMs]);
+}
+
+export function insertNext(queue, index, song, occurrence, keepOrder = false) {
+  const variants = new Set((song.variants || []).map(v => `${v.source}:${v.sourceId}`));
+  const same = item => variants.size && item.variants?.length
+    ? item.variants.some(v => variants.has(`${v.source}:${v.sourceId}`))
+    : queueTrackKey(item) === queueTrackKey(song);
+  const found = occurrence ?? (queue[index] && same(queue[index]) ? index : queue.findIndex(same));
+  if (found >= 0 && (keepOrder || found === index || found === index + 1)) return { queue, index, next: found };
+  const result = queue.slice();
+  if (found >= 0) {
+    song = result.splice(found, 1)[0];
+    if (found < index) index--;
+  }
+  const next = index + 1;
+  result.splice(next, 0, song);
+  return { queue: result, index, next };
+}
+
 export function moveQueueItem(queue, index, from, to) {
   if (from === to || !queue[from] || !queue[to]) return { queue, index };
   const reordered = queue.slice();

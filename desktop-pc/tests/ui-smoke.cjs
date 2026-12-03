@@ -65,10 +65,17 @@ function mockScript() {
         return drawImage.call(this, source, ...coordinates);
       };
     })();
+  const fixtureSongs = ${JSON.stringify(songs)};
+  const filtered = [
+    { ...fixtureSongs[0], title:'下一首样本', variants:[{source:'wy',sourceId:'d'}] },
+    { ...fixtureSongs[1], title:'新搜索样本', variants:[{source:'wy',sourceId:'e'}] }
+  ];
+  window.libraryMutations = [];
   window.lunaxy = {
-    search: async (query) => {
+    search: async (query, limit, catalog) => {
       window.lastSearch = query;
-      return { songs: ${JSON.stringify(songs)}, matrix: '矩阵 V4 · 本地验证' };
+      window.lastCatalog = catalog;
+      return { songs: catalog === 'wy' ? filtered : fixtureSongs, matrix: '矩阵 V4 · 本地验证' };
     },
     resolve: async (song, quality) => {
       const id = song.variants[0].sourceId;
@@ -77,11 +84,14 @@ function mockScript() {
     },
     markPlayback: async () => {},
     settings: { get: async () => ({ quality:'128k' }) },
-    favorites: { is: async () => false, toggle: async () => true },
+    favorites: { is: async () => false, toggle: async () => true, list: async () => [fixtureSongs[1]] },
     playlists: {
-      list: async () => [{ id:'a', name:'我的歌单', count:3, source:'wy', coverUrl:${JSON.stringify(cover)} },
+      list: async () => [{ id:'a', name:'我的歌单', count:3, source:'wy', coverUrl:${JSON.stringify(cover)}, coverUrls:fixtureSongs.map(song=>song.coverUrl) },
         { id:'b', name:'夜航歌单', count:1, source:'tx' }, { id:'c', name:'收藏选集', count:1, source:'wy' }],
-      get: async () => ({ name:'我的歌单', songs:${JSON.stringify(songs)} })
+      get: async () => ({ name:'我的歌单', songs:fixtureSongs }),
+      append: async (id, song) => { window.libraryMutations.push(['add',id,song.title]); return { id, name:'我的歌单', added:true }; },
+      create: async (name, songs) => { window.libraryMutations.push(['create',name,songs.map(song=>song.title)]); return { name, count:songs.length }; },
+      merge: async (name, ids) => { window.libraryMutations.push(['merge',name,ids]); return { name, count:3 }; },
     },
     matrix: { status: async () => ({ compact:'矩阵 V4 · 本地验证' }) },
     updates: {
@@ -202,6 +212,10 @@ async function run() {
     await screenshot(win, 'playlist-cards');
     await click(...await point('.pl-open'));
     await until('!document.querySelector("#playlist-detail").classList.contains("hidden") && document.querySelectorAll("#playlist-songs .song-row").length === 3');
+    await until('document.querySelector(".track-transition") !== null');
+    await until('!document.querySelector(".track-transition")');
+    await click(...await point('#playlist-songs .song-info'));
+    await until('document.querySelector("audio").currentSrc.endsWith("track=a")');
     await click(...await point('[data-page=search]'));
     assert.equal(await js('document.querySelector(".hero-header").contains(document.querySelector("#search-input"))'), true);
     const [titleY, searchY] = await js('[".hero h1","#search-input"].map(s=>{ const r=document.querySelector(s).getBoundingClientRect();return r.top+r.height/2;})');
@@ -396,7 +410,10 @@ async function run() {
     } else {
       await until('document.querySelector("#mini").dataset.material === "liquid"');
     }
-    await click(...await point('#mini-play'));
+    await js('(async () => { const audio = document.querySelector("audio"); audio.currentTime = 8; await audio.play(); })()');
+    const miniPlay = await point('#mini-play');
+    await until(`document.elementFromPoint(${miniPlay.join(',')})?.closest('button')?.id === 'mini-play'`);
+    await click(...miniPlay);
     await until('document.querySelector("audio").paused');
     await js('document.querySelector("audio").currentTime = 3.25');
     await until('document.querySelector(".np-line.current")?.textContent.includes("让夜色") && getComputedStyle(document.querySelector(".np-bottombar")).opacity === "1"');
@@ -411,6 +428,57 @@ async function run() {
     await click(...back);
     await until('!document.querySelector("#nowplaying").classList.contains("open") && !document.querySelector("#app").inert');
     await until('!window.__galaxy.getDebug().diffuse && window.__galaxy.getDebug().uBright === 1');
+    await click(...await point('.hero-chip[data-source=wy]'));
+    await until('window.lastCatalog === "wy" && document.querySelector("#results .song-title")?.textContent === "下一首样本"');
+    assert.equal(await js('document.querySelector(".hero-chip[data-source=wy]").getAttribute("aria-pressed")'), 'true');
+    await click(...await point('#results .song-row:nth-child(1) .song-next'));
+    assert.deepEqual(await queueTitles(), ['星光慢下来','云层之下','下一首样本']);
+    assert.ok(await js('document.querySelector("audio").currentSrc.endsWith("track=b")'));
+    await click(...await point('#results .song-row:nth-child(2) .song-title'));
+    await until('document.querySelector("audio").currentSrc.endsWith("track=e")');
+    assert.deepEqual(await queueTitles(), ['星光慢下来','云层之下','新搜索样本','下一首样本']);
+    await click(...await point('#results .song-row:nth-child(1) .song-more'));
+    await until('!document.querySelector("#song-action-menu").hidden');
+    await delay(320);
+    await click(...await point('#song-action-menu [data-action=playlist]'));
+    await until('document.querySelector("#library-dialog").open && document.querySelectorAll(".library-choice").length === 3');
+    await delay(380);
+    await click(...await point('.library-choice'));
+    await click(...await point('#library-save'));
+    await until('!document.querySelector("#library-dialog").open');
+    assert.deepEqual(await js('window.libraryMutations[0]'), ['add','a','下一首样本']);
+    await click(...await point('[data-page=playlists]'));
+    await click(...await point('#library-fab'));
+    await until('document.querySelector("#library-dialog").open && document.querySelectorAll(".library-choice").length === 3');
+    await delay(380);
+    const setName = text => js(`(() => {const input = document.querySelector('.library-name input'); input.value = ${JSON.stringify(text)}; input.dispatchEvent(new Event('input'));})()`);
+    await setName('自建测试');
+    await click(...await point('.library-choice'));
+    await until('document.querySelector(".library-inline")?.textContent.includes("返回")');
+    await click(...await point('.library-choice'));
+    await click(...await point('#library-tab-favorites'));
+    await until('document.querySelector(".library-choice strong")?.textContent === "云层之下"');
+    await click(...await point('.library-choice'));
+    await click(...await point('#library-tab-search'));
+    await js('document.querySelector(".library-search input").value = "样本"');
+    await click(...await point('.library-search button'));
+    await until('document.querySelectorAll(".library-choice").length === 3');
+    await click(...await point('.library-choice:nth-child(3)'));
+    await until('document.querySelector(".library-status").textContent === "已选 3 首"');
+    await screenshot(win, 'playlist-builder');
+    await click(...await point('#library-save'));
+    await until('!document.querySelector("#library-dialog").open');
+    assert.deepEqual(await js('window.libraryMutations[1]'), ['create','自建测试',['星光慢下来','云层之下','离线样本']]);
+    await click(...await point('#library-fab'));
+    await delay(380);
+    await click(...await point('.library-modes [data-mode=merge]'));
+    await until('document.querySelectorAll(".library-choice").length === 3');
+    await setName('合并测试');
+    await click(...await point('.library-choice:nth-child(1)'));
+    await click(...await point('.library-choice:nth-child(2)'));
+    await click(...await point('#library-save'));
+    await until('!document.querySelector("#library-dialog").open');
+    assert.deepEqual(await js('window.libraryMutations[2]'), ['merge','合并测试',['a','b']]);
     assert.deepEqual(errors.filter(error => /Uncaught|Mini player glass unavailable|WebGLProgram|INVALID_OPERATION/i.test(error)), []);
     console.log('Electron smoke passed: playback, queue, hover previews, glass settings, in-app updates and synchronized progress (' + renderMode + ').');
   } finally {
@@ -422,6 +490,6 @@ async function run() {
 const watchdog = setTimeout(() => {
   console.error('Electron UI smoke test exceeded its overall deadline');
   app.exit(1);
-}, 160000);
+}, 195000);
 app.whenReady().then(run).then(() => app.exit(0), (error) => { console.error(error); app.exit(1); })
   .finally(() => clearTimeout(watchdog));

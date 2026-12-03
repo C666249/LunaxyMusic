@@ -12,12 +12,15 @@ contextBridge.exposeInMainWorld('lunaxy', {
       ipcRenderer.on('updates:progress', (_event, progress) => callback(progress));
     },
   },
-  search: (q, limit) => ipcRenderer.invoke('search', q, limit),
+  search: (q, limit, catalog) => ipcRenderer.invoke('search', q, limit, catalog),
   resolve: (song, quality, excludedRoutes) => ipcRenderer.invoke('resolve', song, quality, excludedRoutes),
   markPlayback: (id, ok, reason, latencyMs) => ipcRenderer.invoke('markPlayback', id, ok, reason, latencyMs),
   playlists: {
     list: () => ipcRenderer.invoke('playlists:list'),
     get: (id) => ipcRenderer.invoke('playlists:get', id),
+    create: (name, songs) => ipcRenderer.invoke('playlists:create', name, songs),
+    append: (id, song) => ipcRenderer.invoke('playlists:append', id, song),
+    merge: (name, ids) => ipcRenderer.invoke('playlists:merge', name, ids),
     import: (input) => ipcRenderer.invoke('playlists:import', input),
     remove: (id) => ipcRenderer.invoke('playlists:remove', id),
     export: (id) => ipcRenderer.invoke('playlists:export', id),

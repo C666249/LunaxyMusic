@@ -177,8 +177,9 @@ app.whenReady().then(() => {
   hub = new (require('./src/matrix').AudioProviderHub)(dir);
   store = new (require('./src/store').Store)(dir);
 
-  ipcMain.handle('search', async (_e, query, limit) => {
-    const r = await require('./src/search').searchAll(query, limit || 30);
+  ipcMain.handle('search', async (_e, query, limit, catalog) => {
+    const catalogs = ['wy', 'tx', 'kg', 'kw'].includes(catalog) ? [catalog] : undefined;
+    const r = await require('./src/search').searchAll(query, limit || 30, catalogs);
     return { songs: r.songs.map(require('./src/models').songToJson), errors: r.errors, matrix: hub.compactStatus() };
   });
 
@@ -203,6 +204,9 @@ app.whenReady().then(() => {
 
   ipcMain.handle('playlists:list', () => store.listPlaylists());
   ipcMain.handle('playlists:get', (_e, id) => store.getPlaylist(id));
+  ipcMain.handle('playlists:create', (_e, name, songs) => store.createPlaylist(name, songs));
+  ipcMain.handle('playlists:append', (_e, id, song) => store.appendPlaylistSong(id, song));
+  ipcMain.handle('playlists:merge', (_e, name, ids) => store.mergePlaylists(name, ids));
   ipcMain.handle('playlists:import', async (_e, input) => { try { return { ok: true, ...(await store.importFromInput(input)) }; } catch (e) { return { ok: false, error: e.message }; } });
   ipcMain.handle('playlists:remove', (_e, id) => { store.removePlaylist(id); return true; });
   ipcMain.handle('playlists:export', (_e, id) => store.exportPlaylist(id));

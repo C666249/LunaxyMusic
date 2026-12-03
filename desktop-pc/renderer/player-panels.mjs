@@ -1,6 +1,6 @@
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
-export function bindPlayerPanels({ afterOpen, afterClose, containsSettingsPage }) {
+export function bindPlayerPanels({ afterOpen, afterClose, containsSettingsPage, containsQueueMenu }) {
   let active = null;
   let motion = null;
 
@@ -80,6 +80,7 @@ export function bindPlayerPanels({ afterOpen, afterClose, containsSettingsPage }
   document.addEventListener('pointerdown', (event) => {
     if (!active || active.panel.contains(event.target) || event.target.closest('[data-player-panel]')) return;
     if (active.panel.id === 'settings-panel' && containsSettingsPage(event.target)) return;
+    if (active.panel.id === 'queue-panel' && containsQueueMenu(event.target)) return;
     close();
   });
   window.addEventListener('resize', () => { if (active) place(active.panel, active.trigger); });
