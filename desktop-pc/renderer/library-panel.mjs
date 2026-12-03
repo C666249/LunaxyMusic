@@ -149,13 +149,21 @@ export function bindLibraryPanel(dialog, api, songIdentity, onSave) {
     } catch (error) { if (token === revision) body.replaceChildren(message(error.message)); }
   }
 
-  function positionLine() {
+  function positionLine(animate = false) {
     const active = tabButtons.find(el => el.dataset.tab === tab);
-    line.style.width = `${active.offsetWidth}px`;
-    line.style.transform = `translateX(${active.offsetLeft}px)`;
+    const left = active.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (animate) {
+      const currentCenter = line.offsetLeft + line.offsetWidth / 2;
+      line.dataset.slide = (left + right) / 2 > currentCenter ? 'right' : 'left';
+    } else {
+      delete line.dataset.slide;
+    }
+    line.style.left = `${left}px`;
+    line.style.right = `${tabs.clientWidth - right}px`;
   }
 
-  function setTab(next) {
+  function setTab(next, animate = false) {
     tab = next;
     for (const el of tabButtons) {
       const selected = el.dataset.tab === tab;
@@ -163,7 +171,7 @@ export function bindLibraryPanel(dialog, api, songIdentity, onSave) {
       el.tabIndex = selected ? 0 : -1;
     }
     body.setAttribute('aria-labelledby', 'library-tab-' + tab);
-    positionLine();
+    positionLine(animate);
     loadTab();
   }
 
@@ -197,7 +205,7 @@ export function bindLibraryPanel(dialog, api, songIdentity, onSave) {
   }
 
   for (const el of modes.children) el.onclick = () => { if (!busy && mode !== el.dataset.mode) setMode(el.dataset.mode); };
-  for (const el of tabButtons) el.onclick = () => { if (tab !== el.dataset.tab) setTab(el.dataset.tab); };
+  for (const el of tabButtons) el.onclick = () => { if (tab !== el.dataset.tab) setTab(el.dataset.tab, true); };
   tabs.onkeydown = event => {
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if (!step) return;
