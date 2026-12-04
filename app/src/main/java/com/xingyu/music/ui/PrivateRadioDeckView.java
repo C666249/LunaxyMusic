@@ -603,11 +603,7 @@ public final class PrivateRadioDeckView extends FrameLayout {
         if (modeSheetAnimator != null) { modeSheetAnimator.cancel(); modeSheetAnimator = null; }
         modeSheetClosing = false;
         modeSheet.removeAllViews();
-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff213452, 0xff171d36, 0xff241b3d});
-        bg.setCornerRadius(dp(27));
-        bg.setStroke(dp(1), 0x557fadd4);
-        modeSheet.setBackground(bg);
+        modeSheet.setBackground(Ui.transientGlass(27, getContext()));
         LinearLayout body = new LinearLayout(getContext());
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(17), dp(10), dp(17), dp(14));
@@ -659,7 +655,8 @@ public final class PrivateRadioDeckView extends FrameLayout {
 
     private View modeChoice(String heading, String description, int mode) {
         FrameLayout row = new FrameLayout(getContext());
-        row.setBackground(Ui.round(mode == transitionMode ? 0x443d6286 : 0x3420273f, 17, getContext()));
+        row.setBackground(mode == transitionMode ? Ui.tintedGlass(Ui.BLUE, 17, getContext())
+                : Ui.glass(52, 17, 26, getContext()));
         LinearLayout texts = new LinearLayout(getContext());
         texts.setOrientation(LinearLayout.VERTICAL);
         texts.setGravity(Gravity.CENTER_VERTICAL);
@@ -824,8 +821,8 @@ public final class PrivateRadioDeckView extends FrameLayout {
             Song song = tracks.get(i);
             FrameLayout cell = new FrameLayout(getContext());
             cell.setTag(i);
-            if (i == index) cell.setBackground(Ui.round(0x37486799, 16, getContext()));
-            else cell.setBackground(Ui.round(0x22191f33, 16, getContext()));
+            if (i == index) cell.setBackground(Ui.tintedGlass(Ui.BLUE, 16, getContext()));
+            else cell.setBackground(Ui.glass(38, 16, 20, getContext()));
             cell.setContentDescription("播放" + song.title + "，" + song.artist);
             ImageView thumb = new ImageView(getContext());
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -860,7 +857,8 @@ public final class PrivateRadioDeckView extends FrameLayout {
             View row = discoveryRows.getChildAt(i);
             if (!(row.getTag() instanceof Integer)) continue;
             int pos = (Integer)row.getTag();
-            row.setBackground(Ui.round(pos==index?0x37486799:0x22191f33,16,getContext()));
+            row.setBackground(pos == index ? Ui.tintedGlass(Ui.BLUE, 16, getContext())
+                    : Ui.glass(38, 16, 20, getContext()));
         }
     }
 
@@ -1134,7 +1132,7 @@ public final class PrivateRadioDeckView extends FrameLayout {
         Context c = getContext();
         FrameLayout card = new FrameLayout(c);
         card.setElevation(dp(7));
-        card.setBackground(Ui.round(0xff151c2c, 18, c));
+        card.setBackground(Ui.transientGlass(18, c));
         card.setClipToOutline(true);
         ArtworkFlipView flip = new ArtworkFlipView(c);
         ImageView art = new ImageView(c);

@@ -190,6 +190,35 @@ public final class StarfieldView extends View implements SensorEventListener {
     }
 
     /** The glass reads the actual already-rendered frame, never advances the simulation twice. */
+    private android.graphics.RenderNode lightFrostFrame;
+    private int frostWidth, frostHeight;
+    private final int[] starLocation = new int[2], ownerLocation = new int[2];
+
+    public void drawLightFrost(Canvas canvas, View owner) {
+        if (android.os.Build.VERSION.SDK_INT < 33 || !isShown()
+                || labCapturedFrame == null || !labCapturedFrame.hasDisplayList()) return;
+        int width = getWidth(), height = getHeight();
+        if (width <= 0 || height <= 0) return;
+        if (lightFrostFrame == null || width != frostWidth || height != frostHeight) {
+            frostWidth = width;
+            frostHeight = height;
+            lightFrostFrame = new android.graphics.RenderNode("Light frost backdrop");
+            lightFrostFrame.setPosition(0, 0, width, height);
+            float blur = Ui.dp(getContext(), 5);
+            lightFrostFrame.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                    blur, blur, android.graphics.Shader.TileMode.CLAMP));
+            Canvas recording = lightFrostFrame.beginRecording(width, height);
+            try { recording.drawRenderNode(labCapturedFrame); }
+            finally { lightFrostFrame.endRecording(); }
+        }
+        getLocationInWindow(starLocation);
+        owner.getLocationInWindow(ownerLocation);
+        int save = canvas.save();
+        canvas.translate(starLocation[0] - ownerLocation[0], starLocation[1] - ownerLocation[1]);
+        canvas.drawRenderNode(lightFrostFrame);
+        canvas.restoreToCount(save);
+    }
+
     public boolean drawLabCapturedFrame(Canvas canvas) {
         if (android.os.Build.VERSION.SDK_INT < 33 || !canvas.isHardwareAccelerated()
                 || labCapturedFrame == null || !labCapturedFrame.hasDisplayList()) return false;

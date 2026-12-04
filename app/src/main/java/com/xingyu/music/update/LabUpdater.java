@@ -1,9 +1,8 @@
 package com.xingyu.music.update;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.PendingIntent;
-import android.app.ProgressDialog;
+import com.xingyu.music.MainActivity;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
@@ -30,9 +29,11 @@ public final class LabUpdater {
     static final long MAX_APK=250L*1024*1024;
     private static final AtomicBoolean busy=new AtomicBoolean();
     private LabUpdater(){}
-    public static void check(Activity a){
+    public static void check(MainActivity a){
         if(!PACKAGE.equals(a.getPackageName())||!busy.compareAndSet(false,true))return;
-        ProgressDialog p=new ProgressDialog(a);p.setMessage("检查 Lab 专属发布渠道…");p.setCancelable(false);p.show();
+        LabUpdatePanel p = new LabUpdatePanel(a, "检查更新", "正在检查 Lab 发布渠道…");
+        p.addProgress(true);
+        p.show();
         new Thread(()->{
             try{
                 cleanup(a);
@@ -48,22 +49,31 @@ public final class LabUpdater {
                 if(!signer.equals(cert(old)))throw new IOException("签名不同，禁止覆盖；请先迁移至固定签名版");
                 if(code<=version(old)){finish(a,p,"当前已是最新 Lab 版本");return;}
                 a.runOnUiThread(()->{
-                    dismiss(p);busy.set(false);if(!alive(a))return;
-                    new AlertDialog.Builder(a).setTitle("发现 Lab 新版本").setMessage(name+" · "+String.format(Locale.ROOT,"%.1f MB",size/1048576.0)+"\n仅更新实验版，保留原有 Lab 数据。")
-                      .setNegativeButton("稍后",null).setPositiveButton("下载并安装",(d,w)->download(a,code,name,url,sha,signer,size)).show();
+                    boolean visible = p.isShowing();
+                    p.dismiss();busy.set(false);if(!alive(a)||!visible)return;
+                    LabUpdatePanel prompt = new LabUpdatePanel(a, "发现 Lab 新版本",
+                            name+" · "+String.format(Locale.ROOT,"%.1f MB",size/1048576.0)+"\n保留原有 Lab 数据。");
+                    prompt.actions("稍后",null,"下载并安装",()->download(a,code,name,url,sha,signer,size));
+                    prompt.show();
                 });
             }catch(Exception e){finish(a,p,"检查失败："+msg(e));}
         },"LabCheck").start();
     }
-    private static void download(Activity a,int code,String name,String url,String sha,String signer,long size){
+    private static void download(MainActivity a,int code,String name,String url,String sha,String signer,long size){
         if(!a.getPackageManager().canRequestPackageInstalls()){
-            new AlertDialog.Builder(a).setTitle("首次安装授权").setMessage("允许 Lunaxy Lab 安装未知来源应用，返回后再次检查更新。")
-            .setNegativeButton("取消",null).setPositiveButton("去授权",(d,w)->{try{a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+PACKAGE)));}catch(Exception e){say(a,"请在系统设置授权");}}).show();return;
+            LabUpdatePanel permission = new LabUpdatePanel(a, "首次安装授权",
+                    "允许 Lunaxy Lab 安装未知来源应用，返回后再次检查更新。");
+            permission.actions("取消",null,"去授权",()->{try{a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+PACKAGE)));}catch(Exception e){say(a,"请在系统设置授权");}});
+            permission.show();
+            return;
         }
         if(!busy.compareAndSet(false,true))return;
         AtomicBoolean cancel=new AtomicBoolean();
-        ProgressDialog p=new ProgressDialog(a);p.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);p.setMax(100);p.setTitle("下载 "+name);p.setMessage("下载、校验并准备安装");p.setCancelable(false);
-        p.setButton(ProgressDialog.BUTTON_NEGATIVE,"取消",(d,w)->cancel.set(true));p.show();
+        LabUpdatePanel p = new LabUpdatePanel(a, "下载 "+name, "正在下载并校验安装包");
+        p.addProgress(false);
+        p.actions("取消",()->cancel.set(true),null,null);
+        p.cancelOnDismiss(() -> cancel.set(true));
+        p.show();
         new Thread(()->{
             File apk=null;int sid=-1;boolean committed=false;PackageInstaller installer=a.getPackageManager().getPackageInstaller();
             try{
@@ -101,8 +111,7 @@ public final class LabUpdater {
     }
     private static void cleanup(Activity a){File[] fs=a.getCacheDir().listFiles((d,n)->n.startsWith("lab-update-")&&n.endsWith(".apk"));if(fs!=null)for(File f:fs)f.delete();}
     private static boolean alive(Activity a){return !a.isFinishing()&&!a.isDestroyed();}
-    private static void dismiss(ProgressDialog p){try{if(p.isShowing())p.dismiss();}catch(Exception ignored){}}
-    private static void finish(Activity a,ProgressDialog p,String m){a.runOnUiThread(()->{dismiss(p);busy.set(false);if(alive(a))say(a,m);});}
+    private static void finish(Activity a,LabUpdatePanel p,String m){a.runOnUiThread(()->{p.dismiss();busy.set(false);if(alive(a))say(a,m);});}
     private static void say(Activity a,String s){Toast.makeText(a,s,Toast.LENGTH_LONG).show();}
     private static String msg(Exception e){return e.getMessage()==null?"网络或安装异常":e.getMessage();}
     private static int signFlags(){return Build.VERSION.SDK_INT>=28?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;}

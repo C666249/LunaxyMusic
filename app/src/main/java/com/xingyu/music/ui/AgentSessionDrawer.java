@@ -60,8 +60,7 @@ public final class AgentSessionDrawer extends FrameLayout {
         addView(scrim, new FrameLayout.LayoutParams(-1, -1));
 
         drawer = new FrameLayout(c);
-        GradientDrawable backdrop = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(20, 31, 50), Color.rgb(9, 18, 33), Color.rgb(60, 34, 91)});
+        GradientDrawable backdrop = Ui.transientGlass(30, c);
         float corner = dp(30);
         backdrop.setCornerRadii(new float[]{0, 0, corner, corner, corner, corner, 0, 0});
         backdrop.setStroke(dp(1), Color.argb(28, 196, 222, 255));
@@ -130,11 +129,8 @@ public final class AgentSessionDrawer extends FrameLayout {
         plusFab = text("＋", 22f, Color.WHITE, true);
         plusFab.setGravity(Gravity.CENTER);
         plusFab.setPadding(0, 0, 0, dp(2));
-        GradientDrawable plusBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(83, 133, 221), Color.rgb(112, 79, 209)});
-        plusBg.setCornerRadius(dp(26));
-        plusBg.setStroke(dp(1), Color.argb(65, 226, 235, 255));
-        plusFab.setBackground(plusBg);
+        plusFab.setTextColor(Ui.TEXT);
+        plusFab.setBackground(Ui.tintedGlass(Ui.BLUE, 26, c));
         Ui.applyRipple(plusFab, Color.argb(55, 196, 223, 255));
         plusFab.setOnClickListener(v -> {
             if (busy) {
@@ -340,13 +336,7 @@ public final class AgentSessionDrawer extends FrameLayout {
     }
 
     private GradientDrawable fogSurface(boolean stronger) {
-        GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                stronger
-                        ? new int[]{Color.argb(232, 20, 29, 50), Color.argb(220, 17, 24, 46), Color.argb(212, 49, 31, 84)}
-                        : new int[]{Color.argb(198, 17, 29, 52), Color.argb(184, 14, 24, 45), Color.argb(174, 48, 31, 82)});
-        gd.setCornerRadius(dp(stronger ? 22 : 16));
-        gd.setStroke(dp(1), Color.argb(stronger ? 44 : 30, 202, 223, 255));
-        return gd;
+        return Ui.glass(stronger ? 232 : 198, stronger ? 22 : 16, stronger ? 44 : 30, getContext());
     }
 
     private TextView actionText(String value, boolean destructive) {

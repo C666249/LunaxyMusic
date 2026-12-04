@@ -151,6 +151,7 @@ import com.xingyu.music.ui.FluidToolDock;
 import com.xingyu.music.ui.PlaybackHighlightState;
 import com.xingyu.music.ui.RecommendationGlassDrawable;
 import com.xingyu.music.ui.PlayerSurfaceMorphView;
+import com.xingyu.music.ui.LabLiquidGlassDrawable;
 import com.xingyu.music.ui.PlaylistHeroMorphView;
 import com.xingyu.music.ui.VinylStackGeometry;
 import com.xingyu.music.ui.ImageLoader;
@@ -197,7 +198,12 @@ import java.util.regex.Pattern;
  * V3 extends the experimental playback domain into a multi-catalog route matrix: TX/KW/KG/WY
  * canonical identities feed replaceable providers while Exact Track Gate and Media3 READY remain mandatory.
  */
-public final class MainActivity extends Activity implements PlaybackService.Listener, AgentEnvironment {
+public final class MainActivity extends Activity implements PlaybackService.Listener, AgentEnvironment,
+        com.xingyu.music.ui.FrostedGlassDrawable.Backdrop {
+    @Override public void drawLightFrost(Canvas canvas, View owner) {
+        if (stars != null && stars.isShown()) stars.drawLightFrost(canvas, owner);
+        else if (playerStars2D != null) playerStars2D.drawLightFrost(canvas, owner);
+    }
     // V139: weak foreground-process bridge, never a static strong Activity reference.
     private static java.lang.ref.WeakReference<MainActivity> activeVoiceHost = new java.lang.ref.WeakReference<>(null);
     private java.util.concurrent.Future<?> globalWakeFuture;
@@ -1022,6 +1028,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         // the correct hand-off is to make that mandatory system surface as short as possible and
         // let Lunaxy's own starfield + logo own the first real frame.
         AppearanceSystem.load(this);
+        LabLiquidGlassDrawable.initializeSurfaces(this);
         loadUiPreferences();
         loadStarfieldPreferences();
         agentConfig = new AgentConfigStore(this);
@@ -1725,8 +1732,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return;
         }
         if (!(owner.getBackground() instanceof com.xingyu.music.ui.LabLiquidGlassDrawable)) {
-            owner.setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(owner, radius, stars,
-                    privateRadioDiscoveryBackdrop, (com.xingyu.music.ui.LabBackdropFrame)pageHost));
+            owner.setBackground(new LabLiquidGlassDrawable(owner, radius, stars,
+                    privateRadioDiscoveryBackdrop, (com.xingyu.music.ui.LabBackdropFrame)pageHost,
+                    owner == miniBar ? LabLiquidGlassDrawable.Surface.MINI_PLAYER
+                            : LabLiquidGlassDrawable.Surface.NAVIGATION));
         }
         owner.invalidate();
     }
@@ -3206,6 +3215,31 @@ public final class MainActivity extends Activity implements PlaybackService.List
         modalOverlay.addView(shell, cp);
         modalOverlay.animate().alpha(1f).setDuration(SpringMotion.fadeDuration()).start();
         startBottomSheetReveal(shell);
+    }
+
+    public void presentLabUpdatePanel(View card) {
+        dismissModalNow();
+        setQueuePlayerCapture(playerOverlay != null && playerOverlay.isShown());
+        modalOverlay.setOnClickListener(null);
+        modalOverlay.setVisibility(View.VISIBLE);
+        modalOverlay.setAlpha(1f);
+        modalOverlay.bringToFront();
+        if (Build.VERSION.SDK_INT >= 33) {
+            card.setBackground(new LabLiquidGlassDrawable(card, 24f, stars, privateRadioDiscoveryBackdrop,
+                    (com.xingyu.music.ui.LabBackdropFrame) pageHost,
+                    playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame
+                            ? (com.xingyu.music.ui.LabBackdropFrame) playerOverlay : null,
+                    modalOverlay, LabLiquidGlassDrawable.presetValues(2)));
+        } else {
+            card.setBackground(Ui.transientGlass(24f, this));
+        }
+        FrameLayout.LayoutParams bounds = Ui.frame(-1, -2, Gravity.CENTER);
+        Ui.margins(bounds, 22, 0, 22, 0, this);
+        modalOverlay.addView(card, bounds);
+    }
+
+    public void dismissLabUpdatePanel(View card) {
+        if (card.getParent() == modalOverlay) dismissModalNow();
     }
 
     private void presentFractionModal(View card, float fraction) {
@@ -5177,7 +5211,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private View pageScaffold(String title, String subtitle, View body, View titleAction, boolean rotatingHomeLyric) {
         LinearLayout root = Ui.column(this);
-        root.setPadding(Ui.dp(this, 20), Ui.dp(this, 23), Ui.dp(this, 20), Ui.dp(this, 162));
+        root.setPadding(Ui.dp(this, 20), Ui.dp(this, 23), Ui.dp(this, 20), Ui.dp(this, rotatingHomeLyric ? 8 : 162));
 
         // V92.9.5: Home utilities are progressive disclosure anchored to the hero's top-right.
         // The rotating lyric keeps the full row below and never competes with floating actions.
@@ -5216,6 +5250,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        if (rotatingHomeLyric) {
+            scroll.setPadding(0, 0, 0, Ui.dp(this, 162));
+            scroll.setClipToPadding(true);
+        }
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(root);
         return scroll;
@@ -5278,8 +5316,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         View recommendationHeader = recommendationSectionHeader();
         onboardingRecommendationTarget = recommendationHeader;
-        body.addView(recommendationHeader, marginTop(10));
-        body.addView(recommendationCarousel(), marginTop(7));
+        body.addView(recommendationHeader, marginTop(0));
+        body.addView(recommendationCarousel(), marginTop(2));
 
         homeImportedSection = Ui.column(this);
         body.addView(homeImportedSection, Ui.lp(-1, -2));
@@ -5311,11 +5349,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
             // Reserve the carousel's actual height so hydration cannot push the page down. The
             // cold-start placeholder is intentionally text-free: one rotating orbital arrow owns
             // the center, then the resolved content reveals outward from that exact origin.
-            LinearLayout.LayoutParams slot = Ui.lp(-1, Ui.dp(this, 182));
+            LinearLayout.LayoutParams slot = Ui.lp(-1, Ui.dp(this, 168));
             slot.topMargin = Ui.dp(this, 8);
             homeRecentSection.addView(startupRecentLoadingCard(), slot);
         } else if (history.isEmpty()) {
-            LinearLayout.LayoutParams slot = Ui.lp(-1, Ui.dp(this, 182));
+            LinearLayout.LayoutParams slot = Ui.lp(-1, Ui.dp(this, 168));
             slot.topMargin = Ui.dp(this, 8);
             homeRecentSection.addView(compactEmpty("播放过的歌曲会出现在这里"), slot);
         } else {
@@ -5845,7 +5883,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         applyRecommendationCardMaterial(card, tint, true);
         if (Build.VERSION.SDK_INT >= 33 && !AppearanceSystem.reduceTransparency()) {
             // These cards are inside the page's own recording. Sample the scene behind it.
-            card.setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(card, 22f, stars, null, null));
+            card.setBackground(new LabLiquidGlassDrawable(card, 22f, stars, null, null,
+                    LabLiquidGlassDrawable.Surface.RECOMMENDATIONS));
         }
         card.setClickable(true); card.setFocusable(true);
         Ui.applyRipple(card, Color.argb(34, 255, 255, 255));
@@ -6081,14 +6120,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
         card.addView(header);
         TextView sub=Ui.text(this,"折射 · 白边 · 雾化独立调节，前景文字保持清晰",11f,Ui.TEXT_2,false);
         card.addView(sub,Ui.lp(-1,Ui.dp(this,28)));
+        LabLiquidGlassDrawable.Surface[] surfaces = LabLiquidGlassDrawable.Surface.values();
+        LabLiquidGlassDrawable.Surface[] target = {LabLiquidGlassDrawable.Surface.MINI_PLAYER};
+        LinearLayout targets = Ui.row(this);
+        card.addView(targets, Ui.lp(-1, Ui.dp(this, 42)));
         // The preview renders the same captured star/page layers with the same shader.
         FrameLayout preview=new FrameLayout(this);
-        preview.setBackground(Ui.round(Ui.BG,26,this));
+        preview.setBackground(Ui.glass(92,26,24,this));
         FrameLayout lens=new FrameLayout(this);
         FrameLayout.LayoutParams lp=Ui.frame(-1,Ui.dp(this,62),Gravity.CENTER);
         lp.leftMargin=Ui.dp(this,9);lp.rightMargin=Ui.dp(this,9);
         preview.addView(lens,lp);
-        applyLabGlass(lens,31f);
         TextView sample=Ui.text(this,"✦        Liquid Glass        ✧",14f,Ui.TEXT,true);
         sample.setGravity(Gravity.CENTER);
         lens.addView(sample,Ui.frame(-1,-1,Gravity.CENTER));
@@ -6112,9 +6154,34 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if(i==4)body.addView(starStudioSection("边缘与光照","白边宽度与折射厚度独立。"),marginTop(12));
                 if(i==9)body.addView(starStudioSection("色调与细节","染色、柔化、暗边与细反光。"),marginTop(12));
                 if(i==15)body.addView(starStudioSection("背景雾化","0 dp 为清透；增大后背景文字和图案逐渐雾化，前景文字不变。"),marginTop(12));
-                body.addView(labGlassSlider(i,lens),marginTop(3));
+                body.addView(labGlassSlider(target[0], i, lens),marginTop(3));
             }
         };
+        String[] surfaceLabels = {"底部导航", "迷你播放", "推荐卡片"};
+        Runnable selectSurface = () -> {
+            for (int i = 0; i < surfaces.length; i++) {
+                TextView button = (TextView) targets.getChildAt(i);
+                button.setSelected(surfaces[i] == target[0]);
+                button.setTextColor(button.isSelected() ? Ui.CYAN : Ui.TEXT_2);
+            }
+            float radius = target[0] == LabLiquidGlassDrawable.Surface.MINI_PLAYER ? 23f
+                    : target[0] == LabLiquidGlassDrawable.Surface.RECOMMENDATIONS ? 22f : 31f;
+            lens.setBackground(Build.VERSION.SDK_INT >= 33
+                    ? new LabLiquidGlassDrawable(lens, radius, stars, privateRadioDiscoveryBackdrop,
+                            (com.xingyu.music.ui.LabBackdropFrame) pageHost, target[0])
+                    : Ui.functionalGlass(radius, this));
+            sample.setText(surfaceLabels[target[0].ordinal()]);
+            presetNote.setText("自由调节或选择材质预设");
+            render.run();
+        };
+        for (int i = 0; i < surfaces.length; i++) {
+            LabLiquidGlassDrawable.Surface surface = surfaces[i];
+            TextView button = modalButton(surfaceLabels[i], false);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1f);
+            if (i > 0) p.leftMargin = Ui.dp(this, 5);
+            targets.addView(button, p);
+            button.setOnClickListener(v -> { target[0] = surface; selectSurface.run(); });
+        }
         for(int i=0;i<com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NAMES.length;i++){
             final int preset=i;
             TextView chip=Ui.text(this,com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NAMES[i],12f,Ui.TEXT,true);
@@ -6125,19 +6192,20 @@ public final class MainActivity extends Activity implements PlaybackService.List
             LinearLayout.LayoutParams cp=Ui.lp(-2,Ui.dp(this,36));cp.rightMargin=Ui.dp(this,6);
             presets.addView(chip,cp);
             chip.setOnClickListener(v->{
-                com.xingyu.music.ui.LabLiquidGlassDrawable.applyPreset(this,preset);
+                LabLiquidGlassDrawable.applyPreset(this, target[0], preset);
                 presetNote.setText(com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NOTES[preset]);
-                applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);lens.invalidate();render.run();
+                refreshGlassSurfaces(lens);
+                render.run();
             });
         }
-        render.run();
+        selectSurface.run();
         TextView update = Ui.text(this, "检查更新", 14f, Ui.CYAN, true);
         update.setGravity(Gravity.CENTER);
         update.setBackground(Ui.tintedGlass(Ui.CYAN, 18, this));
         Ui.applyRipple(update, Color.TRANSPARENT);
         update.setFocusable(true);
         update.setOnClickListener(v -> {
-            hideModal();
+            dismissModalNow();
             com.xingyu.music.update.LabUpdater.check(this);
         });
         card.addView(update, marginTop(10));
@@ -6145,10 +6213,21 @@ public final class MainActivity extends Activity implements PlaybackService.List
         presentFractionModal(card,.88f);
     }
 
-    private View labGlassSlider(final int index, View preview) {
+    private void refreshGlassSurfaces(View preview) {
+        if (navHost != null) navHost.invalidate();
+        if (miniBar != null) miniBar.invalidate();
+        if (homeRecommendationCarousel != null
+                && homeRecommendationCarousel.getChildAt(0) instanceof ViewGroup) {
+            ViewGroup row = (ViewGroup) homeRecommendationCarousel.getChildAt(0);
+            for (int i = 0; i < row.getChildCount(); i++) row.getChildAt(i).invalidate();
+        }
+        preview.invalidate();
+    }
+
+    private View labGlassSlider(LabLiquidGlassDrawable.Surface surface, final int index, View preview) {
         LinearLayout box=Ui.column(this);
         float min=com.xingyu.music.ui.LabLiquidGlassDrawable.MIN[index],max=com.xingyu.music.ui.LabLiquidGlassDrawable.MAX[index];
-        float val=com.xingyu.music.ui.LabLiquidGlassDrawable.option(this,index);
+        float val=LabLiquidGlassDrawable.option(this,surface,index);
         String name=com.xingyu.music.ui.LabLiquidGlassDrawable.LABELS[index];
         String unit=com.xingyu.music.ui.LabLiquidGlassDrawable.UNIT[index];
         TextView label=Ui.text(this,name+"  "+String.format(java.util.Locale.ROOT,"%.2f",val)+unit,12f,Ui.TEXT_2,true);
@@ -6161,9 +6240,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
             @Override public void onProgressChanged(android.widget.SeekBar b,int p,boolean user) {
                 if(!user)return;
                 float next=min+(max-min)*p/200f;
-                com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(MainActivity.this,index,next);
+                LabLiquidGlassDrawable.setOption(MainActivity.this,surface,index,next);
                 label.setText(name+"  "+String.format(java.util.Locale.ROOT,"%.2f",next)+unit);
-                applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);preview.invalidate();
+                refreshGlassSurfaces(preview);
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar b) {}
             @Override public void onStopTrackingTouch(android.widget.SeekBar b) {}
@@ -7515,15 +7594,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
             TextView title = Ui.text(this, song.title, 13, Ui.TEXT, true);
             title.setSingleLine(true);
             title.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams titleP = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 26));
-            titleP.topMargin = Ui.dp(this, 8);
+            LinearLayout.LayoutParams titleP = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 23));
+            titleP.topMargin = Ui.dp(this, 4);
             card.addView(title, titleP);
             TextView artist = Ui.text(this, song.artist, 11, Ui.DIM, false);
             artist.setSingleLine(true);
             artist.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(artist, Ui.lp(Ui.dp(this, 124), Ui.dp(this, 24)));
+            card.addView(artist, Ui.lp(Ui.dp(this, 124), Ui.dp(this, 16)));
 
-            LinearLayout.LayoutParams cp = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 182));
+            LinearLayout.LayoutParams cp = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 168));
             if (i > 0) cp.leftMargin = Ui.dp(this, 12);
             row.addView(card, cp);
         }
@@ -8819,7 +8898,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             checkPaint.setColor(labelView.getCurrentTextColor());
             if (selected && Build.VERSION.SDK_INT >= 33) {
                 setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(this, 18f, stars, null,
-                        null, null, null, com.xingyu.music.ui.LabLiquidGlassDrawable.presetValues(3)));
+                        null, null, null, com.xingyu.music.ui.LabLiquidGlassDrawable.presetValues(2)));
             } else {
                 setBackground(selected ? Ui.tintedGlass(color, 18f, MainActivity.this)
                         : Ui.stroke((color & 0x00ffffff) | 0x0c000000, 14f,
@@ -11522,9 +11601,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         texts.addView(Ui.text(this, title, 15f, Ui.TEXT, true), new LinearLayout.LayoutParams(-1, 0, 1f));
         texts.addView(Ui.text(this, songs.size() + " 首 · 保存在本机", 10.8f, Ui.TEXT_2, false), new LinearLayout.LayoutParams(-1, 0, 1f));
         hero.addView(texts, new LinearLayout.LayoutParams(0, Ui.dp(this, 58), 1f));
-        TextView play = Ui.text(this, "从第一首播放", 11.2f, Color.rgb(12, 11, 18), true);
+        TextView play = Ui.text(this, "从第一首播放", 11.2f, Ui.TEXT, true);
         play.setGravity(Gravity.CENTER);
-        play.setBackground(Ui.primaryFill(firstAccent, 16, this));
+        play.setBackground(Ui.tintedGlass(firstAccent, 16, this));
         play.setClickable(true); Ui.applyRipple(play, Color.argb(40, 0, 0, 0));
         play.setOnClickListener(v -> playQueue(songs, 0));
         hero.addView(play, Ui.lp(Ui.dp(this, 112), Ui.dp(this, 40)));
@@ -11602,7 +11681,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         hero.addView(top, Ui.lp(-1, Ui.dp(this, 78)));
 
-        TextView play = filledAction("从第一首播放", collection.accent, Color.rgb(12, 12, 18));
+        TextView play = outlineAction("从第一首播放");
+        play.setBackground(Ui.tintedGlass(collection.accent, 17, this));
         play.setEnabled(!collection.songs.isEmpty());
         play.setAlpha(collection.songs.isEmpty() ? .42f : 1f);
         play.setOnClickListener(v -> { if (!collection.songs.isEmpty()) playQueue(collection.songs, 0); });
@@ -13492,7 +13572,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             dragProxy = new FrameLayout(MainActivity.this);
             dragProxy.setClipChildren(false);
             dragProxy.setClipToPadding(false);
-            dragProxy.setBackground(Ui.round(Color.argb(238, 12, 12, 18), 16, MainActivity.this));
+            dragProxy.setBackground(Ui.transientGlass(16, MainActivity.this));
             if (liveHalo) bindPlaybackHalo(new FluidTrackHaloDrawable(getResources().getDisplayMetrics().density), dragProxy);
             dragProxy.setElevation(Ui.dp(MainActivity.this, 24));
             dragImage = new ImageView(MainActivity.this);
@@ -15277,15 +15357,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         text.setPadding(Ui.dp(this, 10), 0, 0, 0);
         card.addView(text, new LinearLayout.LayoutParams(0, Ui.dp(this, 38), 1f));
         return card;
-    }
-
-    private TextView filledAction(String text, int background, int foreground) {
-        TextView b = Ui.text(this, text, 13.2f, foreground, true);
-        b.setGravity(Gravity.CENTER);
-        b.setBackground(Ui.primaryFill(background, 17, this));
-        b.setClickable(true);
-        Ui.applyRipple(b, Color.argb(52, 255, 255, 255));
-        return b;
     }
 
     private TextView outlineAction(String text) {

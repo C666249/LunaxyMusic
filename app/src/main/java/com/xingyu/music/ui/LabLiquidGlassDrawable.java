@@ -29,13 +29,40 @@ public final class LabLiquidGlassDrawable extends Drawable {
     public static final String[] UNIT = {" dp",""," dp","","",""," dp","","°","","°","","","",""," dp"};
     // Keep Lab2's optical defaults, but start Lab3 with a distinctly thinner highlight.
     private static final String PREFS = "lab_glass_optics_v3";
+    public enum Surface {
+        NAVIGATION(""), MINI_PLAYER("mini."), RECOMMENDATIONS("recommendations.");
+
+        private final String prefix;
+        Surface(String prefix) { this.prefix = prefix; }
+    }
+
+    public static void initializeSurfaces(Context context) {
+        android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (prefs.contains("separate_surfaces")) return;
+        android.content.SharedPreferences.Editor edit = prefs.edit();
+        float[] frost = presetValues(2);
+        for (Surface surface : Surface.values()) {
+            for (int i = 0; i < KEYS.length; i++) {
+                String key = surface.prefix + KEYS[i];
+                if (!prefs.contains(key)) edit.putFloat(key, prefs.getFloat(KEYS[i], frost[i]));
+            }
+        }
+        edit.putBoolean("separate_surfaces", true).apply();
+    }
+
     public static float option(Context c, int i) {
-        float v=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getFloat(KEYS[i],DEFAULT[i]);
+        return option(c, Surface.NAVIGATION, i);
+    }
+    public static float option(Context c, Surface surface, int i) {
+        float v=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getFloat(surface.prefix + KEYS[i],DEFAULT[i]);
         return Math.max(MIN[i],Math.min(MAX[i],v));
     }
     public static void setOption(Context c,int i,float v) {
+        setOption(c, Surface.NAVIGATION, i, v);
+    }
+    public static void setOption(Context c, Surface surface, int i, float v) {
         c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-            .putFloat(KEYS[i],Math.max(MIN[i],Math.min(MAX[i],v))).apply();
+            .putFloat(surface.prefix + KEYS[i],Math.max(MIN[i],Math.min(MAX[i],v))).apply();
     }
     public static void reset(Context c) { c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().clear().apply(); }
 
@@ -43,9 +70,12 @@ public final class LabLiquidGlassDrawable extends Drawable {
     public static final String[] PRESET_NOTES={"现有清透折射，薄高光","Lab 2 风格，较宽光边","轻微柔化背景文字","中度雾化，保留光学边缘","强雾化与更高染色","深色染色，低反光","冷蓝色调与晶体光边"};
     // These are parameter presets of the same renderer, not independent material engines.
     public static void applyPreset(Context c,int preset) {
+        applyPreset(c, Surface.NAVIGATION, preset);
+    }
+    public static void applyPreset(Context c,Surface surface,int preset) {
         float[] v=presetValues(preset);
         android.content.SharedPreferences.Editor e=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit();
-        for(int i=0;i<KEYS.length;i++)e.putFloat(KEYS[i],v[i]);
+        for(int i=0;i<KEYS.length;i++)e.putFloat(surface.prefix + KEYS[i],v[i]);
         e.apply();
     }
     public static float[] presetValues(int preset) {
@@ -143,6 +173,7 @@ public final class LabLiquidGlassDrawable extends Drawable {
     private final LabBackdropFrame fullPlayer;
     private final View dimLayer;
     private final float[] localPreset;
+    private final Surface surface;
     private final float radiusDp;
     private final int[] ownerXY=new int[2],sourceXY=new int[2];
     private final float[] current=new float[KEYS.length],last=new float[KEYS.length];
@@ -155,12 +186,21 @@ public final class LabLiquidGlassDrawable extends Drawable {
     public LabLiquidGlassDrawable(View owner,float radiusDp,StarfieldView stars,View radioWall,LabBackdropFrame page) {
         this(owner,radiusDp,stars,radioWall,page,null,null,null);
     }
+    public LabLiquidGlassDrawable(View owner,float radiusDp,StarfieldView stars,View radioWall,
+                                  LabBackdropFrame page,Surface surface) {
+        this(owner,radiusDp,stars,radioWall,page,null,null,null,surface);
+    }
     /** A sheet owns its preset; it never writes to the global glass preference store. */
     public LabLiquidGlassDrawable(View owner,float radiusDp,StarfieldView stars,View radioWall,LabBackdropFrame page,
                                   LabBackdropFrame fullPlayer,View dimLayer,float[] localPreset) {
+        this(owner,radiusDp,stars,radioWall,page,fullPlayer,dimLayer,localPreset,Surface.NAVIGATION);
+    }
+    private LabLiquidGlassDrawable(View owner,float radiusDp,StarfieldView stars,View radioWall,LabBackdropFrame page,
+                                   LabBackdropFrame fullPlayer,View dimLayer,float[] localPreset,Surface surface) {
         this.owner=owner;this.radiusDp=radiusDp;this.stars=stars;this.radioWall=radioWall;this.page=page;
         this.fullPlayer=fullPlayer;this.dimLayer=dimLayer;
         this.localPreset=localPreset==null?null:localPreset.clone();
+        this.surface=surface;
     }
     @Override public void draw(Canvas canvas) {
         Rect b=getBounds();
@@ -171,7 +211,7 @@ public final class LabLiquidGlassDrawable extends Drawable {
         try {
             if (lens==null) { lens=new RenderNode("Lab optical crop"); shader=new RuntimeShader(AGSL); }
             float d=owner.getResources().getDisplayMetrics().density;
-            for(int i=0;i<KEYS.length;i++) current[i]=localPreset==null?option(owner.getContext(),i):localPreset[i];
+            for(int i=0;i<KEYS.length;i++) current[i]=localPreset==null?option(owner.getContext(),surface,i):localPreset[i];
             // Pad for all refracted samples, including those just outside the physical shape.
             // Extra padding for the pre-refraction blur kernel; avoid edge smearing.
             int pad=(int)Math.ceil((current[2]*1.8f*(1f+.02f*current[3])+3f+current[15]*2.5f)*d);

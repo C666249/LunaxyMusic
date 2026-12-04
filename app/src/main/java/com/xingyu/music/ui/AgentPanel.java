@@ -645,11 +645,7 @@ public final class AgentPanel extends FrameLayout {
 
 
     private GradientDrawable contextGlass() {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(25, 39, 65), Color.rgb(21, 27, 51), Color.rgb(51, 37, 88)});
-        g.setCornerRadius(Ui.dp(getContext(), 19));
-        g.setStroke(Ui.dp(getContext(), 1), Color.argb(59, 170, 205, 250));
-        return g;
+        return Ui.tintedGlass(Ui.BLUE, 19, getContext());
     }
 
     private void dismissMessageActions() {
@@ -757,10 +753,8 @@ public final class AgentPanel extends FrameLayout {
         TextView allow = Ui.text(getContext(), "请稍候…", 11.3f, Color.WHITE, true);
         allow.setGravity(Gravity.CENTER);
         allow.setPadding(Ui.dp(getContext(), 12), 0, Ui.dp(getContext(), 12), 0);
-        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(78, 124, 204), Color.rgb(111, 77, 196)});
-        fill.setCornerRadius(Ui.dp(getContext(), 12));
-        allow.setBackground(fill);
+        allow.setTextColor(Ui.TEXT);
+        allow.setBackground(Ui.tintedGlass(Ui.BLUE, 12, getContext()));
         allow.setEnabled(false);
         allow.setAlpha(.54f);
         actions.addView(allow, Ui.lp(-2, Ui.dp(getContext(), 36)));

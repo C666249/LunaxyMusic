@@ -31,7 +31,8 @@ public final class PlayerSurfaceMorphView extends View {
         setFocusable(false);
         startRadiusPx = Ui.dp(context, 23);
         glass = Build.VERSION.SDK_INT >= 33
-                ? new LabLiquidGlassDrawable(this, 23f, stars, radioBackdrop, page)
+                ? new LabLiquidGlassDrawable(this, 23f, stars, radioBackdrop, page,
+                        LabLiquidGlassDrawable.Surface.MINI_PLAYER)
                 : Ui.functionalGlass(23f, context);
     }
 
