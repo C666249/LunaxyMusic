@@ -1,0 +1,47 @@
+name: Publish Lab 5 standalone preview
+on:
+  push:
+    branches: [lab]
+    paths:
+      - '.github/workflows/publish-lab5-preview.yml'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/lab'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download exact verified Lab5 preview artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          RUN=47269225738
+          test "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .head_sha)" = b44f0315fab2d8a27655e5ff1cf9720afcb61609
+          test "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq .conclusion)" = success
+          gh run download "$RUN" --name Lunaxy-Lab5-Optical-Preview-APK --dir deliver
+          cd deliver
+          sha256sum -c LunaxyMusic-V140-Lab5-Preview.apk.sha256
+          grep -F "name='com.xingyu.music.lab.preview'" manifest.txt
+          grep -F "versionCode='140205'" manifest.txt
+          grep -F "versionName='140-lab.5-preview'" manifest.txt
+      - name: Publish isolated preview only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG=lunaxy-lab-5-preview
+          APK=deliver/LunaxyMusic-V140-Lab5-Preview.apk
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            mkdir -p existing
+            gh release download "$TAG" --pattern '*.apk' --dir existing
+            cmp "$APK" "existing/$(basename "$APK")"
+          else
+            gh release create "$TAG" "$APK" deliver/LunaxyMusic-V140-Lab5-Preview.apk.sha256 deliver/signer.txt --target b44f0315fab2d8a27655e5ff1cf9720afcb61609 --title "Lunaxy V140 Lab 5 Preview" --notes "Standalone visual preview, package com.xingyu.music.lab.preview. Queue sheet uses light-frost optical glass. Temporary debug signing; not compatible with the fixed-signature Lab update channel. Existing preview may require uninstall if signer differs. Stable untouched." --prerelease --latest=false
+          fi
+          mkdir -p verified
+          gh release download "$TAG" --pattern '*.apk' --dir verified
+          cmp "$APK" "verified/$(basename "$APK")"
