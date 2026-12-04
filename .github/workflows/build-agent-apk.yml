@@ -1,4 +1,4 @@
-name: Lunaxy V140 Lab 1 APK
+name: Lunaxy V140 Lab 2 APK
 on:
   push:
     branches: [lab]
@@ -24,9 +24,10 @@ jobs:
         run: |
           set -euo pipefail
           grep -F 'applicationId = "com.xingyu.music.lab"' app/build.gradle.kts
-          grep -F 'versionName = "140-lab.1"' app/build.gradle.kts
-          grep -F 'versionCode = 140201' app/build.gradle.kts
+          grep -F 'versionName = "140-lab.2"' app/build.gradle.kts
+          grep -F 'versionCode = 140202' app/build.gradle.kts
           grep -F 'android:allowBackup="false"' app/src/main/AndroidManifest.xml
+          python3 tests/Lab2GlassContractTest.py
           python3 tests/PlaybackChainLockTest.py
           python3 tests/AgentArchitecturePolicyTest.py
           python3 tests/V138WakeAudioJvmTest.py
@@ -46,20 +47,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APK=app/build/outputs/apk/debug/LunaxyMusic-V140-Lab1-debug.apk
+          APK=app/build/outputs/apk/debug/LunaxyMusic-V140-Lab2-debug.apk
           test -s "$APK"
           mkdir -p deliver
-          cp "$APK" deliver/LunaxyMusic-V140-Lab1.apk
+          cp "$APK" deliver/LunaxyMusic-V140-Lab2.apk
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" > deliver/manifest.txt
           grep -F "name='com.xingyu.music.lab'" deliver/manifest.txt
-          grep -F "versionName='140-lab.1'" deliver/manifest.txt
-          grep -F "versionCode='140201'" deliver/manifest.txt
+          grep -F "versionName='140-lab.2'" deliver/manifest.txt
+          grep -F "versionCode='140202'" deliver/manifest.txt
           grep -F "application-label:'Lunaxy Lab'" deliver/manifest.txt
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" > deliver/signer.txt
-          cd deliver && sha256sum LunaxyMusic-V140-Lab1.apk > LunaxyMusic-V140-Lab1.apk.sha256
+          cd deliver && sha256sum LunaxyMusic-V140-Lab2.apk > LunaxyMusic-V140-Lab2.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: LunaxyMusic-V140-Lab1-APK
+          name: LunaxyMusic-V140-Lab2-APK
           path: deliver/*
           if-no-files-found: error
           retention-days: 30

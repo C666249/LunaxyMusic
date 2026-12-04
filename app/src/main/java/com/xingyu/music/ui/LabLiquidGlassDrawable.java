@@ -1,0 +1,201 @@
+package com.xingyu.music.ui;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.RuntimeShader;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.util.Log;
+import android.view.View;
+
+/**
+ * Android-native optical experiment. Same-frame star/page display lists -> padded cropped
+ * GPU layer -> AGSL refraction -> normal Android children. The PC shader's rounded SDF,
+ * channel-separated samples, and Lume's Snell-style edge profile are adapted to pixel space.
+ * This is not a direct WebGL renderer port. No screen readback, bitmap polling, or recursive capture.
+ */
+public final class LabLiquidGlassDrawable extends Drawable {
+    public static final String[] KEYS = {"thickness","index","travel","dispersion","highlight","tint"};
+    public static final String[] LABELS = {"玻璃厚度","折射系数","折射距离","RGB 色散","边缘高光","玻璃染色"};
+    public static final float[] DEFAULT = {20f,1.40f,28f,7f,.52f,.08f};
+    public static final float[] MIN = {3f,1.0f,0f,0f,0f,0f};
+    public static final float[] MAX = {30f,2.2f,45f,10f,.9f,.7f};
+    private static final String PREFS = "lab_glass_optics_v2";
+    public static float option(Context c, int i) {
+        float v=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getFloat(KEYS[i],DEFAULT[i]);
+        return Math.max(MIN[i],Math.min(MAX[i],v));
+    }
+    public static void setOption(Context c,int i,float v) {
+        c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+            .putFloat(KEYS[i],Math.max(MIN[i],Math.min(MAX[i],v))).apply();
+    }
+    public static void reset(Context c) { c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().clear().apply(); }
+
+    // Pixel coordinates in a padded local render node. The straight sides have nonzero
+    // normals too, unlike the unmodified PC shader; stars refract along the entire rim.
+    private static final String AGSL = """
+        uniform shader backdrop;
+        uniform float2 size;
+        uniform float padding;
+        uniform float radius;
+        uniform float thickness;
+        uniform float ior;
+        uniform float travel;
+        uniform float dispersion;
+        uniform float highlight;
+        uniform float tint;
+        uniform float density;
+        uniform float lightMode;
+
+        float sdf(float2 p) {
+            float2 q=abs(p)-(size*.5-radius);
+            return length(max(q,float2(0.0)))+min(max(q.x,q.y),0.0)-radius;
+        }
+        float2 normalAt(float2 p) {
+            float2 q=abs(p)-(size*.5-radius);
+            float2 outer=max(q,float2(0.0));
+            float len=length(outer);
+            if(len>0.001) return sign(p)*outer/len;
+            if(q.x>q.y) return float2(p.x>=0.0?1.0:-1.0,0.0);
+            return float2(0.0,p.y>=0.0?1.0:-1.0);
+        }
+        half4 main(float2 xy) {
+            float2 local=xy-float2(padding);
+            float2 p=local-size*.5;
+            float dist=sdf(p);
+            float mask=1.0-smoothstep(-.7,.7,dist);
+            if(mask<=0.0) return half4(0.0);
+            float inside=max(-dist,0.0);
+            float2 n=normalAt(p);
+            float t=clamp(1.0-inside/max(thickness,1.0),0.0,1.0);
+            // Lume's curved-edge incidence and refraction law; clamp near grazing angle.
+            float ti=asin(min(.985,t*t));
+            float tt=asin(clamp(sin(ti)/max(ior,1.0),0.0,.985));
+            float edge=min(1.8,max(0.0,tan(ti-tt)));
+            float2 bend=-n*edge*travel;
+            float fringe=.02*dispersion;
+            float2 l=xy+bend;
+            float3 scene=float3(backdrop.eval(l).rgb);
+            scene.r=float(backdrop.eval(xy+bend*(1.0+fringe)).r);
+            scene.b=float(backdrop.eval(xy+bend*(1.0-fringe)).b);
+            // Small optical softening only, preserving clear stars in the center.
+            float3 soft=float3(backdrop.eval(l+float2(.65*density,0.0)).rgb
+                +backdrop.eval(l-float2(.65*density,0.0)).rgb)*.5;
+            scene=mix(scene,soft,.18);
+            float3 dye=mix(float3(.09,.10,.16),float3(.86,.89,.95),lightMode);
+            scene=mix(scene,dye,tint);
+            float rim=1.0-smoothstep(0.0,max(1.0,thickness*.64),inside);
+            float directional=dot(n,float2(-.55,-.835));
+            float glare=pow(max(0.0,directional),1.7)+.62*pow(max(0.0,-directional),3.0);
+            float fresnel=pow(rim,3.5)*.14;
+            float broad=pow(rim,2.2)*highlight*glare;
+            float glint=(1.0-smoothstep(.45*density,1.65*density,inside))*highlight*.46;
+            float shade=(1.0-smoothstep(1.0*density,3.4*density,inside))*.30*max(0.0,-directional);
+            scene*=1.0-shade;
+            scene=mix(scene,float3(.94,.97,1.0),clamp(broad+fresnel+glint,0.0,.87));
+            return half4(half3(clamp(scene,0.0,1.0)*mask),half(mask));
+        }
+        """;
+
+    private final View owner;
+    private final StarfieldView stars;
+    private final View radioWall;
+    private final LabBackdropFrame page;
+    private final float radiusDp;
+    private final int[] ownerXY=new int[2],sourceXY=new int[2];
+    private final float[] current=new float[6],last=new float[6];
+    private RenderNode lens;
+    private RuntimeShader shader;
+    private int lastW=-1,lastH=-1,lastPad=-1;
+    private boolean lastLight,failed;
+    private int alpha=255;
+
+    public LabLiquidGlassDrawable(View owner,float radiusDp,StarfieldView stars,View radioWall,LabBackdropFrame page) {
+        this.owner=owner;this.radiusDp=radiusDp;this.stars=stars;this.radioWall=radioWall;this.page=page;
+    }
+    @Override public void draw(Canvas canvas) {
+        Rect b=getBounds();
+        if (Build.VERSION.SDK_INT<33 || !canvas.isHardwareAccelerated() || failed
+                || AppearanceSystem.reduceTransparency() || b.width()<=0 || b.height()<=0) {
+            fallback(canvas,b); return;
+        }
+        try {
+            if (lens==null) { lens=new RenderNode("Lab optical crop"); shader=new RuntimeShader(AGSL); }
+            float d=owner.getResources().getDisplayMetrics().density;
+            for(int i=0;i<6;i++) current[i]=option(owner.getContext(),i);
+            // Pad for all refracted samples, including those just outside the physical shape.
+            int pad=(int)Math.ceil((current[2]*1.8f*(1f+.02f*current[3])+3f)*d);
+            int w=b.width(),h=b.height();
+            int rw=w+2*pad,rh=h+2*pad;
+            lens.setPosition(0,0,rw,rh);
+            owner.getLocationInWindow(ownerXY);
+            Canvas rec=lens.beginRecording(rw,rh);
+            try {
+                rec.drawColor(Ui.BG);
+                rec.translate(pad-ownerXY[0]-b.left,pad-ownerXY[1]-b.top);
+                drawSource(rec,stars,0);
+                drawSource(rec,radioWall,1);
+                drawSource(rec,page,2);
+            } finally { lens.endRecording(); }
+
+            boolean light=Ui.isLightAppearance();
+            if(lastW!=w||lastH!=h||lastPad!=pad||lastLight!=light||!java.util.Arrays.equals(current,last)) {
+                shader.setFloatUniform("size",(float)w,(float)h);
+                shader.setFloatUniform("padding",(float)pad);
+                shader.setFloatUniform("radius",Math.min(radiusDp*d,Math.min(w,h)*.5f));
+                shader.setFloatUniform("thickness",Math.min(current[0]*d,h*.48f));
+                shader.setFloatUniform("ior",current[1]);
+                shader.setFloatUniform("travel",current[2]*d);
+                shader.setFloatUniform("dispersion",current[3]);
+                shader.setFloatUniform("highlight",current[4]);
+                shader.setFloatUniform("tint",current[5]);
+                shader.setFloatUniform("density",d);
+                shader.setFloatUniform("lightMode",light?1f:0f);
+                lens.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader,"backdrop"));
+                System.arraycopy(current,0,last,0,6);
+                lastW=w;lastH=h;lastPad=pad;lastLight=light;
+            }
+            int save=canvas.save();
+            canvas.clipRect(b);
+            canvas.translate(b.left-pad,b.top-pad);
+            canvas.drawRenderNode(lens);
+            canvas.restoreToCount(save);
+            // Refresh only visible surfaces; no background service, no screen capture.
+            if(owner.isShown() && owner.getWindowVisibility()==View.VISIBLE && owner.hasWindowFocus())
+                owner.postInvalidateDelayed(SpringMotion.isReducedMotion()?66L:32L);
+        } catch(RuntimeException | LinkageError ex) {
+            failed=true;
+            Log.w("LabLiquidGlass","Native lens unavailable; using accessible fallback",ex);
+            fallback(canvas,b);
+        }
+    }
+    private void drawSource(Canvas c,View v,int kind) {
+        if(v==null||v.getVisibility()!=View.VISIBLE||v.getAlpha()<=0f) return;
+        v.getLocationInWindow(sourceXY);
+        int s=c.save();
+        c.translate(sourceXY[0],sourceXY[1]);
+        c.clipRect(0,0,v.getWidth(),v.getHeight());
+        if(v.getAlpha()<.999f) c.saveLayerAlpha(0,0,v.getWidth(),v.getHeight(),Math.round(255*v.getAlpha()));
+        if(kind==0) ((StarfieldView)v).drawLabCapturedFrame(c);
+        else if(kind==2) ((LabBackdropFrame)v).drawCaptured(c);
+        else if(v.getBackground()!=null) v.getBackground().draw(c);
+        c.restoreToCount(s);
+    }
+    private void fallback(Canvas c,Rect b) {
+        Drawable x=Ui.functionalGlass(radiusDp,owner.getContext());
+        x.setBounds(b);x.setAlpha(alpha);x.draw(c);
+    }
+    @Override public void setAlpha(int alpha) { this.alpha=alpha;invalidateSelf(); }
+    @Override public void setColorFilter(ColorFilter colorFilter) { }
+    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    @Override public void getOutline(android.graphics.Outline outline) {
+        Rect b=getBounds();
+        if(!b.isEmpty()) outline.setRoundRect(b,Math.min(radiusDp*owner.getResources().getDisplayMetrics().density,Math.min(b.width(),b.height())*.5f));
+    }
+}

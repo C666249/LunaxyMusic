@@ -43,6 +43,7 @@ public final class StarfieldView extends View implements SensorEventListener {
     private static final float FAR_Z = 1.18f;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private android.graphics.RenderNode labCapturedFrame;
     private final List<Star> stars = new ArrayList<>(STAR_COUNT);
     private final Random random = new Random(9281);
     private final SensorManager sensorManager;
@@ -161,6 +162,26 @@ public final class StarfieldView extends View implements SensorEventListener {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        if (android.os.Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated()
+                && getWidth() > 0 && getHeight() > 0) {
+            if (labCapturedFrame == null) labCapturedFrame = new android.graphics.RenderNode("Lab star backdrop");
+            labCapturedFrame.setPosition(0, 0, getWidth(), getHeight());
+            Canvas recording = labCapturedFrame.beginRecording(getWidth(), getHeight());
+            try { drawStarFrame(recording); }
+            finally { labCapturedFrame.endRecording(); }
+            canvas.drawRenderNode(labCapturedFrame);
+        } else drawStarFrame(canvas);
+    }
+
+    /** The glass reads the actual already-rendered frame, never advances the simulation twice. */
+    public boolean drawLabCapturedFrame(Canvas canvas) {
+        if (android.os.Build.VERSION.SDK_INT < 33 || !canvas.isHardwareAccelerated()
+                || labCapturedFrame == null || !labCapturedFrame.hasDisplayList()) return false;
+        canvas.drawRenderNode(labCapturedFrame);
+        return true;
+    }
+
+    private void drawStarFrame(Canvas canvas) {
         final float w = getWidth();
         final float h = getHeight();
         if (w <= 0 || h <= 0) return;

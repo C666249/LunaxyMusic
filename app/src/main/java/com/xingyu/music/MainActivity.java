@@ -1585,8 +1585,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             playerStars2D.setAccentColor(resolvedStarfieldColor());
             playerStars2D.invalidate();
         }
-        if (navHost != null) navHost.setBackground(Ui.labOpticalGlass(30, nowAccent, this));
-        if (miniBar != null) miniBar.setBackground(Ui.labOpticalGlass(21, nowAccent, this));
+        if (navHost != null) applyLabGlass(navHost, 36f);
+        if (miniBar != null) applyLabGlass(miniBar, 23f);
         if (miniTitle != null) miniTitle.setTextColor(Ui.TEXT);
         if (miniArtist != null) miniArtist.setTextColor(Ui.DIM);
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
@@ -1673,7 +1673,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return insets;
         });
 
-        pageHost = new FrameLayout(this);
+        pageHost = new com.xingyu.music.ui.LabBackdropFrame(this);
         safeLayer.addView(pageHost, Ui.frame(-1, -1, Gravity.FILL));
         buildMiniPlayer();
         buildNav();
@@ -1684,10 +1684,23 @@ public final class MainActivity extends Activity implements PlaybackService.List
         setContentView(appRoot);
     }
 
+    private void applyLabGlass(View owner, float radius) {
+        if (owner == null) return;
+        if (Build.VERSION.SDK_INT < 33 || !(pageHost instanceof com.xingyu.music.ui.LabBackdropFrame)) {
+            owner.setBackground(Ui.functionalGlass(radius, this));
+            return;
+        }
+        if (!(owner.getBackground() instanceof com.xingyu.music.ui.LabLiquidGlassDrawable)) {
+            owner.setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(owner, radius, stars,
+                    privateRadioDiscoveryBackdrop, (com.xingyu.music.ui.LabBackdropFrame)pageHost));
+        }
+        owner.invalidate();
+    }
+
     private void buildNav() {
         navHost = new FrameLayout(this);
         navHost.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 5));
-        navHost.setBackground(Ui.labOpticalGlass(30, nowAccent, this));
+        applyLabGlass(navHost, 36f);
         navHost.setElevation(Ui.dp(this, 8));
 
         navSelectionPill = new View(this);
@@ -1883,7 +1896,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         if (agentNavLabel != null) agentNavLabel.setTextColor(Ui.TEXT);
         if (agentNavOrb != null && agentNavOrb.phase() != AgentOrbView.Phase.LISTENING) agentNavOrb.setPhase(AgentOrbView.Phase.IDLE);
-        if (navHost != null) navHost.setBackground(Ui.labOpticalGlass(30, nowAccent, this));
+        if (navHost != null) applyLabGlass(navHost, 36f);
         navBar.post(this::animateNavSelectionPill);
     }
 
@@ -1986,7 +1999,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void buildMiniPlayer() {
         miniBar = new FrameLayout(this);
         miniBar.setVisibility(View.GONE);
-        miniBar.setBackground(Ui.labOpticalGlass(21, nowAccent, this));
+        applyLabGlass(miniBar, 23f);
         miniBar.setElevation(Ui.dp(this, 8));
         miniBar.setClickable(true);
         Ui.applyRipple(miniBar, Color.argb(30, 255, 255, 255));
@@ -5998,10 +6011,53 @@ public final class MainActivity extends Activity implements PlaybackService.List
                         redraw[0].run();
                     }), marginTop(8));
 
+            body.addView(starStudioSection("Lab · 液态玻璃", "真实背景折射 · Android 13+ · 调整底栏及迷你播放器，中心保持清晰。"), marginTop(18));
+            if (Build.VERSION.SDK_INT >= 33) {
+                for (int i = 0; i < com.xingyu.music.ui.LabLiquidGlassDrawable.KEYS.length; i++)
+                    body.addView(labGlassSlider(i), marginTop(4));
+                TextView resetGlass = Ui.text(this, "恢复厚玻璃默认值", 13f, Ui.CYAN, true);
+                resetGlass.setGravity(Gravity.CENTER);
+                resetGlass.setClickable(true);
+                resetGlass.setOnClickListener(v -> {
+                    com.xingyu.music.ui.LabLiquidGlassDrawable.reset(this);
+                    applyLabGlass(navHost,36f); applyLabGlass(miniBar,23f);
+                    redraw[0].run();
+                });
+                body.addView(resetGlass, Ui.lp(-1,Ui.dp(this,44)));
+            }
+
             body.addView(starInfoCard("材质层级", "内容层保持稳定阅读；Navigation / Mini Player 属于功能悬浮层；Sheet 属于临时交互层。玻璃不再作为所有卡片的默认装饰。", Ui.PURPLE), marginTop(14));
         };
         redraw[0].run();
         presentFractionModal(card, .76f);
+    }
+
+    private View labGlassSlider(final int index) {
+        LinearLayout box=Ui.column(this);
+        float min=com.xingyu.music.ui.LabLiquidGlassDrawable.MIN[index];
+        float max=com.xingyu.music.ui.LabLiquidGlassDrawable.MAX[index];
+        float val=com.xingyu.music.ui.LabLiquidGlassDrawable.option(this,index);
+        TextView label=Ui.text(this,com.xingyu.music.ui.LabLiquidGlassDrawable.LABELS[index]
+                +"  "+String.format(java.util.Locale.ROOT,"%.2f",val),12f,Ui.TEXT_2,true);
+        box.addView(label,Ui.lp(-1,Ui.dp(this,24)));
+        android.widget.SeekBar seek=new android.widget.SeekBar(this);
+        seek.setMax(100);seek.setProgress(Math.round(100*(val-min)/(max-min)));
+        seek.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.CYAN));
+        seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Ui.CYAN));
+        seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar b,int progress,boolean fromUser) {
+                if(!fromUser)return;
+                float next=min+(max-min)*progress/100f;
+                com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(MainActivity.this,index,next);
+                label.setText(com.xingyu.music.ui.LabLiquidGlassDrawable.LABELS[index]+"  "
+                        +String.format(java.util.Locale.ROOT,"%.2f",next));
+                applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar b) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar b) {}
+        });
+        box.addView(seek,Ui.lp(-1,Ui.dp(this,38)));
+        return box;
     }
 
     private View appearanceHero() {
