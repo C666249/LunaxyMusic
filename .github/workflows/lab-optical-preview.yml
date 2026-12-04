@@ -1,0 +1,76 @@
+name: Lunaxy Lab optical preview APK
+on:
+  push:
+    branches: [lab]
+    paths:
+      - '.github/workflows/lab-optical-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/lab'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify unmodified Lab source
+        run: |
+          python3 tests/Lab2GlassContractTest.py
+          python3 tests/Lab3ContractTest.py
+          python3 tests/Lab4GlassContractTest.py
+          python3 tests/PlaybackChainLockTest.py
+          python3 tests/AgentArchitecturePolicyTest.py
+      - name: Isolate visual preview from Stable and regular Lab
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/build.gradle.kts')
+          s=p.read_text()
+          assert 'applicationId = "com.xingyu.music.lab"' in s
+          assert 'versionName = "140-lab.4"' in s
+          p.write_text(s.replace('applicationId = "com.xingyu.music.lab"', 'applicationId = "com.xingyu.music.lab.preview"').replace('versionName = "140-lab.4"', 'versionName = "140-lab.4-preview"'))
+          p=Path('app/src/main/res/values/strings.xml')
+          s=p.read_text()
+          assert '>Lunaxy Lab<' in s
+          p.write_text(s.replace('>Lunaxy Lab<','>Lunaxy Lab Preview<'))
+          p=Path('app/src/main/java/com/xingyu/music/MainActivity.java')
+          s=p.read_text()
+          line='        homeTools.addAction(IconView.Type.REFRESH, Ui.GREEN, "检查 Lab 更新", () -> com.xingyu.music.update.LabUpdater.check(this));'
+          assert line in s
+          p.write_text(s.replace(line,'        // Preview has no self-update channel.'))
+          PY
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install SDK 36
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Assemble standalone preview
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+      - name: Verify isolated package and signature
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p deliver
+          cp "$APK" deliver/LunaxyMusic-V140-Lab4-Preview.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" > deliver/manifest.txt
+          grep -F "name='com.xingyu.music.lab.preview'" deliver/manifest.txt
+          grep -F "versionName='140-lab.4-preview'" deliver/manifest.txt
+          grep -F "application-label:'Lunaxy Lab Preview'" deliver/manifest.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" > deliver/signer.txt
+          cd deliver && sha256sum LunaxyMusic-V140-Lab4-Preview.apk > LunaxyMusic-V140-Lab4-Preview.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lunaxy-Lab4-Optical-Preview-APK
+          path: deliver/*
+          if-no-files-found: error
+          retention-days: 30
