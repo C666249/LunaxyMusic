@@ -763,6 +763,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private LinearLayout activeSearchSourceHost;
     private FrameLayout activeSearchTabs;
     private TextView[] activeSearchTabViews;
+    // Lunaxy PC / FMV elastic underline. The physical edges swap roles with direction.
+    private static final android.view.animation.PathInterpolator SEARCH_INK_LEAD =
+            new android.view.animation.PathInterpolator(.18f, .8f, .23f, 1f);
+    private static final android.view.animation.PathInterpolator SEARCH_INK_TRAIL =
+            new android.view.animation.PathInterpolator(.53f, .05f, .24f, 1f);
     private String lastSearchContentSignature = "";
 
     private static final class LyricSearchResult {
@@ -8882,6 +8887,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(Ui.dp(this, 30), Ui.dp(this, 3), Gravity.START | Gravity.BOTTOM);
         tabs.addView(indicator, ip);
         tabs.setTag(indicator);
+        tabs.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (right - left != oldRight - oldLeft)
+                positionSearchTabIndicator(tabs, indicator, searchResultMode, false);
+        });
 
         // renderSearchResults() rebuilds this tab bar after a mode switch. Position the
         // new indicator before its first draw so it never flashes once at translationX=0.
@@ -8941,12 +8950,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
         final float left = center - half, right = center + half;
         final boolean forward = targetX + w * .5f >= center;
         ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
-        motion.setDuration(460L);
+        motion.setDuration(500L);
         motion.setInterpolator(new android.view.animation.LinearInterpolator());
         motion.addUpdateListener(a -> {
             float t = (float)a.getAnimatedValue();
-            float lead = smoothstep01(t / .62f);
-            float trail = smoothstep01((t - .22f) / .78f);
+            float lead = SEARCH_INK_LEAD.getInterpolation(Math.min(1f, t * 500f / 320f));
+            float trail = SEARCH_INK_TRAIL.getInterpolation(t);
             float l = left + (targetX - left) * (forward ? trail : lead);
             float r = right + (targetX + w - right) * (forward ? lead : trail);
             indicator.setScaleX(Math.max(.45f, (r - l) / w));
