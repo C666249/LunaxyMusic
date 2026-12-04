@@ -349,6 +349,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private Starfield3DView playerStars;
     private StarfieldView playerStars2D;
     private StarfieldBackdropView playerStarBackdrop;
+    private static final int DETAIL_STARS = 0, DETAIL_STATIC = 1, DETAIL_WALLPAPER = 2, DETAIL_COVER = 3;
+    private int detailBackgroundMode = DETAIL_STARS;
+    private ImageView detailWallpaperView;
+    private View detailWallpaperScrim;
+    private Bitmap customDetailWallpaper;
+    private boolean wallpaperLoadStarted;
+    private int wallpaperImportGeneration;
+    private Runnable refreshWallpaperPicker;
     private FrameLayout busyOverlay;
     private FrameLayout modalOverlay;
     // V92 modal/reorder safety: a drag release must never be reinterpreted as an outside-sheet tap.
@@ -606,6 +614,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private static final int REQ_IMPORT_LUNAXY_PLAYLIST = 2110;
     private static final int REQ_DESKTOP_LYRIC_NOTIFICATIONS = 2111;
     private static final int REQ_AGENT_AUDIO = 2112;
+    private static final int REQ_PLAYER_WALLPAPER = 2113;
     private boolean pendingWeatherRadioOpen;
     private boolean pendingAgentVoiceInput;
     private boolean pendingAgentWakeEnable;
@@ -1434,6 +1443,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void loadStarfieldPreferences() {
         SharedPreferences p = getSharedPreferences(STARFIELD_PREFS, MODE_PRIVATE);
+        detailBackgroundMode = Math.max(DETAIL_STARS, Math.min(DETAIL_COVER,
+                p.getInt("detail_background_source", DETAIL_STARS)));
         starfieldUse3D = p.getBoolean("mode_3d", true);
         starfieldSpeed = clampFloat(p.getFloat("speed", 1f), .45f, 1.90f);
         starfieldSensitivity = clampFloat(p.getFloat("sensitivity", 1f), .35f, 1.85f);
@@ -1457,6 +1468,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void saveStarfieldPreferences() {
         getSharedPreferences(STARFIELD_PREFS, MODE_PRIVATE).edit()
                 .putBoolean("mode_3d", starfieldUse3D)
+                .putInt("detail_background_source", detailBackgroundMode)
                 .putFloat("speed", starfieldSpeed)
                 .putFloat("sensitivity", starfieldSensitivity)
                 .putInt("motion", starfieldMotionProfile)
@@ -1473,6 +1485,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void resetStarfieldPreferences() {
+        detailBackgroundMode = DETAIL_STARS;
+        wallpaperImportGeneration++;
         starfieldUse3D = true;
         starfieldSpeed = 1f;
         starfieldSensitivity = 1f;
@@ -1534,9 +1548,16 @@ public final class MainActivity extends Activity implements PlaybackService.List
             playerStars.setStarSizeMultiplier(starfieldStarSize);
             playerStars.setStarBrightnessMultiplier(starfieldStarBrightness);
             playerStars.setStarDensityMultiplier(starfieldStarDensity);
-            playerStars.setVisibility(starfieldUse3D ? View.VISIBLE : View.GONE);
+            playerStars.setVisibility(detailBackgroundMode == DETAIL_STARS && starfieldUse3D
+                    ? View.VISIBLE : View.GONE);
         }
-        if (playerStars2D != null) playerStars2D.setVisibility(starfieldUse3D ? View.GONE : View.VISIBLE);
+        if (playerStars2D != null) {
+            playerStars2D.setStaticFrame(detailBackgroundMode == DETAIL_STATIC);
+            boolean classic = detailBackgroundMode == DETAIL_STATIC
+                    || (detailBackgroundMode == DETAIL_STARS && !starfieldUse3D);
+            playerStars2D.setVisibility(classic ? View.VISIBLE : View.GONE);
+        }
+        refreshDetailWallpaper();
         if (nowVinylStack != null) nowVinylStack.setNeighbourClarity(starfieldVinylClarity);
         applyPlayerStarfieldAccent();
     }
@@ -6879,6 +6900,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (playlist != null) writePlaylistBundle(uri, playlist);
         } else if (requestCode == REQ_IMPORT_LUNAXY_PLAYLIST) {
             readPlaylistBundle(uri);
+        } else if (requestCode == REQ_PLAYER_WALLPAPER) {
+            importDetailWallpaper(uri);
         }
     }
 
@@ -15568,10 +15591,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             // keeps the artwork's destination geometry exact.
             int[] mini = new int[2];
             miniBar.getLocationOnScreen(mini);
-            PlayerSurfaceMorphView surface = new PlayerSurfaceMorphView(this);
+            PlayerSurfaceMorphView surface = createPlayerSurfaceMorph();
             activePlayerSurfaceMorph = surface;
-            surface.setAccentColor(nowAccent);
-            surface.setStartRadiusDp(20f);
             surface.setStartRect(mini[0] - root[0], mini[1] - root[1],
                     mini[0] - root[0] + miniBar.getWidth(), mini[1] - root[1] + miniBar.getHeight());
             surface.setEndRect(0f, 0f, appRoot.getWidth(), appRoot.getHeight());
@@ -15826,10 +15847,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         activePlayerHeroSource = miniCover;
         miniCover.setAlpha(0f);
 
-        PlayerSurfaceMorphView surface = new PlayerSurfaceMorphView(this);
+        PlayerSurfaceMorphView surface = createPlayerSurfaceMorph();
         activePlayerSurfaceMorph = surface;
-        surface.setAccentColor(nowAccent);
-        surface.setStartRadiusDp(20f);
         surface.setStartRect(bar[0] - root[0], bar[1] - root[1],
                 bar[0] - root[0] + miniBar.getWidth(), bar[1] - root[1] + miniBar.getHeight());
         surface.setEndRect(0f, 0f, appRoot.getWidth(), appRoot.getHeight());
@@ -15848,7 +15867,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             morph.setScaleY(1f + (endScaleY - 1f) * p);
             morph.setMorphProgress(1f - p);
             playerOverlay.setAlpha(1f - smoothstep01(p / .65f));
-            miniBar.setAlpha(smoothstep01((p - .52f) / .48f));
+            miniBar.setAlpha(surface.miniHandoff(1f - p));
             if (nowVinylStack != null) nowVinylStack.setSidesReveal(1f - smoothstep01(p / .55f));
         });
         hero.addListener(new android.animation.AnimatorListenerAdapter() {
@@ -15858,6 +15877,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
         });
         hero.start();
+    }
+
+    private PlayerSurfaceMorphView createPlayerSurfaceMorph() {
+        return new PlayerSurfaceMorphView(this, stars, privateRadioDiscoveryBackdrop,
+                (com.xingyu.music.ui.LabBackdropFrame) pageHost);
     }
 
     private void finishPlayerClose() {
@@ -16548,6 +16572,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
         playerOverlay.addView(playerStars, Ui.frame(-1, -1, Gravity.FILL));
         playerStarBackdrop = new StarfieldBackdropView(this);
         playerOverlay.addView(playerStarBackdrop, Ui.frame(-1, -1, Gravity.FILL));
+        detailWallpaperView = new ImageView(this);
+        detailWallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        detailWallpaperScrim = new View(this);
+        playerOverlay.addView(detailWallpaperView, Ui.frame(-1, -1, Gravity.FILL));
+        playerOverlay.addView(detailWallpaperScrim, Ui.frame(-1, -1, Gravity.FILL));
 
         // Native Media3 PCM envelopes drive both the star field and cover ripple rings.
         // No RECORD_AUDIO permission/microphone capture is involved.
@@ -17153,6 +17182,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         String artworkKey = s.song.key() + "|" + s.song.coverUrl;
         if (!artworkKey.equals(nowArtworkKey)) {
+            if (detailBackgroundMode == DETAIL_COVER) setDetailWallpaperBitmap(null);
             stackArtworkKeys[2] = artworkKey;
             nowArtworkKey = artworkKey;
             prepareTrackSwipeIncoming();
@@ -17187,6 +17217,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
             ImageLoader.load(s.song.coverUrl, nowCoverLoader, (bmp, color) -> {
                 if (!artworkKey.equals(nowArtworkKey)) return;
+                if (detailBackgroundMode == DETAIL_COVER)
+                    setDetailWallpaperBitmap(com.xingyu.music.ui.PlayerWallpaper.fromCover(bmp));
                 if (trackBrowseGestureActive && !trackBrowseCommitInFlight) {
                     applyStackArtwork(artworkKey, bmp, color);
                     return;
@@ -17644,6 +17676,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
             toast("星空设置已恢复默认");
         });
         done.setOnClickListener(v -> hideModal());
+        refreshWallpaperPicker = () -> {
+            if (card.isAttachedToWindow() && card.isShown()) redraw[0].run();
+        };
         redraw[0].run();
         presentFractionModal(card, .82f);
     }
@@ -17819,6 +17854,34 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void renderStarfieldBackgroundTab(LinearLayout body, Runnable redraw) {
+        body.addView(starStudioSection("播放详情背景", "图片与封面会柔焦并覆盖蒙版，歌词和控制按钮保持清晰。"), marginTop(4));
+        String[] sources = {"动态星空", "静态星空", "自选图片", "歌曲封面"};
+        for (int row = 0; row < 2; row++) {
+            LinearLayout line = Ui.row(this);
+            for (int col = 0; col < 2; col++) {
+                int source = row * 2 + col;
+                View choice = starAmbientChoice(sources[source], Ui.CYAN, detailBackgroundMode == source, v -> {
+                    if (source == DETAIL_WALLPAPER && !detailWallpaperFile().getBaseFile().isFile()) {
+                        pickDetailWallpaper();
+                        return;
+                    }
+                    wallpaperImportGeneration++;
+                    detailBackgroundMode = source;
+                    saveStarfieldPreferences();
+                    applyStarfieldPreferences();
+                    redraw.run();
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1f);
+                if (col > 0) lp.leftMargin = Ui.dp(this, 8);
+                line.addView(choice, lp);
+            }
+            body.addView(line, marginTop(7));
+        }
+        TextView pick = starStudioTab("选择壁纸图片…", false);
+        pick.setOnClickListener(v -> pickDetailWallpaper());
+        body.addView(pick, Ui.lp(-1, Ui.dp(this, 42)));
+
+        if (detailBackgroundMode == DETAIL_WALLPAPER || detailBackgroundMode == DETAIL_COVER) return;
         body.addView(starStudioSection("背景氛围", "保持黑色宇宙底色，仅叠加克制的环境微光。"), marginTop(4));
         String[] names = {"纯黑", "封面微光", "深空蓝", "星云紫", "暖琥珀", "暮光玫瑰"};
         int[] colors = {Color.BLACK, nowAccent, Color.rgb(62,113,182), Color.rgb(126,92,201), Color.rgb(198,133,72), Color.rgb(180,81,132)};
@@ -17845,6 +17908,95 @@ public final class MainActivity extends Activity implements PlaybackService.List
         glow.setAlpha(starfieldBackgroundMode == 0 ? .42f : 1f);
         glow.setEnabled(starfieldBackgroundMode != 0);
         body.addView(glow, marginTop(14));
+    }
+
+    private android.util.AtomicFile detailWallpaperFile() {
+        return new android.util.AtomicFile(new File(getFilesDir(), "player-wallpaper.png"));
+    }
+
+    private void pickDetailWallpaper() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType("image/*");
+        try {
+            startActivityForResult(picker, REQ_PLAYER_WALLPAPER);
+        } catch (android.content.ActivityNotFoundException ignored) {
+            toast("找不到可用的图片选择器");
+        }
+    }
+
+    private void importDetailWallpaper(Uri uri) {
+        int generation = ++wallpaperImportGeneration;
+        io.submit(() -> {
+            Bitmap bitmap;
+            try {
+                bitmap = com.xingyu.music.ui.PlayerWallpaper.fromDocument(getContentResolver(), uri);
+            } catch (java.io.IOException | RuntimeException e) {
+                main.post(() -> {
+                    if (generation == wallpaperImportGeneration && !isDestroyed()) toast("无法打开这张图片");
+                });
+                return;
+            }
+            main.post(() -> {
+                if (generation != wallpaperImportGeneration || isDestroyed()) return;
+                android.util.AtomicFile file = detailWallpaperFile();
+                java.io.FileOutputStream stream = null;
+                try {
+                    stream = file.startWrite();
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+                        throw new java.io.IOException("Wallpaper encoding failed");
+                    file.finishWrite(stream);
+                } catch (java.io.IOException e) {
+                    file.failWrite(stream);
+                    toast("壁纸保存失败");
+                    return;
+                }
+                customDetailWallpaper = bitmap;
+                detailBackgroundMode = DETAIL_WALLPAPER;
+                saveStarfieldPreferences();
+                applyStarfieldPreferences();
+                if (refreshWallpaperPicker != null) refreshWallpaperPicker.run();
+            });
+        });
+    }
+
+    private void refreshDetailWallpaper() {
+        if (detailWallpaperView == null) return;
+        boolean image = detailBackgroundMode == DETAIL_WALLPAPER || detailBackgroundMode == DETAIL_COVER;
+        detailWallpaperView.setVisibility(image ? View.VISIBLE : View.GONE);
+        detailWallpaperScrim.setVisibility(image ? View.VISIBLE : View.GONE);
+        playerStarBackdrop.setVisibility(image ? View.GONE : View.VISIBLE);
+        if (!image) {
+            detailWallpaperView.setImageDrawable(null);
+            return;
+        }
+        detailWallpaperScrim.setBackgroundColor((Ui.BG & 0x00ffffff) | 0xb8000000);
+        if (detailBackgroundMode == DETAIL_COVER) {
+            Song song = playback == null ? null : playback.currentSong();
+            Bitmap cover = song == null ? null : ImageLoader.peek(song.coverUrl);
+            setDetailWallpaperBitmap(com.xingyu.music.ui.PlayerWallpaper.fromCover(cover));
+            return;
+        }
+        if (!wallpaperLoadStarted && customDetailWallpaper == null) {
+            wallpaperLoadStarted = true;
+            io.submit(() -> {
+                try (java.io.InputStream input = detailWallpaperFile().openRead()) {
+                    Bitmap loaded = android.graphics.BitmapFactory.decodeStream(input);
+                    main.post(() -> {
+                        if (isDestroyed() || customDetailWallpaper != null) return;
+                        customDetailWallpaper = loaded;
+                        if (detailBackgroundMode == DETAIL_WALLPAPER) setDetailWallpaperBitmap(loaded);
+                    });
+                } catch (java.io.IOException ignored) {
+                    // The theme's base color remains visible if the wallpaper is unavailable.
+                }
+            });
+        }
+        setDetailWallpaperBitmap(customDetailWallpaper);
+    }
+
+    private void setDetailWallpaperBitmap(Bitmap bitmap) {
+        if (detailWallpaperView != null) detailWallpaperView.setImageBitmap(bitmap);
     }
 
     private View starStudioHero(String title, String subtitle, int accent) {

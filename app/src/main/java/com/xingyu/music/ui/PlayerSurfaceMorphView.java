@@ -2,9 +2,10 @@ package com.xingyu.music.ui;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.view.View;
 
 /**
@@ -15,26 +16,23 @@ import android.view.View;
  * continuity without scaling/squashing the player's actual controls or changing hit geometry.
  */
 public final class PlayerSurfaceMorphView extends View {
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint tint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF start = new RectF();
     private final RectF end = new RectF();
     private final RectF current = new RectF();
+    private final Path clip = new Path();
+    private final Drawable glass;
     private float progress;
-    private float startRadiusPx;
-    private int accent = Ui.PURPLE;
+    private final float startRadiusPx;
 
-    public PlayerSurfaceMorphView(Context context) {
+    public PlayerSurfaceMorphView(Context context, StarfieldView stars, View radioBackdrop,
+                                  LabBackdropFrame page) {
         super(context);
         setClickable(false);
         setFocusable(false);
-        setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        startRadiusPx = Ui.dp(context, 20);
-        fill.setStyle(Paint.Style.FILL);
-        tint.setStyle(Paint.Style.FILL);
-        edge.setStyle(Paint.Style.STROKE);
-        edge.setStrokeWidth(Math.max(1f, Ui.dp(context, 1)));
+        startRadiusPx = Ui.dp(context, 23);
+        glass = Build.VERSION.SDK_INT >= 33
+                ? new LabLiquidGlassDrawable(this, 23f, stars, radioBackdrop, page)
+                : Ui.functionalGlass(23f, context);
     }
 
     public void setStartRect(float left, float top, float right, float bottom) {
@@ -47,19 +45,16 @@ public final class PlayerSurfaceMorphView extends View {
         invalidate();
     }
 
-    public void setStartRadiusDp(float dp) {
-        startRadiusPx = Ui.dp(getContext(), dp);
-        invalidate();
-    }
-
-    public void setAccentColor(int color) {
-        accent = color;
-        invalidate();
-    }
-
     public void setProgress(float value) {
         progress = clamp(value);
         invalidate();
+    }
+
+    /** Crossfade only when every edge is within the local glass handoff distance. */
+    public float miniHandoff(float fullProgress) {
+        float travel = Math.max(Math.max(Math.abs(end.top - start.top), Math.abs(end.bottom - start.bottom)),
+                Math.max(Math.abs(end.left - start.left), Math.abs(end.right - start.right)));
+        return 1f - smoothstep(clamp(fullProgress * travel / Ui.dp(getContext(), 24)));
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -73,29 +68,17 @@ public final class PlayerSurfaceMorphView extends View {
                 lerp(start.right, end.right, p),
                 lerp(start.bottom, end.bottom, p)
         );
+        int opacity = Math.round(255f * (1f - miniHandoff(p)));
+        if (opacity == 0) return;
         float radius = startRadiusPx * (1f - p);
-
-        // Keep p=0 visually identical to the existing mini player; the new surface becomes opaque
-        // over the first few frames, then owns the background as it unfolds to full screen.
-        float opacity = smoothstep(clamp(p / .12f));
-        fill.setColor(Color.argb(Math.round(255f * opacity), 0, 0, 0));
-        canvas.drawRoundRect(current, radius, radius, fill);
-
-        // A very restrained cover-tinted wash prevents the expanding surface from reading as a
-        // plain black rectangle, while the real star field takes over during the second half.
-        int tintAlpha = Math.round(24f * opacity * (1f - .45f * p));
-        tint.setColor(Color.argb(tintAlpha, Color.red(accent), Color.green(accent), Color.blue(accent)));
-        canvas.drawRoundRect(current, radius, radius, tint);
-
-        // Preserve the mini glass edge at lift-off and dissolve it before the surface reaches full.
-        int edgeAlpha = Math.round(58f * opacity * (1f - smoothstep(clamp(p / .62f))));
-        if (edgeAlpha > 0) {
-            edge.setColor(Color.argb(edgeAlpha, 255, 255, 255));
-            float inset = edge.getStrokeWidth() * .5f;
-            RectF stroke = new RectF(current);
-            stroke.inset(inset, inset);
-            canvas.drawRoundRect(stroke, Math.max(0f, radius - inset), Math.max(0f, radius - inset), edge);
-        }
+        clip.reset();
+        clip.addRoundRect(current, radius, radius, Path.Direction.CW);
+        int save = opacity == 255 ? canvas.save() : canvas.saveLayerAlpha(current, opacity);
+        canvas.clipPath(clip);
+        glass.setBounds(Math.round(current.left), Math.round(current.top),
+                Math.round(current.right), Math.round(current.bottom));
+        glass.draw(canvas);
+        canvas.restoreToCount(save);
     }
 
     private static float lerp(float a, float b, float t) { return a + (b - a) * t; }

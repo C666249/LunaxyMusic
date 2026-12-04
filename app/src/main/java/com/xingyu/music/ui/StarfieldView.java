@@ -142,7 +142,23 @@ public final class StarfieldView extends View implements SensorEventListener {
         else stopMotion();
     }
 
+    private boolean staticFrame;
+
+    public void setStaticFrame(boolean enabled) {
+        if (staticFrame == enabled) return;
+        staticFrame = enabled;
+        if (enabled) {
+            stopMotion();
+            parallaxX = parallaxY = targetParallaxX = targetParallaxY = 0f;
+            visualEnergy = visualBeat = 0f;
+        } else if (isAttachedToWindow() && isShown()) {
+            startMotion();
+        }
+        invalidate();
+    }
+
     private void startMotion() {
+        if (staticFrame) return;
         if (!running) {
             running = true;
             hasBaseline = false;
@@ -190,7 +206,7 @@ public final class StarfieldView extends View implements SensorEventListener {
         canvas.drawColor(Ui.BG);
 
         long now = SystemClock.uptimeMillis();
-        float dt = Math.min(.05f, Math.max(.001f, (now - lastFrameMs) / 1000f));
+        float dt = staticFrame ? 0f : Math.min(.05f, Math.max(.001f, (now - lastFrameMs) / 1000f));
         lastFrameMs = now;
 
         float targetEnergy = 0f, targetBeat = 0f;
@@ -210,7 +226,7 @@ public final class StarfieldView extends View implements SensorEventListener {
 
         float density = getResources().getDisplayMetrics().density;
         float focal = Math.min(w, h) * .54f;
-        float time = now / 1000f;
+        float time = staticFrame ? 0f : now / 1000f;
         float driftX = (float) Math.sin(time * .055f) * w * .0035f;
         float driftY = (float) Math.cos(time * .043f) * h * .0022f;
         float centerX = w * .5f + driftX;
