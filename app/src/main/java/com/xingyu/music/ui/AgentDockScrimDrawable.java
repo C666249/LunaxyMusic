@@ -17,11 +17,11 @@ final class AgentDockScrimDrawable extends Drawable {
     @Override public void draw(Canvas canvas) {
         int w = Math.max(1, getBounds().width());
         int h = Math.max(1, getBounds().height());
-        int clear = Color.TRANSPARENT;
-        int mid = light ? Color.argb(190, 241, 245, 251) : Color.argb(190, 7, 9, 15);
+        int clear = light ? Color.argb(0, 241, 245, 251) : Color.argb(0, 7, 9, 15);
+        int mid = light ? Color.argb(180, 241, 245, 251) : Color.argb(180, 7, 9, 15);
         int solid = light ? Color.argb(246, 241, 245, 251) : Color.argb(246, 7, 9, 15);
         paint.setShader(new LinearGradient(0f, 0f, 0f, h,
-                new int[]{clear, mid, solid}, new float[]{0f, .28f, 1f}, Shader.TileMode.CLAMP));
+                new int[]{clear, mid, solid}, new float[]{0f, .56f, 1f}, Shader.TileMode.CLAMP));
         canvas.drawRect(0f, 0f, w, h, paint);
         paint.setShader(null);
     }

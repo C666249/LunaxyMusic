@@ -21,5 +21,5 @@ assert "new JSONObject(rawArgs)" in runtime and "工具参数不是有效的 JSO
 assert "pauseForDictation" in activity and "oldMic.join(" in wake
 assert "pendingNotificationCommand" in wake and "EXTRA_QUERY, pendingNotificationCommand" in wake
 assert "AgentHeaderFog" in panel and "new StarfieldView(context)" in panel
-assert "labOpticalGlass" in panel
+assert "AgentDockScrimDrawable" in panel
 print("PASS: Lab 11 provider, tool transcript, voice handoff and UI integration")

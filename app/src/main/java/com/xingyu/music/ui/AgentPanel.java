@@ -106,6 +106,10 @@ public final class AgentPanel extends FrameLayout {
     private final ViewTreeObserver.OnGlobalLayoutListener keyboardListener = this::syncKeyboardInset;
 
     private final StarfieldView agentStars;
+    private final LinearLayout header;
+    private final AgentHeaderFog headerFog;
+    private int topInset;
+    private int bottomInset;
 
     public AgentPanel(Context context) {
         super(context);
@@ -144,7 +148,7 @@ public final class AgentPanel extends FrameLayout {
         });
         addWelcome();
 
-        LinearLayout header = Ui.row(context);
+        header = Ui.row(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(Ui.dp(context, 9), Ui.dp(context, 6), Ui.dp(context, 5), Ui.dp(context, 6));
         orb = new AgentOrbView(context);
@@ -181,29 +185,25 @@ public final class AgentPanel extends FrameLayout {
         hp.leftMargin = Ui.dp(context, 14);
         hp.rightMargin = Ui.dp(context, 14);
         hp.topMargin = Ui.dp(context, 11);
-        AgentHeaderFog fog = new AgentHeaderFog(agentStars, transcript);
-        addView(fog, Ui.frame(-1, Ui.dp(context, 105), Gravity.TOP));
+        headerFog = new AgentHeaderFog(agentStars, transcript);
+        addView(headerFog, Ui.frame(-1, Ui.dp(context, 105), Gravity.TOP));
         scroll.setOnScrollChangeListener((View view, int x, int y, int oldX, int oldY) -> {
             if (!followLatest && y > oldY && distanceFromLatest() <= Ui.dp(getContext(), 10)) followLatest = true;
             updateLatestJumpVisibility();
-            fog.invalidate();
+            headerFog.invalidate();
         });
         addView(header, hp);
 
         bottomDock = Ui.column(context);
         bottomDock.setClipChildren(false);
         bottomDock.setBackground(new AgentDockScrimDrawable(AppearanceSystem.isLight()));
-        bottomDock.setPadding(0, Ui.dp(context, 12), 0, 0);
+        bottomDock.setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 14), Ui.dp(context, 11));
         suggestions = suggestionStrip(context);
         bottomDock.addView(suggestions, Ui.lp(-1, Ui.dp(context, 44)));
 
         LinearLayout composer = Ui.row(context);
         composer.setGravity(Gravity.CENTER_VERTICAL);
         composer.setPadding(Ui.dp(context, 6), Ui.dp(context, 5), Ui.dp(context, 5), Ui.dp(context, 5));
-        composer.setBackground(android.os.Build.VERSION.SDK_INT >= 33 && !Ui.isReducedTransparency()
-                ? new LabLiquidGlassDrawable(composer, 28f, agentStars, null, transcript,
-                    null, null, LabLiquidGlassDrawable.presetValues(0))
-                : Ui.labOpticalGlass(28, Ui.CYAN, context));
         input = new EditText(context);
         input.setSingleLine(false);
         input.setMaxLines(4);
@@ -225,8 +225,7 @@ public final class AgentPanel extends FrameLayout {
             if (callbacks != null) callbacks.onVoice();
         });
         composer.addView(mic, Ui.lp(Ui.dp(context, 46), Ui.dp(context, 46)));
-        FrameLayout send = Ui.iconButton(context, IconView.Type.SPARK, 46, Color.rgb(10, 14, 20), Ui.CYAN);
-        send.setBackground(Ui.primaryFill(Ui.CYAN, 23, context));
+        FrameLayout send = Ui.iconButton(context, IconView.Type.SPARK, 46, Ui.CYAN, Color.TRANSPARENT);
         send.setContentDescription("发送给 Agent");
         send.setOnClickListener(v -> submit());
         composer.addView(send, Ui.lp(Ui.dp(context, 46), Ui.dp(context, 46)));
@@ -239,9 +238,6 @@ public final class AgentPanel extends FrameLayout {
         bottomDock.addView(composer, cp);
 
         FrameLayout.LayoutParams bp = Ui.frame(-1, -2, Gravity.BOTTOM);
-        bp.leftMargin = Ui.dp(context, 14);
-        bp.rightMargin = Ui.dp(context, 14);
-        bp.bottomMargin = Ui.dp(context, 11);
         addView(bottomDock, bp);
 
         latestJump = new AgentLatestJumpView(context);
@@ -374,6 +370,24 @@ public final class AgentPanel extends FrameLayout {
         agentStars.setBackgroundColor(Ui.BG);
         agentStars.setAccentColor(accent);
         agentStars.setMotionSpeedMultiplier(speed);
+    }
+
+    public void setWindowInsets(int top, int bottom) {
+        if (topInset == top && bottomInset == bottom) return;
+        topInset = top;
+        bottomInset = bottom;
+        FrameLayout.LayoutParams headerParams = (FrameLayout.LayoutParams) header.getLayoutParams();
+        headerParams.topMargin = top + Ui.dp(getContext(), 11);
+        header.setLayoutParams(headerParams);
+        FrameLayout.LayoutParams fogParams = (FrameLayout.LayoutParams) headerFog.getLayoutParams();
+        fogParams.height = top + Ui.dp(getContext(), 105);
+        headerFog.setLayoutParams(fogParams);
+        int side = Ui.dp(getContext(), 14);
+        bottomDock.setPadding(side, Ui.dp(getContext(), 12), side, bottom + Ui.dp(getContext(), 11));
+        FrameLayout.LayoutParams jumpParams = (FrameLayout.LayoutParams) latestJump.getLayoutParams();
+        jumpParams.bottomMargin = bottom + Ui.dp(getContext(), 144);
+        latestJump.setLayoutParams(jumpParams);
+        scroll.setPadding(0, top + Ui.dp(getContext(), 82), 0, bottom + Ui.dp(getContext(), 126));
     }
 
     @Override protected void onVisibilityChanged(View changedView, int visibility) {
@@ -987,7 +1001,7 @@ public final class AgentPanel extends FrameLayout {
         boolean open = keyboard > 0;
         int[] dockLocation = new int[2];
         bottomDock.getLocationOnScreen(dockLocation);
-        float unshiftedBottom = dockLocation[1] + bottomDock.getHeight() - bottomDock.getTranslationY();
+        float unshiftedBottom = dockLocation[1] + bottomDock.getHeight() - bottomInset - bottomDock.getTranslationY();
         float overlap = open ? Math.max(0f, unshiftedBottom - visible.bottom + Ui.dp(getContext(), 8)) : 0f;
         float targetY = -overlap;
         if (keyboard != lastKeyboardInset) {
@@ -1004,7 +1018,10 @@ public final class AgentPanel extends FrameLayout {
         if (SpringMotion.isReducedMotion()) latestJump.setTranslationY(targetY);
         else latestJump.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
         int baseBottom = open ? Ui.dp(getContext(), 82) : Ui.dp(getContext(), 126);
-        scroll.setPadding(0, Ui.dp(getContext(), 82), 0, baseBottom + Math.round(overlap));
+        int paddingTop = topInset + Ui.dp(getContext(), 82);
+        int paddingBottom = bottomInset + baseBottom + Math.round(overlap);
+        if (scroll.getPaddingTop() != paddingTop || scroll.getPaddingBottom() != paddingBottom)
+            scroll.setPadding(0, paddingTop, 0, paddingBottom);
         if (followLatest) scheduleFollowLatest();
         else updateLatestJumpVisibility();
     }

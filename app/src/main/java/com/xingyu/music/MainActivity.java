@@ -1541,7 +1541,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 sp.topMargin = systemTopInset + Ui.dp(this, 12);
                 snackbar.setLayoutParams(sp);
             }
-            if (agentPanel != null) agentPanel.setPadding(0, systemTopInset, 0, systemBottomInset);
+            if (agentPanel != null) agentPanel.setWindowInsets(systemTopInset, systemBottomInset);
             return insets;
         });
 
@@ -2032,7 +2032,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         agentPanel = new AgentPanel(this);
         agentPanel.setVisibility(View.GONE);
         agentPanel.setAlpha(0f);
-        agentPanel.setPadding(0, systemTopInset, 0, systemBottomInset);
+        agentPanel.setWindowInsets(systemTopInset, systemBottomInset);
         agentPanel.setCallbacks(new AgentPanel.Callbacks() {
             @Override public void onSend(String text) { sendAgentMessage(text); }
             @Override public void onVoice() {
@@ -2642,23 +2642,37 @@ public final class MainActivity extends Activity implements PlaybackService.List
         LinearLayout hero = Ui.row(this);
         hero.setGravity(Gravity.CENTER_VERTICAL);
         hero.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
-        hero.setBackground(Ui.tintedGlass(Ui.CYAN, 20, this));
+        hero.setBackground(Ui.contentSurface(20, this));
         com.xingyu.music.ui.AgentOrbView orb = new com.xingyu.music.ui.AgentOrbView(this);
         hero.addView(orb, Ui.lp(Ui.dp(this, 58), Ui.dp(this, 58)));
         LinearLayout heroText = Ui.column(this); heroText.setPadding(Ui.dp(this, 12), 0, 0, 0);
-        heroText.addView(Ui.text(this, agentConfig != null && !agentConfig.apiKey().trim().isEmpty() ? "已保存模型配置" : "先配置模型 API Key", 16.2f, Ui.TEXT, true), Ui.lp(-1, Ui.dp(this, 29)));
+        TextView profileStatus = Ui.text(this, "", 16.2f, Ui.TEXT, true);
+        heroText.addView(profileStatus, Ui.lp(-1, Ui.dp(this, 29)));
         TextView endpoint = Ui.text(this, (agentConfig == null ? "" : agentConfig.model()) + " · " + (wake ? "语音唤醒已开启" : "按需语音输入"), 10.8f, Ui.TEXT_2, false);
         endpoint.setSingleLine(true); endpoint.setEllipsize(TextUtils.TruncateAt.END);
         heroText.addView(endpoint, Ui.lp(-1, Ui.dp(this, 25)));
         hero.addView(heroText, new LinearLayout.LayoutParams(0, Ui.dp(this, 58), 1f));
         card.addView(hero, marginTop(12));
 
+        FrameLayout providerTabs = new FrameLayout(this);
         LinearLayout providers = Ui.row(this);
-        TextView agnes = modalButton("Agnes / 兼容接口", !deepSeek[0]);
-        TextView deep = modalButton("DeepSeek", deepSeek[0]);
-        providers.addView(agnes, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1f));
-        providers.addView(deep, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1f));
-        card.addView(providers, marginTop(12));
+        TextView agnes = Ui.text(this, "Agnes / 兼容接口", 14f, Ui.TEXT, true);
+        TextView deep = Ui.text(this, "DeepSeek", 14f, Ui.TEXT, true);
+        for (TextView label : new TextView[]{agnes, deep}) {
+            label.setGravity(Gravity.CENTER);
+            label.setFocusable(true);
+            providers.addView(label, new LinearLayout.LayoutParams(0, -1, 1f));
+        }
+        providerTabs.addView(providers, Ui.frame(-1, -1, Gravity.FILL));
+        View providerInk = new View(this);
+        providerInk.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        providerInk.setBackground(Ui.round(Ui.CYAN, 2f, this));
+        providerTabs.addView(providerInk, Ui.frame(Ui.dp(this, 34), Ui.dp(this, 3), Gravity.LEFT | Gravity.BOTTOM));
+        providerTabs.addOnLayoutChangeListener((v, l, t, r, b, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (r - l != oldRight - oldLeft)
+                positionElasticTabIndicator(providerTabs, providerInk, deepSeek[0] ? 1 : 0, 2, false);
+        });
+        card.addView(providerTabs, heightWithTop(46, 12));
 
         EditText base = agentSettingInput("API Base URL", "", false);
         EditText model = agentSettingInput("模型", "", false);
@@ -2675,8 +2689,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             AgentConfigStore.Provider profile = agentConfig.profile(deepSeek[0]);
             agnes.setSelected(!deepSeek[0]);
             deep.setSelected(deepSeek[0]);
-            agnes.setTextColor(!deepSeek[0] ? Ui.CYAN : Ui.TEXT);
-            deep.setTextColor(deepSeek[0] ? Ui.CYAN : Ui.TEXT);
+            profileStatus.setText(profile.apiKey().isEmpty() ? "先配置模型 API Key" : "已保存模型配置");
+            endpoint.setText(profile.model() + " · " + (wake ? "语音唤醒已开启" : "按需语音输入"));
             base.setText(profile.baseUrl());
             base.setEnabled(!deepSeek[0]);
             model.setText(profile.model());
@@ -2686,8 +2700,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
             modelHint.setText(deepSeek[0] ? "DeepSeek 使用自己的 API Key，按账号用量计费。"
                     : "支持 Agnes 官方线路和兼容的 HTTPS 接口。");
         };
-        agnes.setOnClickListener(v -> { if (deepSeek[0]) { deepSeek[0] = false; loadProfile.run(); } });
-        deep.setOnClickListener(v -> { if (!deepSeek[0]) { deepSeek[0] = true; loadProfile.run(); } });
+        View.OnClickListener selectProvider = v -> {
+            int selected = v == deep ? 1 : 0;
+            if ((selected == 1) == deepSeek[0]) return;
+            deepSeek[0] = selected == 1;
+            loadProfile.run();
+            positionElasticTabIndicator(providerTabs, providerInk, selected, 2, true);
+        };
+        agnes.setOnClickListener(selectProvider);
+        deep.setOnClickListener(selectProvider);
         card.addView(modelHint, marginTop(8));
         card.addView(base, heightWithTop(50, 10));
         card.addView(routeSwitch, heightWithTop(42, 5));
@@ -2695,13 +2716,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
         card.addView(key, heightWithTop(50, 8));
         loadProfile.run();
 
-        TextView save = modalButton("启用此模型并测试", true);
+        TextView save = modalButton("启用此模型并测试", false);
+        save.setTextColor(Ui.CYAN);
         save.setOnClickListener(v -> {
             boolean saved = agentConfig.saveProvider(deepSeek[0], base.getText().toString(),
                     model.getText().toString(), key.getText().toString());
             if (!saved) { toast("保存失败 · 请检查 HTTPS 地址或系统安全存储"); return; }
             String provider = agentConfig.snapshot().name();
-            endpoint.setText(agentConfig.model() + " · " + (wake ? "语音唤醒已开启" : "按需语音输入"));
+            loadProfile.run();
             if (agentRuntime != null) agentRuntime.test(new AgentRuntime.Listener() {
                 @Override public void onStatus(String label) { main.post(() -> toast(label)); }
                 @Override public void onToolStart(String toolName, String argsPreview) { }
@@ -8882,10 +8904,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void positionSearchTabIndicator(FrameLayout tabs, View indicator, int mode, boolean animate) {
+        positionElasticTabIndicator(tabs, indicator, mode, 3, animate);
+    }
+
+    private void positionElasticTabIndicator(FrameLayout tabs, View indicator, int mode, int count, boolean animate) {
         int width = tabs.getWidth();
         if (width <= 0 || indicator == null) return;
-        float segment = width / 3f;
-        int visualMode = tabs.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 2 - mode : mode;
+        float segment = width / (float) count;
+        int visualMode = tabs.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? count - 1 - mode : mode;
         float targetX = segment * visualMode + (segment - indicator.getLayoutParams().width) / 2f
                 - indicator.getLeft();
         if (indicator.getTag() instanceof ValueAnimator) ((ValueAnimator) indicator.getTag()).cancel();
