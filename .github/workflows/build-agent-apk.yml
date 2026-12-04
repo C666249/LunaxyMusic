@@ -31,6 +31,18 @@ jobs:
           python3 tests/PlaybackChainLockTest.py
           python3 tests/AgentArchitecturePolicyTest.py
           python3 tests/V138WakeAudioJvmTest.py
+      - name: Fail early if dedicated signing is not provisioned
+        env:
+          LAB_KEY_B64: ${{ secrets.LUNAXY_LAB_KEYSTORE_B64 }}
+          LAB_KEY_PASSWORD: ${{ secrets.LUNAXY_LAB_KEYSTORE_PASSWORD }}
+          LAB_CERT_SHA256: ${{ vars.LUNAXY_LAB_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$LAB_KEY_B64" || -z "$LAB_KEY_PASSWORD" || ! "$LAB_CERT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Lab signing is not configured. Run scripts/setup-lab-signing.ps1 on the owner PC."
+            exit 1
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.5.0'
@@ -102,3 +114,23 @@ jobs:
           else
             gh release create lunaxy-lab-channel deliver/lab-update.json --target "$GITHUB_SHA" --title "Lunaxy Lab update channel" --notes "Machine-readable Lab update pointer only." --prerelease --latest=false
           fi
+      - name: Verify published update manifest and APK bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAB_CERT_SHA256: ${{ vars.LUNAXY_LAB_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          mkdir -p "$RUNNER_TEMP/lab-published"
+          gh release download lunaxy-lab-channel --pattern lab-update.json --dir "$RUNNER_TEMP/lab-published"
+          cd "$RUNNER_TEMP/lab-published"
+          CODE="$(jq -r .versionCode lab-update.json)"
+          jq -e --arg sha "$GITHUB_SHA" --arg pin "${LAB_CERT_SHA256,,}" '.sourceCommit==$sha and .sourceBranch=="lab" and .channel=="lab" and .packageName=="com.xingyu.music.lab" and .certificateSha256==$pin' lab-update.json >/dev/null
+          APK="LunaxyMusic-Lab-$CODE.apk"
+          gh release download "lunaxy-lab-$CODE" --pattern "$APK" --dir .
+          test "$(stat -c%s "$APK")" = "$(jq -r .sizeBytes lab-update.json)"
+          printf '%s  %s\n' "$(jq -r .sha256 lab-update.json)" "$APK" | sha256sum -c -
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" > downloaded-signer.txt
+          test "$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' downloaded-signer.txt)" = "${LAB_CERT_SHA256,,}"
+          echo "Fixed-signed Lab release and channel independently verified."
