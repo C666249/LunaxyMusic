@@ -8751,7 +8751,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
     }
 
-    private final class SourceFilterChip extends TextView {
+    private final class SourceFilterChip extends FrameLayout {
+        private final TextView labelView;
+        private final View checkView;
         private final Paint checkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int inset = Ui.dp(MainActivity.this, 10);
         private final int checkSlot = Ui.dp(MainActivity.this, 19);
@@ -8762,10 +8764,18 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         SourceFilterChip() {
             super(MainActivity.this);
-            setGravity(Gravity.CENTER);
-            setTextSize(10.2f);
-            setTypeface(Typeface.DEFAULT_BOLD);
-            setSingleLine(true);
+            labelView = Ui.text(MainActivity.this, "", 10.2f, Ui.TEXT_2, true);
+            labelView.setGravity(Gravity.CENTER);
+            labelView.setSingleLine(true);
+            labelView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(labelView, Ui.frame(-2, -1, Gravity.CENTER));
+            checkView = new View(MainActivity.this) {
+                @Override protected void onDraw(Canvas canvas) {
+                    drawCheck(canvas);
+                }
+            };
+            checkView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(checkView, Ui.frame(inset + checkSlot, -1, Gravity.START));
             setFocusable(true);
             Ui.applyRipple(this, Color.TRANSPARENT);
             checkPaint.setStrokeWidth(Ui.dp(MainActivity.this, 2));
@@ -8773,14 +8783,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
 
         void bind(String label, int color, boolean selected, boolean animate) {
-            if (!TextUtils.equals(getText(), label)) setText(label);
+            if (!TextUtils.equals(labelView.getText(), label)) {
+                labelView.setText(label);
+                setContentDescription(label);
+            }
             if (initialized && isSelected() == selected && tint == color) return;
             boolean selectionChanged = !initialized || isSelected() != selected;
             initialized = true;
             tint = color;
             setSelected(selected);
-            setTextColor(Ui.mix(color, Color.WHITE, .10f));
-            checkPaint.setColor(getCurrentTextColor());
+            labelView.setTextColor(Ui.mix(color, Color.WHITE, .10f));
+            checkPaint.setColor(labelView.getCurrentTextColor());
             if (selected && Build.VERSION.SDK_INT >= 33) {
                 setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(this, 18f, stars, null,
                         null, null, null, com.xingyu.music.ui.LabLiquidGlassDrawable.presetValues(3)));
@@ -8809,17 +8822,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         private void applyCheckProgress(float progress) {
             checkProgress = progress;
-            setPaddingRelative(inset + Math.round(checkSlot * progress), 0, inset, 0);
-            invalidate();
+            labelView.setPaddingRelative(inset + Math.round(checkSlot * progress), 0, inset, 0);
+            checkView.invalidate();
         }
 
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
+        private void drawCheck(Canvas canvas) {
             float draw = smoothstep01((checkProgress - .25f) / .75f);
             if (draw <= 0f) return;
             float d = getResources().getDisplayMetrics().density;
-            float x = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? getWidth() - inset - 12f * d : inset + d;
-            float y = getHeight() * .5f;
+            float x = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                    ? checkView.getWidth() - inset - 12f * d : inset + d;
+            float y = checkView.getHeight() * .5f;
             float bend = Math.min(1f, draw / .37f);
             canvas.drawLine(x, y, x + 3f * d * bend, y + 3f * d * bend, checkPaint);
             if (draw > .37f) {
