@@ -1,5 +1,7 @@
 # Lunaxy Music V138 Stable
 
+Lab 转场资料见 [Lunaxy × FMV 共享元素转场](docs/FMV_SHARED_ELEMENT_TRANSITIONS.md)。
+
 V137 original base with offline wake enrollment & background listener repairs only. See [RELEASE_NOTES_V138.md](RELEASE_NOTES_V138.md). Beta/Stable identities are intentionally isolated.
 
 > **当前交付版：V137 Stable。本版本以 V133 Stable 为原始基线，仅加入已验收的 Agent 语音输入。详情见 [RELEASE_NOTES_V137.md](RELEASE_NOTES_V137.md)。**
