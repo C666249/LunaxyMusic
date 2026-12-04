@@ -21,12 +21,12 @@ import android.view.View;
  * This is not a direct WebGL renderer port. No screen readback, bitmap polling, or recursive capture.
  */
 public final class LabLiquidGlassDrawable extends Drawable {
-    public static final String[] KEYS = {"thickness","index","travel","dispersion","highlight","tint","rimWidth","fresnel","angle","opposite","hue","saturation","softness","darkEdge","glint"};
-    public static final String[] LABELS = {"玻璃厚度","折射率","折射距离","RGB 色散","高光强度","染色浓度","白边宽度","菲涅尔反射","光照角度","对侧高光","玻璃色相","染色饱和度","背景柔化","暗边强度","细边反光"};
-    public static final float[] DEFAULT = {20f,1.40f,28f,7f,.32f,.08f,2.4f,.065f,237f,.55f,225f,.24f,.18f,.30f,.17f};
-    public static final float[] MIN = {3f,1.0f,0f,0f,0f,0f,.3f,0f,0f,0f,0f,0f,0f,0f,0f};
-    public static final float[] MAX = {30f,2.2f,45f,10f,.9f,.7f,12f,.35f,360f,1f,360f,1f,1f,.85f,.7f};
-    public static final String[] UNIT = {" dp",""," dp","","",""," dp","","°","","°","","","",""};
+    public static final String[] KEYS = {"thickness","index","travel","dispersion","highlight","tint","rimWidth","fresnel","angle","opposite","hue","saturation","softness","darkEdge","glint","frostRadius"};
+    public static final String[] LABELS = {"玻璃厚度","折射率","折射距离","RGB 色散","高光强度","染色浓度","白边宽度","菲涅尔反射","光照角度","对侧高光","玻璃色相","染色饱和度","微柔化","暗边强度","细边反光","背景雾化 / 清晰度"};
+    public static final float[] DEFAULT = {20f,1.40f,28f,7f,.32f,.08f,2.4f,.065f,237f,.55f,225f,.24f,.18f,.30f,.17f,0f};
+    public static final float[] MIN = {3f,1.0f,0f,0f,0f,0f,.3f,0f,0f,0f,0f,0f,0f,0f,0f,0f};
+    public static final float[] MAX = {30f,2.2f,45f,10f,.9f,.7f,12f,.35f,360f,1f,360f,1f,1f,.85f,.7f,24f};
+    public static final String[] UNIT = {" dp",""," dp","","",""," dp","","°","","°","","","",""," dp"};
     // Keep Lab2's optical defaults, but start Lab3 with a distinctly thinner highlight.
     private static final String PREFS = "lab_glass_optics_v3";
     public static float option(Context c, int i) {
@@ -38,6 +38,24 @@ public final class LabLiquidGlassDrawable extends Drawable {
             .putFloat(KEYS[i],Math.max(MIN[i],Math.min(MAX[i],v))).apply();
     }
     public static void reset(Context c) { c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().clear().apply(); }
+
+    public static final String[] PRESET_NAMES={"清透液态","经典厚边","轻雾玻璃","磨砂晶体","雾面亚克力","烟晶玻璃","冰蓝晶体"};
+    public static final String[] PRESET_NOTES={"现有清透折射，薄高光","Lab 2 风格，较宽光边","轻微柔化背景文字","中度雾化，保留光学边缘","强雾化与更高染色","深色染色，低反光","冷蓝色调与晶体光边"};
+    // These are parameter presets of the same renderer, not independent material engines.
+    public static void applyPreset(Context c,int preset) {
+        float[] v=DEFAULT.clone();
+        switch(preset) {
+            case 1:v[4]=.52f;v[6]=12f;v[7]=.14f;v[14]=.24f;break;
+            case 2:v[15]=5f;v[5]=.12f;break;
+            case 3:v[15]=12f;v[5]=.19f;v[3]=3f;v[4]=.28f;break;
+            case 4:v[15]=22f;v[5]=.48f;v[3]=1.5f;v[4]=.16f;v[6]=1.8f;v[7]=.035f;break;
+            case 5:v[15]=4f;v[5]=.37f;v[11]=.08f;v[4]=.20f;v[7]=.04f;break;
+            case 6:v[15]=3f;v[10]=202f;v[11]=.68f;v[5]=.24f;v[4]=.42f;v[6]=3.2f;break;
+        }
+        android.content.SharedPreferences.Editor e=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit();
+        for(int i=0;i<KEYS.length;i++)e.putFloat(KEYS[i],v[i]);
+        e.apply();
+    }
 
     // Pixel coordinates in a padded local render node. The straight sides have nonzero
     // normals too, unlike the unmodified PC shader; stars refract along the entire rim.
@@ -141,7 +159,8 @@ public final class LabLiquidGlassDrawable extends Drawable {
             float d=owner.getResources().getDisplayMetrics().density;
             for(int i=0;i<KEYS.length;i++) current[i]=option(owner.getContext(),i);
             // Pad for all refracted samples, including those just outside the physical shape.
-            int pad=(int)Math.ceil((current[2]*1.8f*(1f+.02f*current[3])+3f)*d);
+            // Extra padding for the pre-refraction blur kernel; avoid edge smearing.
+            int pad=(int)Math.ceil((current[2]*1.8f*(1f+.02f*current[3])+3f+current[15]*2.5f)*d);
             int w=b.width(),h=b.height();
             int rw=w+2*pad,rh=h+2*pad;
             lens.setPosition(0,0,rw,rh);
@@ -177,7 +196,14 @@ public final class LabLiquidGlassDrawable extends Drawable {
                 shader.setFloatUniform("softness",current[12]);
                 shader.setFloatUniform("darkEdge",current[13]);
                 shader.setFloatUniform("glintPower",current[14]);
-                lens.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader,"backdrop"));
+                RenderEffect optical=RenderEffect.createRuntimeShaderEffect(shader,"backdrop");
+                // Blur only the captured scene BEFORE applying lens geometry, chromatic
+                // dispersion and specular rim. Native foreground children stay sharp.
+                float fog=current[15]*d;
+                if(fog>.05f) {
+                    RenderEffect frost=RenderEffect.createBlurEffect(fog,fog,android.graphics.Shader.TileMode.CLAMP);
+                    lens.setRenderEffect(RenderEffect.createChainEffect(optical,frost));
+                } else lens.setRenderEffect(optical);
                 System.arraycopy(current,0,last,0,KEYS.length);
                 lastW=w;lastH=h;lastPad=pad;lastLight=light;
             }

@@ -6037,7 +6037,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         done.setGravity(Gravity.CENTER);done.setClickable(true);done.setOnClickListener(v->hideModal());
         header.addView(done,Ui.lp(Ui.dp(this,58),Ui.dp(this,48)));
         card.addView(header);
-        TextView sub=Ui.text(this,"Lume × Lunaxy PC · 折射与高光独立调节",11f,Ui.TEXT_2,false);
+        TextView sub=Ui.text(this,"折射 · 白边 · 雾化独立调节，前景文字保持清晰",11f,Ui.TEXT_2,false);
         card.addView(sub,Ui.lp(-1,Ui.dp(this,28)));
         // The preview renders the same captured star/page layers with the same shader.
         FrameLayout preview=new FrameLayout(this);
@@ -6051,14 +6051,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
         sample.setGravity(Gravity.CENTER);
         lens.addView(sample,Ui.frame(-1,-1,Gravity.CENTER));
         card.addView(preview,Ui.lp(-1,Ui.dp(this,84)));
-        LinearLayout actions=Ui.row(this);
-        TextView reset=Ui.text(this,"恢复清透薄边",12f,Ui.CYAN,true);
-        reset.setGravity(Gravity.CENTER);reset.setClickable(true);
-        actions.addView(reset,new LinearLayout.LayoutParams(0,Ui.dp(this,43),1f));
-        TextView thick=Ui.text(this,"经典厚边",12f,Ui.PURPLE,true);
-        thick.setGravity(Gravity.CENTER);thick.setClickable(true);
-        actions.addView(thick,new LinearLayout.LayoutParams(0,Ui.dp(this,43),1f));
-        card.addView(actions);
+        HorizontalScrollView presetScroll=new HorizontalScrollView(this);
+        presetScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout presets=Ui.row(this);
+        presetScroll.addView(presets);
+        card.addView(presetScroll,Ui.lp(-1,Ui.dp(this,46)));
+        TextView presetNote=Ui.text(this,"自由调节或选择材质预设",10.8f,Ui.TEXT_2,false);
+        card.addView(presetNote,Ui.lp(-1,Ui.dp(this,24)));
         ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout body=Ui.column(this);scroll.addView(body);
         card.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
@@ -6070,18 +6069,25 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if(i==0)body.addView(starStudioSection("折射","保留真实背景，改变镜片的光路。"),marginTop(8));
                 if(i==4)body.addView(starStudioSection("边缘与光照","白边宽度与折射厚度独立。"),marginTop(12));
                 if(i==9)body.addView(starStudioSection("色调与细节","染色、柔化、暗边与细反光。"),marginTop(12));
+                if(i==15)body.addView(starStudioSection("背景雾化","0 dp 为清透；增大后背景文字和图案逐渐雾化，前景文字不变。"),marginTop(12));
                 body.addView(labGlassSlider(i,lens),marginTop(3));
             }
         };
-        reset.setOnClickListener(v->{com.xingyu.music.ui.LabLiquidGlassDrawable.reset(this);applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);lens.invalidate();render.run();});
-        thick.setOnClickListener(v->{
-            com.xingyu.music.ui.LabLiquidGlassDrawable.reset(this);
-            com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(this,4,.52f);
-            com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(this,6,12f);
-            com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(this,7,.14f);
-            com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(this,14,.24f);
-            applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);lens.invalidate();render.run();
-        });
+        for(int i=0;i<com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NAMES.length;i++){
+            final int preset=i;
+            TextView chip=Ui.text(this,com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NAMES[i],12f,Ui.TEXT,true);
+            chip.setPadding(Ui.dp(this,12),0,Ui.dp(this,12),0);
+            chip.setGravity(Gravity.CENTER);
+            chip.setBackground(Ui.tintedGlass(Ui.CYAN,15,this));
+            chip.setClickable(true);chip.setFocusable(true);
+            LinearLayout.LayoutParams cp=Ui.lp(-2,Ui.dp(this,36));cp.rightMargin=Ui.dp(this,6);
+            presets.addView(chip,cp);
+            chip.setOnClickListener(v->{
+                com.xingyu.music.ui.LabLiquidGlassDrawable.applyPreset(this,preset);
+                presetNote.setText(com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NOTES[preset]);
+                applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);lens.invalidate();render.run();
+            });
+        }
         render.run();
         presentFractionModal(card,.88f);
     }

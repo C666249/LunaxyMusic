@@ -26,6 +26,7 @@ jobs:
           grep -F 'applicationId = "com.xingyu.music.lab"' app/build.gradle.kts
           python3 tests/Lab2GlassContractTest.py
           python3 tests/Lab3ContractTest.py
+          python3 tests/Lab4GlassContractTest.py
           python3 tests/PlaybackChainLockTest.py
           python3 tests/AgentArchitecturePolicyTest.py
           python3 tests/V138WakeAudioJvmTest.py
