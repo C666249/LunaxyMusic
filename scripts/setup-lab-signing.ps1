@@ -1,5 +1,6 @@
 # One-time Lab signing bootstrap. Run on the owner's Windows PC.
 # Only the dedicated Lab key goes to GitHub encrypted Actions Secrets; never commit it.
+param([switch]$ConfigureOnly)
 $ErrorActionPreference = "Stop"
 $Repo = "C666249/LunaxyMusic"
 $HomeDir = Join-Path $env:LOCALAPPDATA "LunaxyLabSigning"
@@ -47,10 +48,10 @@ if (-not $Keytool) {
 }
 if (-not $Keytool) { throw "JDK keytool not found. Set JAVA_HOME to Android Studio's jbr directory." }
 # Never interpret an API authorization failure as absence of an existing key.
-$variables = & $Gh variable list --repo $Repo --json name,value --limit 100
+$variables = & $Gh variable list --repo $Repo --json name,value
 CheckExit "Read Actions variables"
 $remotePin = @($variables | ConvertFrom-Json | Where-Object { $_.name -eq "LUNAXY_LAB_CERT_SHA256" } | ForEach-Object { $_.value }) -join ""
-$secrets = & $Gh secret list --repo $Repo --json name --limit 100
+$secrets = & $Gh secret list --repo $Repo --json name
 CheckExit "Read Actions secret names"
 $secretNames = @($secrets | ConvertFrom-Json | ForEach-Object { $_.name })
 $hasRemote = $remotePin -or ($secretNames -contains "LUNAXY_LAB_KEYSTORE_B64") -or ($secretNames -contains "LUNAXY_LAB_KEYSTORE_PASSWORD")
@@ -93,6 +94,7 @@ try {
     Write-Host "Fixed Lab signing saved. Public SHA256: $pin" -ForegroundColor Green
     Write-Host "Keep a private, preferably encrypted backup of $HomeDir. Never share the key/password."
 } finally { Remove-Item Env:LUNAXY_LAB_TEMP_PASS -ErrorAction SilentlyContinue; Remove-Variable pass -ErrorAction SilentlyContinue }
+if ($ConfigureOnly) { return }
 # The workflow exists on lab, not necessarily on default main. Find the latest
 # actual push run at current lab HEAD and rerun it rather than depending on workflow_dispatch.
 $head = & $Gh api "repos/$Repo/git/ref/heads/lab" --jq .object.sha

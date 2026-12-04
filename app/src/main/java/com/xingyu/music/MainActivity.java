@@ -17,6 +17,7 @@ import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Color;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -384,6 +385,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private boolean startupComplete;
     private boolean startupRevealRunning;
     private boolean systemSplashReleased = Build.VERSION.SDK_INT < 31;
+    private final Runnable startupRevealWatchdog = this::forceStartupReveal;
+    private boolean playbackBindingRequested;
     private boolean restoringPlaybackConnection;
     private boolean runtimeInitStarted;
     private final ArrayList<View> startupEntranceTargets = new ArrayList<>();
@@ -427,6 +430,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private String trackSwipeSourceKey = "";
     private int playerOpenGeneration;
     private ValueAnimator activePlayerHeroAnimator;
+    private boolean playerClosing;
     private View activePlayerHeroSource;
     private boolean miniMorphGeometryReady;
     private float miniMorphDx, miniMorphDy, miniMorphStartScale;
@@ -704,7 +708,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private boolean searchWyFinished;
     private boolean searchTxFinished;
     private int searchResultMode; // 0=综合 1=单曲 2=歌词
-    private int searchModeAnimationToken; // Beta V8: guards delayed tab transition commits.
     private int searchIntentMode; // 0=歌曲/歌手 1=混合 2=歌词句子
     private boolean searchMoreLoading;
     private boolean searchWyHasMore;
@@ -881,8 +884,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     // V92.8.2: keep the proven V92.8 morph geometry and expose only its visual timing.
     // Playback timing remains fully owned by PlaybackService and is never scaled by this setting.
     private static final int PLAYER_OPEN_DURATION_MIN_MS = 450;
-    private static final int PLAYER_OPEN_DURATION_MAX_MS = 1000;
-    private static final int PLAYER_OPEN_DURATION_DEFAULT_MS = 900;
+    private static final int PLAYER_OPEN_DURATION_MAX_MS = 1450;
+    private static final int PLAYER_OPEN_DURATION_DEFAULT_MS = 1150;
     private int playerOpenMorphDurationMs = PLAYER_OPEN_DURATION_DEFAULT_MS;
     private ArtworkMorphView activeArtworkMorph;
     private PlayerSurfaceMorphView activePlayerSurfaceMorph;
@@ -1017,6 +1020,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         // Its search/recommendation/navigation views exist before any large library/cache read.
         renderTab();
         finishStartupScene();
+        if (!startupComplete) main.postDelayed(startupRevealWatchdog, 1800L);
         installSystemBackHandler();
         scheduleRuntimeInitializationAfterFirstFrame();
     }
@@ -1067,6 +1071,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 searchCache = nextSearch;
                 searchPerformance = nextPerformance;
                 weatherMood = nextWeather;
+                connectRuntimeServices();
                 bootstrapLibraryAndFirstPage();
             });
         });
@@ -1077,8 +1082,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         IntentFilter downloadFilter = new IntentFilter(OfflineDownloadService.ACTION_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloadReceiver, downloadFilter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(downloadReceiver, downloadFilter);
-        bindService(new Intent(this, PlaybackService.class), connection, BIND_AUTO_CREATE);
-
+        playbackBindingRequested = bindService(new Intent(this, PlaybackService.class), connection, BIND_AUTO_CREATE);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -1098,7 +1102,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void showHomeFromMediaReturn() {
         // Media-session/notification PendingIntents carry no action. Reuse the existing home,
         // including its loaded artwork; do not replay launch motion or rebuild its child views.
-        if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) closeNowPlaying();
+        if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) finishPlayerClose();
         if (modalOverlay != null && modalOverlay.getVisibility() == View.VISIBLE) dismissModalNow();
         if (tab == 0 && openPlaylist == null && openSmartCollection == null && !offlinePlaylistOpen) return;
         rememberRootTabContext();
@@ -1178,36 +1182,35 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (Build.VERSION.SDK_INT < 31) return;
         try {
             getSplashScreen().setOnExitAnimationListener(splashView -> {
-                // Hand off directly to the live scene. Fading/scaling the full system surface over
-                // a second logo causes a visible double pulse on launcher cold starts.
-                splashView.animate().cancel();
-                View icon = splashView.getIconView();
-                if (icon != null && startupLogo != null) {
-                    int[] origin = new int[2], location = new int[2];
-                    appRoot.getLocationOnScreen(origin);
-                    icon.getLocationOnScreen(location);
-                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(icon.getWidth(), icon.getHeight());
-                    lp.leftMargin = location[0] - origin[0];
-                    lp.topMargin = location[1] - origin[1];
-                    if (lp.width > 0 && lp.height > 0) {
-                        // Framework splash icons have their own masking/insets. Snapshot the
-                        // displayed icon instead of fitting the raw drawable a second time.
-                        Bitmap iconFrame = captureViewBitmap(icon);
-                        if (iconFrame != null) startupLogo.setImageBitmap(iconFrame);
-                        startupLogo.setScaleType(ImageView.ScaleType.FIT_XY);
-                        startupLogo.setLayoutParams(lp);
-                        // Commit the icon geometry before removing the system surface. Merely
-                        // requesting layout exposes one frame of the old 92dp logo underneath.
-                        startupLogo.measure(View.MeasureSpec.makeMeasureSpec(lp.width, View.MeasureSpec.EXACTLY),
-                                View.MeasureSpec.makeMeasureSpec(lp.height, View.MeasureSpec.EXACTLY));
-                        startupLogo.layout(lp.leftMargin, lp.topMargin, lp.leftMargin + lp.width, lp.topMargin + lp.height);
-                    }
+                try {
+                    if (!startupComplete) alignStartupLogo(splashView.getIconView());
+                } catch (RuntimeException ignored) {
+                    // The system icon is optional. The live scene already has a local logo.
+                } finally {
+                    systemSplashReleased = true;
+                    try { splashView.remove(); }
+                    finally { finishStartupScene(); }
                 }
-                splashView.remove();
-                systemSplashReleased = true;
-                finishStartupScene();
             });
-        } catch (Throwable ignored) { systemSplashReleased = true; }
+        } catch (RuntimeException ignored) { systemSplashReleased = true; }
+    }
+
+    private void alignStartupLogo(View icon) {
+        if (icon == null || startupLogo == null || icon.getWidth() <= 0 || icon.getHeight() <= 0) return;
+        int[] origin = new int[2], location = new int[2];
+        appRoot.getLocationOnScreen(origin);
+        icon.getLocationOnScreen(location);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(icon.getWidth(), icon.getHeight());
+        lp.leftMargin = location[0] - origin[0];
+        lp.topMargin = location[1] - origin[1];
+        Bitmap iconFrame = captureViewBitmap(icon);
+        if (iconFrame != null) startupLogo.setImageBitmap(iconFrame);
+        startupLogo.setScaleType(ImageView.ScaleType.FIT_XY);
+        startupLogo.setLayoutParams(lp);
+        // Commit the displayed icon's geometry before removing the framework surface.
+        startupLogo.measure(View.MeasureSpec.makeMeasureSpec(lp.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(lp.height, View.MeasureSpec.EXACTLY));
+        startupLogo.layout(lp.leftMargin, lp.topMargin, lp.leftMargin + lp.width, lp.topMargin + lp.height);
     }
 
     private void beginStartupScene() {
@@ -1342,6 +1345,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void completeStartupReveal() {
         if (isFinishing() || isDestroyed()) return;
+        main.removeCallbacks(startupRevealWatchdog);
         applyStartupReveal(1f);
         startupEntranceTargets.clear();
         startupRevealRunning = false;
@@ -1350,15 +1354,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (startupLogo != null && startupLogo.getParent() instanceof ViewGroup)
             ((ViewGroup) startupLogo.getParent()).removeView(startupLogo);
         startupLogo = null;
-        // Media3/service cold initialization can be expensive on the main Looper. Let the last
-        // home frame present first; pending play actions already queue until service connection.
         continueAfterStartupScene();
+    }
+
+    private void forceStartupReveal() {
+        if (startupComplete || isFinishing() || isDestroyed()) return;
+        if (startupRevealAnimator != null) startupRevealAnimator.cancel();
+        safeLayer.setVisibility(View.VISIBLE);
+        completeStartupReveal();
     }
 
     private void continueAfterStartupScene() {
         if (!libraryBootstrapReady || startupContinuationStarted || isFinishing() || isDestroyed()) return;
         startupContinuationStarted = true;
-        appRoot.postOnAnimation(this::connectRuntimeServices);
         handleAgentLaunchIntent(getIntent());
         if (agentConfig != null && agentConfig.wakeEnabled() && agentMicGranted())
             main.postDelayed(this::startAgentWakeService, 920L);
@@ -2070,7 +2078,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     /** Bottom-anchored mini player enters as a physical object instead of popping in after service reconnect. */
     private void showMiniPlayerForPlayback(boolean playerPageOpen) {
-        if (miniBar == null) return;
+        if (miniBar == null || playerClosing || activePlayerHeroAnimator != null || miniPlayerMorphDragging) return;
         if (playerPageOpen || privateRadioFullScreen()) {
             miniBar.animate().cancel();
             miniBar.setVisibility(View.GONE);
@@ -5809,6 +5817,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         LinearLayout card = Ui.column(this);
         card.setPadding(Ui.dp(this, 16), Ui.dp(this, 15), Ui.dp(this, 14), Ui.dp(this, 13));
         applyRecommendationCardMaterial(card, tint, true);
+        if (Build.VERSION.SDK_INT >= 33 && !AppearanceSystem.reduceTransparency()) {
+            // These cards are inside the page's own recording. Sample the scene behind it.
+            card.setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(card, 22f, stars, null, null));
+        }
         card.setClickable(true); card.setFocusable(true);
         Ui.applyRipple(card, Color.argb(34, 255, 255, 255));
         FrameLayout icon = Ui.iconButton(this, type, 38, tint, Color.argb(28, Color.red(tint), Color.green(tint), Color.blue(tint)));
@@ -6093,6 +6105,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
             });
         }
         render.run();
+        TextView update = Ui.text(this, "检查更新", 14f, Ui.CYAN, true);
+        update.setGravity(Gravity.CENTER);
+        update.setBackground(Ui.tintedGlass(Ui.CYAN, 18, this));
+        Ui.applyRipple(update, Color.TRANSPARENT);
+        update.setFocusable(true);
+        update.setOnClickListener(v -> {
+            hideModal();
+            com.xingyu.music.update.LabUpdater.check(this);
+        });
+        card.addView(update, marginTop(10));
+        update.setMinHeight(Ui.dp(this, 46));
         presentFractionModal(card,.88f);
     }
 
@@ -8686,18 +8709,120 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void refreshSearchSourceFilters(LinearLayout holder) {
-        if (activeSearchSourceHost == null) return;
-        LinearLayout health = activeSearchSourceHost;
-        health.removeAllViews();
-        health.addView(allSourceChip(holder), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(health);
-        health.addView(sourceChip("网易", "wy", lastWyCount, lastWyError, Ui.PURPLE, holder), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(health);
-        health.addView(sourceChip("QQ", "tx", lastTxCount, lastTxError, Ui.CYAN, holder), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(health);
-        health.addView(sourceChip("酷我", "kw", lastKwCount, lastKwError, Ui.GREEN, holder), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(health);
-        health.addView(sourceChip("酷狗", "kg", lastKgCount, lastKgError, Color.rgb(232, 178, 75), holder), Ui.lp(-2, Ui.dp(this, 34)));
+        if (activeSearchSourceHost != null)
+            updateSourceFilterRow(activeSearchSourceHost, () -> renderSearchResults(holder));
+    }
+
+    private void updateSourceFilterRow(LinearLayout row, Runnable onFilterChanged) {
+        String[] sources = {"", "wy", "tx", "kw", "kg"};
+        String[] labels = {"全部", "网易", "QQ", "酷我", "酷狗"};
+        int[] counts = {0, lastWyCount, lastTxCount, lastKwCount, lastKgCount};
+        String[] errors = {"", lastWyError, lastTxError, lastKwError, lastKgError};
+        int[] colors = {Ui.CYAN, Ui.PURPLE, Ui.CYAN, Ui.GREEN, Ui.GOLD};
+        boolean initial = row.getChildCount() == 0;
+        for (int i = 0; i < sources.length; i++) {
+            String source = sources[i];
+            SourceFilterChip chip;
+            if (initial) {
+                if (i != 0) addChipGap(row);
+                chip = new SourceFilterChip();
+                row.addView(chip, Ui.lp(-2, Ui.dp(this, 36)));
+                chip.setOnClickListener(v -> {
+                    String target = source.equals(searchSourceFilter) ? "" : source;
+                    if (target.equals(searchSourceFilter)) return;
+                    searchSourceFilter = target;
+                    updateSourceFilterRow(row, onFilterChanged);
+                    onFilterChanged.run();
+                });
+            } else {
+                chip = (SourceFilterChip) row.getChildAt(i * 2);
+            }
+            boolean error = errors[i] != null && !errors[i].isEmpty();
+            String label = i == 0 ? labels[i] : labels[i] + "  " + (counts[i] == 0 && error ? "暂不可用" : counts[i]);
+            int tint = i == 0 || counts[i] > 0 ? colors[i] : (error ? Ui.RED : Ui.DIM);
+            chip.bind(label, tint, source.equals(searchSourceFilter == null ? "" : searchSourceFilter), !initial);
+            chip.setOnLongClickListener(error ? v -> { showSearchDebug(); return true; } : null);
+            chip.setLongClickable(error);
+        }
+    }
+
+    private final class SourceFilterChip extends TextView {
+        private final Paint checkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int inset = Ui.dp(MainActivity.this, 10);
+        private final int checkSlot = Ui.dp(MainActivity.this, 19);
+        private float checkProgress;
+        private ValueAnimator selectionMotion;
+        private int tint = Color.TRANSPARENT;
+        private boolean initialized;
+
+        SourceFilterChip() {
+            super(MainActivity.this);
+            setGravity(Gravity.CENTER);
+            setTextSize(10.2f);
+            setTypeface(Typeface.DEFAULT_BOLD);
+            setSingleLine(true);
+            setFocusable(true);
+            Ui.applyRipple(this, Color.TRANSPARENT);
+            checkPaint.setStrokeWidth(Ui.dp(MainActivity.this, 2));
+            checkPaint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        void bind(String label, int color, boolean selected, boolean animate) {
+            if (!TextUtils.equals(getText(), label)) setText(label);
+            if (initialized && isSelected() == selected && tint == color) return;
+            boolean selectionChanged = !initialized || isSelected() != selected;
+            initialized = true;
+            tint = color;
+            setSelected(selected);
+            setTextColor(Ui.mix(color, Color.WHITE, .10f));
+            checkPaint.setColor(getCurrentTextColor());
+            if (selected && Build.VERSION.SDK_INT >= 33) {
+                setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(this, 18f, stars, null,
+                        null, null, null, com.xingyu.music.ui.LabLiquidGlassDrawable.presetValues(3)));
+            } else {
+                setBackground(selected ? Ui.tintedGlass(color, 18f, MainActivity.this)
+                        : Ui.stroke((color & 0x00ffffff) | 0x0c000000, 14f,
+                                (color & 0x00ffffff) | 0x2a000000, MainActivity.this));
+            }
+            setAlpha(selected ? 1f : .84f);
+            if (!selectionChanged) {
+                applyCheckProgress(checkProgress);
+                return;
+            }
+            if (selectionMotion != null) selectionMotion.cancel();
+            float target = selected ? 1f : 0f;
+            if (!animate || SpringMotion.isReducedMotion()) {
+                applyCheckProgress(target);
+                return;
+            }
+            selectionMotion = ValueAnimator.ofFloat(checkProgress, target);
+            selectionMotion.setDuration(selected ? 340L : 220L);
+            selectionMotion.setInterpolator(new DecelerateInterpolator(1.35f));
+            selectionMotion.addUpdateListener(a -> applyCheckProgress((float) a.getAnimatedValue()));
+            selectionMotion.start();
+        }
+
+        private void applyCheckProgress(float progress) {
+            checkProgress = progress;
+            setPaddingRelative(inset + Math.round(checkSlot * progress), 0, inset, 0);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float draw = smoothstep01((checkProgress - .25f) / .75f);
+            if (draw <= 0f) return;
+            float d = getResources().getDisplayMetrics().density;
+            float x = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? getWidth() - inset - 12f * d : inset + d;
+            float y = getHeight() * .5f;
+            float bend = Math.min(1f, draw / .37f);
+            canvas.drawLine(x, y, x + 3f * d * bend, y + 3f * d * bend, checkPaint);
+            if (draw > .37f) {
+                float tail = (draw - .37f) / .63f;
+                canvas.drawLine(x + 3f * d, y + 3f * d, x + (3f + 7f * tail) * d,
+                        y + (3f - 9f * tail) * d, checkPaint);
+            }
+        }
     }
 
     private void refreshSearchModeTabsVisual() {
@@ -8742,7 +8867,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             Ui.applyRipple(tab, Color.TRANSPARENT);
             tabViews[mode] = tab;
             labels.addView(tab, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1f));
-            tab.setOnClickListener(v -> animateSearchResultModeSwitch(tabs, tabViews, holder, targetMode));
+            tab.setOnClickListener(v -> animateSearchResultModeSwitch(tabs, holder, targetMode));
         }
         tabs.addView(labels, Ui.frame(-1, Ui.dp(this, 46), Gravity.TOP));
         activeSearchTabViews = tabViews;
@@ -8771,51 +8896,30 @@ public final class MainActivity extends Activity implements PlaybackService.List
         return tabs;
     }
 
-    private void animateSearchResultModeSwitch(FrameLayout tabs, TextView[] tabViews, LinearLayout holder, int targetMode) {
+    private void animateSearchResultModeSwitch(FrameLayout tabs, LinearLayout holder, int targetMode) {
         if (targetMode < 0 || targetMode > 2 || tabs == null) return;
         View currentInk = tabs.getTag() instanceof View ? (View) tabs.getTag() : null;
         boolean inFlight = currentInk != null && currentInk.getTag() instanceof ValueAnimator
                 && ((ValueAnimator)currentInk.getTag()).isRunning();
         if (targetMode == searchResultMode && !inFlight) return;
-        if (targetMode == 2 && !lyricSearchStarted && lastQuery != null && !lastQuery.trim().isEmpty())
-            startLyricSearchOnDemand(lastQuery, searchRequestToken, holder);
         View indicator = tabs.getTag() instanceof View ? (View) tabs.getTag() : null;
         int fromMode = searchResultMode;
-        int token = ++searchModeAnimationToken;
-
         if (indicator != null) positionSearchTabIndicator(tabs, indicator, targetMode, true);
-        TextView from = tabViews != null && fromMode < tabViews.length ? tabViews[fromMode] : null;
-        TextView to = tabViews != null && targetMode < tabViews.length ? tabViews[targetMode] : null;
-        if (from != null && to != null) {
-            to.animate().cancel(); from.animate().cancel();
-            to.setScaleX(.97f); to.setScaleY(.97f);
-            to.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(210).setInterpolator(new DecelerateInterpolator(1.7f)).start();
-            from.animate().scaleX(.985f).scaleY(.985f).alpha(.78f).setDuration(170).setInterpolator(new DecelerateInterpolator()).start();
-            ValueAnimator tint = ValueAnimator.ofFloat(0f, 1f);
-            tint.setDuration(210);
-            tint.setInterpolator(new DecelerateInterpolator(1.6f));
-            tint.addUpdateListener(a -> {
-                float t = (float) a.getAnimatedValue();
-                from.setTextColor(Ui.mix(Ui.CYAN, Ui.TEXT_2, t));
-                to.setTextColor(Ui.mix(Ui.TEXT_2, Ui.CYAN, t));
-            });
-            tint.start();
-        }
-
-        final int direction = targetMode > fromMode ? 1 : -1;
-        main.postDelayed(() -> {
-            if (token != searchModeAnimationToken || isFinishing()) return;
-            searchResultMode = targetMode;
-            renderSearchResults(holder);
-            animateSearchResultContent(holder, direction);
-        }, SpringMotion.isReducedMotion() ? 0L : 440L);
+        searchResultMode = targetMode;
+        if (targetMode == 2 && !lyricSearchStarted && lastQuery != null && !lastQuery.trim().isEmpty())
+            startLyricSearchOnDemand(lastQuery, searchRequestToken, holder);
+        renderSearchResults(holder);
+        if (!SpringMotion.isReducedMotion())
+            animateSearchResultContent(holder, targetMode > fromMode ? 1 : -1);
     }
 
     private void positionSearchTabIndicator(FrameLayout tabs, View indicator, int mode, boolean animate) {
         int width = tabs.getWidth();
         if (width <= 0 || indicator == null) return;
         float segment = width / 3f;
-        float targetX = segment * mode + (segment - indicator.getLayoutParams().width) / 2f;
+        int visualMode = tabs.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 2 - mode : mode;
+        float targetX = segment * visualMode + (segment - indicator.getLayoutParams().width) / 2f
+                - indicator.getLeft();
         if (indicator.getTag() instanceof ValueAnimator) ((ValueAnimator) indicator.getTag()).cancel();
         indicator.animate().cancel();
         if (!animate) {
@@ -8829,20 +8933,20 @@ public final class MainActivity extends Activity implements PlaybackService.List
             indicator.setTranslationX(targetX); indicator.setScaleX(1f); indicator.setTag(null);
             return;
         }
-        // FMV-inspired dual edge spring: the leading and trailing edges carry different
-        // response times. Retarget from the live presentation; never queue a tween.
+        // The leading edge moves first. The other edge follows to close the stretch.
+        // Retarget both edges from the visible geometry if the next tap arrives mid-flight.
         final float w = Math.max(1f, indicator.getLayoutParams().width);
         final float center = indicator.getTranslationX() + w * .5f;
         final float half = w * indicator.getScaleX() * .5f;
         final float left = center - half, right = center + half;
         final boolean forward = targetX + w * .5f >= center;
         ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
-        motion.setDuration(420L);
+        motion.setDuration(460L);
         motion.setInterpolator(new android.view.animation.LinearInterpolator());
         motion.addUpdateListener(a -> {
             float t = (float)a.getAnimatedValue();
-            float lead = labInkSpring(t, 8.0f, 12.5f);
-            float trail = labInkSpring(t, 6.2f, 8.4f);
+            float lead = smoothstep01(t / .62f);
+            float trail = smoothstep01((t - .22f) / .78f);
             float l = left + (targetX - left) * (forward ? trail : lead);
             float r = right + (targetX + w - right) * (forward ? lead : trail);
             indicator.setScaleX(Math.max(.45f, (r - l) / w));
@@ -8850,15 +8954,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         });
         indicator.setTag(motion);
         motion.start();
-    }
-
-    private static float labInkSpring(float t, float damping, float frequency) {
-        if (t >= 1f) return 1f;
-        double x = 1.0 - Math.exp(-damping*t) * (Math.cos(frequency*t)
-                + damping/frequency*Math.sin(frequency*t));
-        // The carrier settles exactly at its destination on the final frame.
-        float tail = Math.max(0f, (t-.80f)/.20f);
-        return (float)(x+(1.0-x)*tail);
     }
 
     private void animateSearchResultContent(LinearLayout holder, int direction) {
@@ -9014,17 +9109,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         filterScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout filters = Ui.row(this);
         filters.setGravity(Gravity.CENTER_VERTICAL);
-        filters.addView(searchAllAllSourceChip(), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(filters);
-        filters.addView(searchAllSourceChip("网易", "wy", lastWyCount, lastWyError), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(filters);
-        filters.addView(searchAllSourceChip("QQ", "tx", lastTxCount, lastTxError), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(filters);
-        filters.addView(searchAllSourceChip("酷我", "kw", lastKwCount, lastKwError), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(filters);
-        filters.addView(searchAllSourceChip("酷狗", "kg", lastKgCount, lastKgError), Ui.lp(-2, Ui.dp(this, 34)));
         filterScroll.addView(filters);
-        LinearLayout.LayoutParams fp = Ui.lp(-1, Ui.dp(this, 34)); fp.topMargin = Ui.dp(this, 12);
+        LinearLayout.LayoutParams fp = Ui.lp(-1, Ui.dp(this, 36)); fp.topMargin = Ui.dp(this, 12);
         root.addView(filterScroll, fp);
 
         TextView status = Ui.text(this, searchAllStatusText(), 10.6f, Ui.DIM, false);
@@ -9053,6 +9139,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         SearchAllAdapter adapter = new SearchAllAdapter(visibleSearchSongs());
         list.setAdapter(adapter);
+        updateSourceFilterRow(filters, () -> {
+            adapter.replace(visibleSearchSongs());
+            status.setText(searchAllStatusText());
+            list.setSelection(0);
+        });
         activeSearchAllList = list;
         if (searchAllSavedPosition > 0 || searchAllSavedTop != 0) {
             final int savedPosition = searchAllSavedPosition;
@@ -9081,37 +9172,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         lp.topMargin = Ui.dp(this, 2);
         root.addView(list, lp);
         return root;
-    }
-
-    private TextView searchAllAllSourceChip() {
-        boolean selected = searchSourceFilter == null || searchSourceFilter.isEmpty();
-        TextView chip = Ui.pill(this, selected ? "✓  全部" : "全部", Ui.TEXT_2);
-        chip.setClickable(true); chip.setFocusable(true); chip.setAlpha(selected ? 1f : .84f);
-        if (selected) chip.setBackground(Ui.tintedGlass(Ui.CYAN, 18, this));
-        Ui.applyRipple(chip, Color.TRANSPARENT);
-        chip.setOnClickListener(v -> { searchSourceFilter = ""; suppressNextPageAnimation = true; renderTab(); });
-        return chip;
-    }
-
-    private TextView searchAllSourceChip(String name, String source, int count, String error) {
-        boolean ok = count > 0;
-        boolean selected = source.equals(searchSourceFilter);
-        int accent = "wy".equals(source) ? Ui.PURPLE : ("tx".equals(source) ? Ui.CYAN : ("kw".equals(source) ? Ui.GREEN : Color.rgb(232, 178, 75)));
-        int tint = ok ? accent : (error == null || error.isEmpty() ? Ui.DIM : Ui.RED);
-        String label = (selected ? "✓  " : "") + (ok ? name + "  " + count
-                : (error == null || error.isEmpty() ? name + "  0" : name + "  暂不可用"));
-        TextView chip = Ui.pill(this, label, tint);
-        chip.setClickable(true); chip.setFocusable(true);
-        chip.setAlpha(selected ? 1f : .84f);
-        if (selected) chip.setBackground(Ui.tintedGlass(tint, 22, this));
-        Ui.applyRipple(chip, Color.TRANSPARENT);
-        chip.setOnClickListener(v -> {
-            searchSourceFilter = source.equals(searchSourceFilter) ? "" : source;
-            suppressNextPageAnimation = true;
-            renderTab();
-        });
-        if (error != null && !error.isEmpty()) chip.setOnLongClickListener(v -> { showSearchDebug(); return true; });
-        return chip;
     }
 
     private String searchAllStatusText() {
@@ -9845,34 +9905,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         styled.setSpan(new ForegroundColorSpan(Ui.GREEN), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         styled.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return styled;
-    }
-
-    private TextView allSourceChip(LinearLayout holder) {
-        boolean selected = searchSourceFilter == null || searchSourceFilter.isEmpty();
-        TextView chip = Ui.pill(this, selected ? "✓  全部" : "全部", Ui.TEXT_2);
-        chip.setClickable(true); chip.setFocusable(true); chip.setAlpha(selected ? 1f : .82f);
-        if (selected) chip.setBackground(Ui.tintedGlass(Ui.CYAN, 18, this));
-        Ui.applyRipple(chip, Color.TRANSPARENT);
-        chip.setOnClickListener(v -> { searchSourceFilter = ""; renderSearchResults(holder); });
-        return chip;
-    }
-
-    private TextView sourceChip(String name, String source, int count, String error, int color, LinearLayout holder) {
-        boolean ok = count > 0;
-        boolean selected = source.equals(searchSourceFilter);
-        String label = (selected ? "✓  " : "") + (ok ? name + "  " + count : (error.isEmpty() ? name + "  0" : name + "  暂不可用"));
-        int tint = ok ? color : (error.isEmpty() ? Ui.DIM : Ui.RED);
-        TextView chip = Ui.pill(this, label, tint);
-        chip.setClickable(true); chip.setFocusable(true);
-        chip.setAlpha(selected ? 1f : .82f);
-        if (selected) chip.setBackground(Ui.tintedGlass(tint, 22, this));
-        Ui.applyRipple(chip, Color.TRANSPARENT);
-        chip.setOnClickListener(v -> {
-            searchSourceFilter = source.equals(searchSourceFilter) ? "" : source;
-            renderSearchResults(holder);
-        });
-        if (!error.isEmpty()) chip.setOnLongClickListener(v -> { showSearchDebug(); return true; });
-        return chip;
     }
 
     private void showSearchDebug() {
@@ -15338,7 +15370,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 miniBar.setVisibility(View.GONE);
                 if (playlistLocateButton != null) playlistLocateButton.setVisibility(View.GONE);
                 refreshActivePlaylistHighlights();
-                if (playerOverlay != null) closeNowPlaying();
+                if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) finishPlayerClose();
                 return;
             }
             String visualRoute = snapshot.song.source + "|" + (playback != null && playback.isUsingFallback());
@@ -15435,13 +15467,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
      * the full page fades in behind it, so there is never a "cover disappears -> cover appears" cut.
      */
     private void openNowPlayingFrom(View sourceArtwork) {
-        if (playback == null || playback.currentSong() == null) return;
+        if (playback == null || playback.currentSong() == null || playerClosing) return;
         configureWindow();
         if (playerOverlay == null) buildNowPlaying();
         cancelPlayerOpenMotion();
         final int openGeneration = ++playerOpenGeneration;
         playerOverlay.setVisibility(View.VISIBLE);
         updateNowPlaying(playback.snapshot());
+        if (SpringMotion.isReducedMotion()) {
+            finalizePlayerOpen();
+            return;
+        }
 
         // V92.9.6: never scale the 50–60dp rendered Mini Player snapshot into a 300dp record
         // when the original artwork bitmap is already in ImageLoader's memory cache. The old
@@ -15536,7 +15572,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 float p = (Float) a.getAnimatedValue();
                 surface.setProgress(p);
 
-                float artP = smoothstep01(Math.min(1f, p / .94f));
+                float artP = p;
                 morph.setX(startX + (targetX - startX) * artP);
                 morph.setY(startY + (targetY - startY) * artP);
                 morph.setScaleX(startScaleX + (1f - startScaleX) * artP);
@@ -15698,6 +15734,112 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void closeNowPlaying() {
+        if (playerClosing) return;
+        Song song = playback == null ? null : playback.currentSong();
+        if (SpringMotion.isReducedMotion() || song == null || miniPlayerMorphProgress < .999f
+                || nowVinyl == null || miniCover == null || playerOverlay == null
+                || playerOverlay.getVisibility() != View.VISIBLE || privateRadioFullScreen()) {
+            finishPlayerClose();
+            return;
+        }
+        Bitmap cached = ImageLoader.peek(song.coverUrl);
+        Bitmap artwork = cached != null ? cached : captureViewBitmap(miniCover);
+        if (artwork == null) {
+            finishPlayerClose();
+            return;
+        }
+
+        cancelPlayerOpenMotion();
+        int generation = ++playerOpenGeneration;
+        playerClosing = true;
+        stars.setVisibility(View.VISIBLE);
+        pageHost.setVisibility(View.VISIBLE);
+        navHost.setVisibility(View.VISIBLE);
+        miniBar.setVisibility(View.VISIBLE);
+        miniBar.setAlpha(0f);
+        appRoot.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                appRoot.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (generation == playerOpenGeneration) animatePlayerClose(artwork);
+                return true;
+            }
+        });
+    }
+
+    private void animatePlayerClose(Bitmap artwork) {
+        if (miniCover.getWidth() <= 0 || nowVinyl.getWidth() <= 0) {
+            finishPlayerClose();
+            return;
+        }
+        int[] root = new int[2], player = new int[2], mini = new int[2], bar = new int[2];
+        appRoot.getLocationOnScreen(root);
+        nowVinyl.getLocationOnScreen(player);
+        miniCover.getLocationOnScreen(mini);
+        miniBar.getLocationOnScreen(bar);
+        int size = Math.max(1, Math.round(nowVinyl.artworkDiameterPx()));
+        float startX = player[0] - root[0] + (nowVinyl.getWidth() - size) * .5f;
+        float startY = player[1] - root[1] + (nowVinyl.getHeight() - size) * .5f;
+        float endX = mini[0] - root[0], endY = mini[1] - root[1];
+        float endScaleX = miniCover.getWidth() / (float) size;
+        float endScaleY = miniCover.getHeight() / (float) size;
+
+        ArtworkMorphView morph = new ArtworkMorphView(this);
+        activeArtworkMorph = morph;
+        morph.setBitmap(artwork);
+        morph.setStartRadiusDp(12f / Math.min(endScaleX, endScaleY));
+        morph.setPivotX(0f);
+        morph.setPivotY(0f);
+        morph.setElevation(Ui.dp(this, 28));
+        appRoot.addView(morph, Ui.frame(size, size, Gravity.TOP | Gravity.LEFT));
+        int measure = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
+        morph.measure(measure, measure);
+        morph.layout(0, 0, size, size);
+        morph.setX(startX);
+        morph.setY(startY);
+        morph.setMorphProgress(1f);
+        morph.bringToFront();
+        if (nowVinylStack != null) nowVinylStack.setCenterRevealSuppressed(true);
+        nowVinyl.beginHeroTransition();
+        nowVinyl.setAlpha(0f);
+        activePlayerHeroSource = miniCover;
+        miniCover.setAlpha(0f);
+
+        PlayerSurfaceMorphView surface = new PlayerSurfaceMorphView(this);
+        activePlayerSurfaceMorph = surface;
+        surface.setAccentColor(nowAccent);
+        surface.setStartRadiusDp(20f);
+        surface.setStartRect(bar[0] - root[0], bar[1] - root[1],
+                bar[0] - root[0] + miniBar.getWidth(), bar[1] - root[1] + miniBar.getHeight());
+        surface.setEndRect(0f, 0f, appRoot.getWidth(), appRoot.getHeight());
+        appRoot.addView(surface, appRoot.indexOfChild(playerOverlay), Ui.frame(-1, -1, Gravity.FILL));
+
+        ValueAnimator hero = ValueAnimator.ofFloat(0f, 1f);
+        activePlayerHeroAnimator = hero;
+        hero.setDuration(playerOpenMorphDurationMs);
+        hero.setInterpolator(SpringMotion.PLAYER_OPEN);
+        hero.addUpdateListener(a -> {
+            float p = (float) a.getAnimatedValue();
+            surface.setProgress(1f - p);
+            morph.setX(startX + (endX - startX) * p);
+            morph.setY(startY + (endY - startY) * p);
+            morph.setScaleX(1f + (endScaleX - 1f) * p);
+            morph.setScaleY(1f + (endScaleY - 1f) * p);
+            morph.setMorphProgress(1f - p);
+            playerOverlay.setAlpha(1f - smoothstep01(p / .65f));
+            miniBar.setAlpha(smoothstep01((p - .52f) / .48f));
+            if (nowVinylStack != null) nowVinylStack.setSidesReveal(1f - smoothstep01(p / .55f));
+        });
+        hero.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                activePlayerHeroAnimator = null;
+                finishPlayerClose();
+            }
+        });
+        hero.start();
+    }
+
+    private void finishPlayerClose() {
+        playerClosing = false;
         if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
         if (nowActionDock != null) nowActionDock.collapse(false);
         if (artworkFlip != null) artworkFlip.reset();
@@ -15732,7 +15874,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         stars.setVisibility(View.VISIBLE); stars.setAlpha(1f);
         pageHost.setVisibility(View.VISIBLE); pageHost.setAlpha(1f);
         if (navHost != null) { navHost.setVisibility(View.VISIBLE); navHost.setAlpha(1f); }
-        if (playback != null && playback.currentSong() != null) miniBar.setVisibility(View.VISIBLE);
+        boolean showMini = playback != null && playback.currentSong() != null && !privateRadioFullScreen();
+        miniBar.setVisibility(showMini ? View.VISIBLE : View.GONE);
         miniBar.setAlpha(1f); miniBar.setTranslationY(0f); miniBar.setScaleX(1f); miniBar.setScaleY(1f);
         miniPlayerMorphProgress = 0f;
         updatePlaylistLocateButtonVisibility();
@@ -18143,6 +18286,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         stopGlobalWakeCommand();
         if (activeVoiceHost.get() == this) activeVoiceHost.clear();
         libraryBootstrapGeneration++;
+        main.removeCallbacks(startupRevealWatchdog);
         if (startupRevealAnimator != null) { startupRevealAnimator.cancel(); startupRevealAnimator = null; }
         if (activePlaylistSharedAnimator != null) { activePlaylistSharedAnimator.cancel(); activePlaylistSharedAnimator = null; }
         clearPlaylistSharedOverlay(false);
@@ -18181,7 +18325,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) { }
         destroyAgentRecognizer();
         if (agentRuntime != null) agentRuntime.shutdown();
-        if (bound) try { unbindService(connection); } catch (Exception ignored) { }
+        if (playbackBindingRequested) try { unbindService(connection); } catch (Exception ignored) { }
         variantPrefetch.shutdownNow();
         searchMergeExecutor.shutdownNow();
         playlistFilterExecutor.shutdownNow();

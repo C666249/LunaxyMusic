@@ -92,7 +92,7 @@ public final class SpringMotion {
     /** Full Player Play/Pause: a slightly longer monotonic hand-off, no decorative overshoot. */
     public static final TimeInterpolator PRIMARY_TRANSPORT_MORPH = new PathInterpolator(.18f, .76f, .16f, 1f);
     /** Mini-player to full-player surface expansion: monotonic, cinematic, and deliberately non-bouncy. */
-    public static final TimeInterpolator PLAYER_OPEN = new PathInterpolator(.18f, .78f, .18f, 1f);
+    public static final TimeInterpolator PLAYER_OPEN = new PathInterpolator(.20f, .48f, .30f, 1f);
     /** Drag-neighbour follow curve: critically damped feel with no overshoot while the finger is moving. */
     public static final TimeInterpolator FOLLOW = input -> {
         float t = Math.max(0f, Math.min(1f, input));
