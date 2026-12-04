@@ -1,33 +1,31 @@
-name: Lunaxy V140 Lab 2 APK
+name: Lunaxy Lab fixed-signature release
 on:
   push:
     branches: [lab]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: lunaxy-lab-release
+  cancel-in-progress: false
 jobs:
   build:
     if: github.ref == 'refs/heads/lab'
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: lunaxy-v140-lab-debug-key-v1
-      - name: Validate Lab isolation and playback lock
+      - name: Validate isolation, glass and updater
         run: |
-          set -euo pipefail
           grep -F 'applicationId = "com.xingyu.music.lab"' app/build.gradle.kts
-          grep -F 'versionName = "140-lab.2"' app/build.gradle.kts
-          grep -F 'versionCode = 140202' app/build.gradle.kts
-          grep -F 'android:allowBackup="false"' app/src/main/AndroidManifest.xml
           python3 tests/Lab2GlassContractTest.py
+          python3 tests/Lab3ContractTest.py
           python3 tests/PlaybackChainLockTest.py
           python3 tests/AgentArchitecturePolicyTest.py
           python3 tests/V138WakeAudioJvmTest.py
@@ -37,30 +35,68 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
-      - name: Install SDK 36
+      - name: Install SDK
         run: |
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-      - name: Assemble Lab APK
-        run: gradle --no-daemon --stacktrace :app:assembleDebug
-      - name: Verify APK identity and signer
+      - name: Compile Lab release
+        run: gradle --no-daemon --stacktrace :app:assembleRelease
+      - name: Sign with fixed Lab certificate
+        env:
+          LAB_KEY_B64: ${{ secrets.LUNAXY_LAB_KEYSTORE_B64 }}
+          LAB_KEY_PASSWORD: ${{ secrets.LUNAXY_LAB_KEYSTORE_PASSWORD }}
+          LAB_CERT_SHA256: ${{ vars.LUNAXY_LAB_CERT_SHA256 }}
         shell: bash
         run: |
           set -euo pipefail
-          APK=app/build/outputs/apk/debug/LunaxyMusic-V140-Lab2-debug.apk
-          test -s "$APK"
+          if [[ -z "$LAB_KEY_B64" || -z "$LAB_KEY_PASSWORD" || ! "$LAB_CERT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Fixed Lab signing not configured. Run scripts/setup-lab-signing.ps1 once. Refusing temporary signing."
+            exit 1
+          fi
+          umask 077
+          KEY="$RUNNER_TEMP/lunaxy-lab.p12"
+          trap 'rm -f "$KEY" "$RUNNER_TEMP/lab-aligned.apk"' EXIT
+          printf '%s' "$LAB_KEY_B64" | base64 --decode > "$KEY"
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          SOURCE=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$SOURCE"
+          "$BT/zipalign" -P 16 -f 4 "$SOURCE" "$RUNNER_TEMP/lab-aligned.apk"
           mkdir -p deliver
-          cp "$APK" deliver/LunaxyMusic-V140-Lab2.apk
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" > deliver/manifest.txt
-          grep -F "name='com.xingyu.music.lab'" deliver/manifest.txt
-          grep -F "versionName='140-lab.2'" deliver/manifest.txt
-          grep -F "versionCode='140202'" deliver/manifest.txt
-          grep -F "application-label:'Lunaxy Lab'" deliver/manifest.txt
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" > deliver/signer.txt
-          cd deliver && sha256sum LunaxyMusic-V140-Lab2.apk > LunaxyMusic-V140-Lab2.apk.sha256
+          "$BT/apksigner" sign --ks "$KEY" --ks-type PKCS12 --ks-key-alias lunaxy-lab --ks-pass env:LAB_KEY_PASSWORD --key-pass env:LAB_KEY_PASSWORD --out deliver/lab-signed.apk "$RUNNER_TEMP/lab-aligned.apk"
+          "$BT/apksigner" verify --verbose --print-certs deliver/lab-signed.apk > deliver/signer.txt
+          "$BT/aapt" dump badging deliver/lab-signed.apk > deliver/manifest.txt
+          python3 scripts/lab_release_manifest.py
       - uses: actions/upload-artifact@v4
         with:
-          name: LunaxyMusic-V140-Lab2-APK
+          name: Lunaxy-Lab-Signed-APK
           path: deliver/*
           if-no-files-found: error
-          retention-days: 30
+      - name: Publish Lab only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          test "$GITHUB_REF" = refs/heads/lab
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/lab" --jq .object.sha)" = "$GITHUB_SHA"
+          CODE="$(jq -r .versionCode deliver/lab-update.json)"
+          NAME="$(jq -r .versionName deliver/lab-update.json)"
+          TAG="lunaxy-lab-$CODE"
+          APK="deliver/LunaxyMusic-Lab-$CODE.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/existing"
+            gh release download "$TAG" --pattern lab-update.json --dir "$RUNNER_TEMP/existing"
+            jq -e --arg sha "$GITHUB_SHA" --arg cert "$(jq -r .certificateSha256 deliver/lab-update.json)" '.sourceCommit==$sha and .certificateSha256==$cert' "$RUNNER_TEMP/existing/lab-update.json" >/dev/null
+            cp "$RUNNER_TEMP/existing/lab-update.json" deliver/lab-update.json
+          else
+            gh release create "$TAG" "$APK" deliver/lab-update.json deliver/signer.txt --target "$GITHUB_SHA" --title "Lunaxy Lab $NAME" --notes "Experimental Lab only. Fixed Lab signing." --prerelease --latest=false
+          fi
+          if gh release view lunaxy-lab-channel >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/pointer"
+            gh release download lunaxy-lab-channel --pattern lab-update.json --dir "$RUNNER_TEMP/pointer"
+            test "$CODE" -ge "$(jq -r .versionCode "$RUNNER_TEMP/pointer/lab-update.json")"
+            gh release upload lunaxy-lab-channel deliver/lab-update.json --clobber
+          else
+            gh release create lunaxy-lab-channel deliver/lab-update.json --target "$GITHUB_SHA" --title "Lunaxy Lab update channel" --notes "Machine-readable Lab update pointer only." --prerelease --latest=false
+          fi

@@ -5253,6 +5253,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 IconView.Type.GRID, Ui.CYAN, "首页工具，点击展开引擎矩阵");
         FrameLayout engineTool = homeTools.addAction(IconView.Type.SCAN, Ui.CYAN, "引擎矩阵",
                 () -> showEngineMatrixCenter(0));
+        homeTools.addAction(IconView.Type.LAYERS, Ui.PURPLE, "液态玻璃调控室", this::showLabGlassStudio);
+        homeTools.addAction(IconView.Type.REFRESH, Ui.GREEN, "检查 Lab 更新", () -> com.xingyu.music.update.LabUpdater.check(this));
         onboardingSourceTarget = homeTools.hubView();
         View page = pageScaffold(greetingTitle(), "", body, homeTools, true);
         onboardingHomeScroll = page instanceof ScrollView ? (ScrollView) page : null;
@@ -6011,47 +6013,98 @@ public final class MainActivity extends Activity implements PlaybackService.List
                         redraw[0].run();
                     }), marginTop(8));
 
-            body.addView(starStudioSection("Lab · 液态玻璃", "真实背景折射 · Android 13+ · 调整底栏及迷你播放器，中心保持清晰。"), marginTop(18));
-            if (Build.VERSION.SDK_INT >= 33) {
-                for (int i = 0; i < com.xingyu.music.ui.LabLiquidGlassDrawable.KEYS.length; i++)
-                    body.addView(labGlassSlider(i), marginTop(4));
-                TextView resetGlass = Ui.text(this, "恢复厚玻璃默认值", 13f, Ui.CYAN, true);
-                resetGlass.setGravity(Gravity.CENTER);
-                resetGlass.setClickable(true);
-                resetGlass.setOnClickListener(v -> {
-                    com.xingyu.music.ui.LabLiquidGlassDrawable.reset(this);
-                    applyLabGlass(navHost,36f); applyLabGlass(miniBar,23f);
-                    redraw[0].run();
-                });
-                body.addView(resetGlass, Ui.lp(-1,Ui.dp(this,44)));
-            }
-
+            TextView glassEntry = Ui.text(this, "进入液态玻璃调控室", 14f, Ui.CYAN, true);
+            glassEntry.setGravity(Gravity.CENTER);
+            glassEntry.setBackground(Ui.tintedGlass(Ui.CYAN, 16, this));
+            glassEntry.setClickable(true);
+            glassEntry.setOnClickListener(v -> showLabGlassStudio());
+            body.addView(glassEntry, Ui.lp(-1,Ui.dp(this,46)));
             body.addView(starInfoCard("材质层级", "内容层保持稳定阅读；Navigation / Mini Player 属于功能悬浮层；Sheet 属于临时交互层。玻璃不再作为所有卡片的默认装饰。", Ui.PURPLE), marginTop(14));
         };
         redraw[0].run();
         presentFractionModal(card, .76f);
     }
 
-    private View labGlassSlider(final int index) {
+    private void showLabGlassStudio() {
+        LinearLayout card=Ui.column(this);
+        card.setPadding(Ui.dp(this,18),Ui.dp(this,12),Ui.dp(this,18),Ui.dp(this,16));
+        card.setBackground(Ui.transientGlass(27,this));
+        LinearLayout header=Ui.row(this);
+        TextView title=Ui.text(this,"液态玻璃调控室",19f,Ui.TEXT,true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(title,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1f));
+        TextView done=Ui.text(this,"完成",13f,Ui.CYAN,true);
+        done.setGravity(Gravity.CENTER);done.setClickable(true);done.setOnClickListener(v->hideModal());
+        header.addView(done,Ui.lp(Ui.dp(this,58),Ui.dp(this,48)));
+        card.addView(header);
+        TextView sub=Ui.text(this,"Lume × Lunaxy PC · 折射与高光独立调节",11f,Ui.TEXT_2,false);
+        card.addView(sub,Ui.lp(-1,Ui.dp(this,28)));
+        // The preview renders the same captured star/page layers with the same shader.
+        FrameLayout preview=new FrameLayout(this);
+        preview.setBackground(Ui.round(Ui.BG,26,this));
+        FrameLayout lens=new FrameLayout(this);
+        FrameLayout.LayoutParams lp=Ui.frame(-1,Ui.dp(this,62),Gravity.CENTER);
+        lp.leftMargin=Ui.dp(this,9);lp.rightMargin=Ui.dp(this,9);
+        preview.addView(lens,lp);
+        applyLabGlass(lens,31f);
+        TextView sample=Ui.text(this,"✦        Liquid Glass        ✧",14f,Ui.TEXT,true);
+        sample.setGravity(Gravity.CENTER);
+        lens.addView(sample,Ui.frame(-1,-1,Gravity.CENTER));
+        card.addView(preview,Ui.lp(-1,Ui.dp(this,84)));
+        LinearLayout actions=Ui.row(this);
+        TextView reset=Ui.text(this,"恢复清透薄边",12f,Ui.CYAN,true);
+        reset.setGravity(Gravity.CENTER);reset.setClickable(true);
+        actions.addView(reset,new LinearLayout.LayoutParams(0,Ui.dp(this,43),1f));
+        TextView thick=Ui.text(this,"经典厚边",12f,Ui.PURPLE,true);
+        thick.setGravity(Gravity.CENTER);thick.setClickable(true);
+        actions.addView(thick,new LinearLayout.LayoutParams(0,Ui.dp(this,43),1f));
+        card.addView(actions);
+        ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout body=Ui.column(this);scroll.addView(body);
+        card.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
+        Runnable render=()->{
+            body.removeAllViews();
+            if(Build.VERSION.SDK_INT<33){body.addView(starInfoCard("设备不支持","Android 13+ 才支持原生光学着色器。",Ui.CYAN));return;}
+            if(AppearanceSystem.reduceTransparency())body.addView(starInfoCard("当前减少透明度已开启","在外观与动效关闭后可观察实时折射。",Ui.PURPLE));
+            for(int i=0;i<com.xingyu.music.ui.LabLiquidGlassDrawable.KEYS.length;i++){
+                if(i==0)body.addView(starStudioSection("折射","保留真实背景，改变镜片的光路。"),marginTop(8));
+                if(i==4)body.addView(starStudioSection("边缘与光照","白边宽度与折射厚度独立。"),marginTop(12));
+                if(i==9)body.addView(starStudioSection("色调与细节","染色、柔化、暗边与细反光。"),marginTop(12));
+                body.addView(labGlassSlider(i,lens),marginTop(3));
+            }
+        };
+        reset.setOnClickListener(v->{com.xingyu.music.ui.LabLiquidGlassDrawable.reset(this);applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);lens.invalidate();render.run();});
+        thick.setOnClickListener(v->{
+            com.xingyu.music.ui.LabLiquidGlassDrawable.reset(this);
+            com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(this,4,.52f);
+            com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(this,6,12f);
+            com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(this,7,.14f);
+            com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(this,14,.24f);
+            applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);lens.invalidate();render.run();
+        });
+        render.run();
+        presentFractionModal(card,.88f);
+    }
+
+    private View labGlassSlider(final int index, View preview) {
         LinearLayout box=Ui.column(this);
-        float min=com.xingyu.music.ui.LabLiquidGlassDrawable.MIN[index];
-        float max=com.xingyu.music.ui.LabLiquidGlassDrawable.MAX[index];
+        float min=com.xingyu.music.ui.LabLiquidGlassDrawable.MIN[index],max=com.xingyu.music.ui.LabLiquidGlassDrawable.MAX[index];
         float val=com.xingyu.music.ui.LabLiquidGlassDrawable.option(this,index);
-        TextView label=Ui.text(this,com.xingyu.music.ui.LabLiquidGlassDrawable.LABELS[index]
-                +"  "+String.format(java.util.Locale.ROOT,"%.2f",val),12f,Ui.TEXT_2,true);
+        String name=com.xingyu.music.ui.LabLiquidGlassDrawable.LABELS[index];
+        String unit=com.xingyu.music.ui.LabLiquidGlassDrawable.UNIT[index];
+        TextView label=Ui.text(this,name+"  "+String.format(java.util.Locale.ROOT,"%.2f",val)+unit,12f,Ui.TEXT_2,true);
         box.addView(label,Ui.lp(-1,Ui.dp(this,24)));
         android.widget.SeekBar seek=new android.widget.SeekBar(this);
-        seek.setMax(100);seek.setProgress(Math.round(100*(val-min)/(max-min)));
+        seek.setMax(200);seek.setProgress(Math.round(200*(val-min)/(max-min)));
         seek.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.CYAN));
         seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Ui.CYAN));
         seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(android.widget.SeekBar b,int progress,boolean fromUser) {
-                if(!fromUser)return;
-                float next=min+(max-min)*progress/100f;
+            @Override public void onProgressChanged(android.widget.SeekBar b,int p,boolean user) {
+                if(!user)return;
+                float next=min+(max-min)*p/200f;
                 com.xingyu.music.ui.LabLiquidGlassDrawable.setOption(MainActivity.this,index,next);
-                label.setText(com.xingyu.music.ui.LabLiquidGlassDrawable.LABELS[index]+"  "
-                        +String.format(java.util.Locale.ROOT,"%.2f",next));
-                applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);
+                label.setText(name+"  "+String.format(java.util.Locale.ROOT,"%.2f",next)+unit);
+                applyLabGlass(navHost,36f);applyLabGlass(miniBar,23f);preview.invalidate();
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar b) {}
             @Override public void onStopTrackingTouch(android.widget.SeekBar b) {}

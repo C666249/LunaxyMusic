@@ -21,12 +21,14 @@ import android.view.View;
  * This is not a direct WebGL renderer port. No screen readback, bitmap polling, or recursive capture.
  */
 public final class LabLiquidGlassDrawable extends Drawable {
-    public static final String[] KEYS = {"thickness","index","travel","dispersion","highlight","tint"};
-    public static final String[] LABELS = {"玻璃厚度","折射系数","折射距离","RGB 色散","边缘高光","玻璃染色"};
-    public static final float[] DEFAULT = {20f,1.40f,28f,7f,.52f,.08f};
-    public static final float[] MIN = {3f,1.0f,0f,0f,0f,0f};
-    public static final float[] MAX = {30f,2.2f,45f,10f,.9f,.7f};
-    private static final String PREFS = "lab_glass_optics_v2";
+    public static final String[] KEYS = {"thickness","index","travel","dispersion","highlight","tint","rimWidth","fresnel","angle","opposite","hue","saturation","softness","darkEdge","glint"};
+    public static final String[] LABELS = {"玻璃厚度","折射率","折射距离","RGB 色散","高光强度","染色浓度","白边宽度","菲涅尔反射","光照角度","对侧高光","玻璃色相","染色饱和度","背景柔化","暗边强度","细边反光"};
+    public static final float[] DEFAULT = {20f,1.40f,28f,7f,.32f,.08f,2.4f,.065f,237f,.55f,225f,.24f,.18f,.30f,.17f};
+    public static final float[] MIN = {3f,1.0f,0f,0f,0f,0f,.3f,0f,0f,0f,0f,0f,0f,0f,0f};
+    public static final float[] MAX = {30f,2.2f,45f,10f,.9f,.7f,12f,.35f,360f,1f,360f,1f,1f,.85f,.7f};
+    public static final String[] UNIT = {" dp",""," dp","","",""," dp","","°","","°","","","",""};
+    // Keep Lab2's optical defaults, but start Lab3 with a distinctly thinner highlight.
+    private static final String PREFS = "lab_glass_optics_v3";
     public static float option(Context c, int i) {
         float v=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).getFloat(KEYS[i],DEFAULT[i]);
         return Math.max(MIN[i],Math.min(MAX[i],v));
@@ -52,6 +54,14 @@ public final class LabLiquidGlassDrawable extends Drawable {
         uniform float tint;
         uniform float density;
         uniform float lightMode;
+        uniform float rimWidth;
+        uniform float fresnelPower;
+        uniform float angle;
+        uniform float opposite;
+        uniform float3 dyeColor;
+        uniform float softness;
+        uniform float darkEdge;
+        uniform float glintPower;
 
         float sdf(float2 p) {
             float2 q=abs(p)-(size*.5-radius);
@@ -87,18 +97,19 @@ public final class LabLiquidGlassDrawable extends Drawable {
             // Small optical softening only, preserving clear stars in the center.
             float3 soft=float3(backdrop.eval(l+float2(.65*density,0.0)).rgb
                 +backdrop.eval(l-float2(.65*density,0.0)).rgb)*.5;
-            scene=mix(scene,soft,.18);
-            float3 dye=mix(float3(.09,.10,.16),float3(.86,.89,.95),lightMode);
-            scene=mix(scene,dye,tint);
-            float rim=1.0-smoothstep(0.0,max(1.0,thickness*.64),inside);
-            float directional=dot(n,float2(-.55,-.835));
-            float glare=pow(max(0.0,directional),1.7)+.62*pow(max(0.0,-directional),3.0);
-            float fresnel=pow(rim,3.5)*.14;
-            float broad=pow(rim,2.2)*highlight*glare;
-            float glint=(1.0-smoothstep(.45*density,1.65*density,inside))*highlight*.46;
-            float shade=(1.0-smoothstep(1.0*density,3.4*density,inside))*.30*max(0.0,-directional);
+            scene=mix(scene,soft,softness);
+            scene=mix(scene,dyeColor,tint);
+            // Optics thickness controls refraction only. White rim width is independent.
+            float rim=1.0-smoothstep(0.0,max(.5,rimWidth),inside);
+            float directional=dot(n,float2(cos(angle),sin(angle)));
+            float glare=pow(max(0.0,directional),1.7)+opposite*pow(max(0.0,-directional),3.0);
+            float fresnel=pow(rim,3.5)*fresnelPower;
+            float broad=pow(rim,1.6)*highlight*glare;
+            float glint=(1.0-smoothstep(.15*density,.65*density,inside))*glintPower*glare;
+            float shade=(1.0-smoothstep(.4*density,2.5*density,inside))*darkEdge*max(0.0,-directional);
             scene*=1.0-shade;
-            scene=mix(scene,float3(.94,.97,1.0),clamp(broad+fresnel+glint,0.0,.87));
+            float3 reflected=mix(float3(.94,.97,1.0),float3(.72,.77,.86),lightMode*.5);
+            scene=mix(scene,reflected,clamp(broad+fresnel+glint,0.0,.87));
             return half4(half3(clamp(scene,0.0,1.0)*mask),half(mask));
         }
         """;
@@ -109,7 +120,7 @@ public final class LabLiquidGlassDrawable extends Drawable {
     private final LabBackdropFrame page;
     private final float radiusDp;
     private final int[] ownerXY=new int[2],sourceXY=new int[2];
-    private final float[] current=new float[6],last=new float[6];
+    private final float[] current=new float[KEYS.length],last=new float[KEYS.length];
     private RenderNode lens;
     private RuntimeShader shader;
     private int lastW=-1,lastH=-1,lastPad=-1;
@@ -128,7 +139,7 @@ public final class LabLiquidGlassDrawable extends Drawable {
         try {
             if (lens==null) { lens=new RenderNode("Lab optical crop"); shader=new RuntimeShader(AGSL); }
             float d=owner.getResources().getDisplayMetrics().density;
-            for(int i=0;i<6;i++) current[i]=option(owner.getContext(),i);
+            for(int i=0;i<KEYS.length;i++) current[i]=option(owner.getContext(),i);
             // Pad for all refracted samples, including those just outside the physical shape.
             int pad=(int)Math.ceil((current[2]*1.8f*(1f+.02f*current[3])+3f)*d);
             int w=b.width(),h=b.height();
@@ -157,8 +168,17 @@ public final class LabLiquidGlassDrawable extends Drawable {
                 shader.setFloatUniform("tint",current[5]);
                 shader.setFloatUniform("density",d);
                 shader.setFloatUniform("lightMode",light?1f:0f);
+                shader.setFloatUniform("rimWidth",current[6]*d);
+                shader.setFloatUniform("fresnelPower",current[7]);
+                shader.setFloatUniform("angle",(float)Math.toRadians(current[8]));
+                shader.setFloatUniform("opposite",current[9]);
+                int dye=android.graphics.Color.HSVToColor(new float[]{current[10],current[11],light?.94f:.16f});
+                shader.setFloatUniform("dyeColor",android.graphics.Color.red(dye)/255f,android.graphics.Color.green(dye)/255f,android.graphics.Color.blue(dye)/255f);
+                shader.setFloatUniform("softness",current[12]);
+                shader.setFloatUniform("darkEdge",current[13]);
+                shader.setFloatUniform("glintPower",current[14]);
                 lens.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader,"backdrop"));
-                System.arraycopy(current,0,last,0,6);
+                System.arraycopy(current,0,last,0,KEYS.length);
                 lastW=w;lastH=h;lastPad=pad;lastLight=light;
             }
             int save=canvas.save();
