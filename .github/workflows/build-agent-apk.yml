@@ -33,6 +33,8 @@ jobs:
           python3 tests/Lab10PlayerLandingContractTest.py
           python3 tests/PlaybackChainLockTest.py
           python3 tests/AgentArchitecturePolicyTest.py
+          python3 tests/Lab11AgentContractTest.py
+          python3 tests/V96AgentToolsJavaIntegrationTest.py
           python3 tests/V138WakeAudioJvmTest.py
       - name: Fail early if dedicated signing is not provisioned
         env:

@@ -139,7 +139,10 @@ public final class OfflineAgentSpeech {
         else if (!continuous && result != null) post(() -> callback.onResult(result));
     }
     private static String text(String json, String key) {
-        try { return new JSONObject(json).optString(key, "").replace(" ", "").trim(); }
+        try {
+            return new JSONObject(json).optString(key, "")
+                    .replaceAll("(?<=\\p{IsHan})\\s+(?=\\p{IsHan})", "").trim();
+        }
         catch (Exception e) { return ""; }
     }
     private static synchronized Model loadModel(Context context) throws Exception {

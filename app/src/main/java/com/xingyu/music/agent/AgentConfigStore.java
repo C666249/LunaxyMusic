@@ -26,6 +26,11 @@ public final class AgentConfigStore {
     private static final String KEY_BASE_URL = "base_url";
     private static final String KEY_MODEL = "model";
     private static final String KEY_API_KEY = "api_key";
+    private static final String KEY_PROVIDER = "active_provider";
+    private static final String KEY_DEEPSEEK_KEY = "deepseek_api_key";
+    private static final String KEY_DEEPSEEK_MODEL = "deepseek_model";
+    public static final String DEEPSEEK_URL = "https://api.deepseek.com";
+    public static final String DEEPSEEK_MODEL = "deepseek-flash";
     private static final String KEY_WAKE = "wake_enabled";
     private static final String KEY_WAKE_WORD = "wake_word";
     private static final String KEY_WAKE_TEMPLATES = "wake_templates_v1";
@@ -37,12 +42,30 @@ public final class AgentConfigStore {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    public String baseUrl() { return prefs.getString(KEY_BASE_URL, "https://apihub.agnes-ai.com/v1"); }
-    public String model() { return prefs.getString(KEY_MODEL, "agnes-3.0-flash"); }
+    public record Provider(boolean deepSeek, String baseUrl, String model, String apiKey) {
+        public String name() { return deepSeek ? "DeepSeek" : "Agnes / 兼容接口"; }
+        @Override public String toString() { return name() + " · " + model; }
+    }
+
+    public synchronized boolean usesDeepSeek() { return prefs.getBoolean(KEY_PROVIDER, false); }
+
+    public synchronized Provider snapshot() { return profile(usesDeepSeek()); }
+
+    public synchronized Provider profile(boolean deepSeek) {
+        if (deepSeek) return new Provider(true, DEEPSEEK_URL,
+                prefs.getString(KEY_DEEPSEEK_MODEL, DEEPSEEK_MODEL), unprotect(prefs.getString(KEY_DEEPSEEK_KEY, "")));
+        return new Provider(false, prefs.getString(KEY_BASE_URL, "https://apihub.agnes-ai.com/v1"),
+                prefs.getString(KEY_MODEL, "agnes-3.0-flash"), legacyApiKey());
+    }
+
+    public String baseUrl() { return snapshot().baseUrl(); }
+    public String model() { return snapshot().model(); }
     public boolean wakeEnabled() { return prefs.getBoolean(KEY_WAKE, false); }
     public String wakeWord() { return prefs.getString(KEY_WAKE_WORD, "露娜希"); }
 
-    public String apiKey() {
+    public String apiKey() { return snapshot().apiKey(); }
+
+    private String legacyApiKey() {
         String stored = prefs.getString(KEY_API_KEY, "");
         if (stored == null || stored.isEmpty()) return "";
         if (!stored.startsWith(ENC_PREFIX)) {
@@ -57,16 +80,33 @@ public final class AgentConfigStore {
         return unprotect(stored);
     }
 
-    public boolean saveProvider(String baseUrl, String model, String apiKey) {
+    public synchronized boolean saveProvider(boolean deepSeek, String baseUrl, String model, String apiKey) {
         String cleanBase = baseUrl == null ? "" : baseUrl.trim();
         int minLength = cleanBase.indexOf("://") >= 0 ? cleanBase.indexOf("://") + 3 : 1;
         while (cleanBase.endsWith("/") && cleanBase.length() > minLength) cleanBase = cleanBase.substring(0, cleanBase.length() - 1);
         String cleanKey = apiKey == null ? "" : apiKey.trim();
         String protectedKey = cleanKey.isEmpty() ? "" : protect(cleanKey);
         if (!cleanKey.isEmpty() && protectedKey.isEmpty()) return false;
+        String cleanModel = model == null ? "" : model.trim();
+        if (deepSeek) {
+            prefs.edit().putBoolean(KEY_PROVIDER, true)
+                    .putString(KEY_DEEPSEEK_MODEL, cleanModel.isEmpty() ? DEEPSEEK_MODEL : cleanModel)
+                    .putString(KEY_DEEPSEEK_KEY, protectedKey).apply();
+            return true;
+        }
+        if (!cleanBase.isEmpty()) {
+            try {
+                java.net.URI endpoint = java.net.URI.create(cleanBase);
+                if (!"https".equalsIgnoreCase(endpoint.getScheme()) || endpoint.getHost() == null
+                        || endpoint.getUserInfo() != null || endpoint.getQuery() != null || endpoint.getFragment() != null) {
+                    return false;
+                }
+            } catch (IllegalArgumentException invalidEndpoint) { return false; }
+        }
         prefs.edit()
+                .putBoolean(KEY_PROVIDER, false)
                 .putString(KEY_BASE_URL, cleanBase.isEmpty() ? "https://apihub.agnes-ai.com/v1" : cleanBase)
-                .putString(KEY_MODEL, model == null || model.trim().isEmpty() ? "agnes-3.0-flash" : model.trim())
+                .putString(KEY_MODEL, cleanModel.isEmpty() ? "agnes-3.0-flash" : cleanModel)
                 .putString(KEY_API_KEY, protectedKey)
                 .apply();
         return true;

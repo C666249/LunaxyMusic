@@ -231,7 +231,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         String clean = query == null ? "" : query.trim();
         if (clean.isEmpty() || globalWakePending || agentPendingTurns > 0) return false;
         if (agentConfig == null || agentConfig.apiKey().trim().isEmpty()) {
-            if (observer != null) observer.onError("请先在 Agent 设置中配置 Agnes API Key");
+            if (observer != null) observer.onError("请先在 Agent 设置中配置当前模型的 API Key");
             return true;
         }
         final String executable = normalizeAgentUserCommand(clean);
@@ -384,6 +384,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private final Object agentLinkSongsLock = new Object();
     private final ArrayList<Song> agentLinkSongs = new ArrayList<>();
     private AgentSpeechRecognizer agentSpeechSession;
+    private AgentSpeechRecognizer releasingAgentSpeech;
+    private String agentVoiceDraft;
     private boolean agentVoiceListening;
     private boolean agentWakePausedForVoice;
     private volatile int agentVoiceGeneration;
@@ -2103,6 +2105,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void showAgentPanel() {
         if (agentPanel == null) return;
+        agentPanel.matchHomeStarfield(playlistPlaybackAccent, stars == null ? 1f : stars.motionSpeedMultiplier());
         if (!agentSessionLoaded) {
             agentSessionLoaded = true;
             restoreAgentConversation(activeAgentConversationId);
@@ -2166,7 +2169,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             showAgentPanel();
             if (query != null && !query.trim().isEmpty()) {
                 agentPanel.setInputText(query.trim());
-                sendAgentMessage(query.trim(), true);
+                agentPanel.setIdleStatus("语音指令已填入 · 确认后发送");
             } else if (voice) startAgentVoiceInput();
         }, 180L);
     }
@@ -2196,7 +2199,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             updateAgentConversationList();
         }
         if (agentConfig == null || agentConfig.apiKey().trim().isEmpty()) {
-            if (agentPanel != null) agentPanel.showError("先在 Agent 设置中填入 Agnes API Key；工具层已经就绪。");
+            if (agentPanel != null) agentPanel.showError("先在 Agent 设置中填入当前模型的 API Key。");
             main.postDelayed(this::showAgentSettings, 220L);
             return;
         }
@@ -2258,6 +2261,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return;
         }
         final int token = ++agentVoiceGeneration;
+        agentVoiceDraft = agentPanel == null ? "" : agentPanel.inputText();
         if (agentPanel != null) agentPanel.setStatus("正在准备中文语音输入");
         prepareAgentVoiceMicrophone(token, () -> {
             if (token != agentVoiceGeneration) return;
@@ -2274,7 +2278,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (token == agentVoiceGeneration && agentPanel != null) agentPanel.setVoiceLevel(level);
                 }
                 @Override public void onPartial(String text) {
-                    if (token == agentVoiceGeneration && agentPanel != null && text != null) agentPanel.setInputText(text);
+                    if (token == agentVoiceGeneration && agentPanel != null && text != null && agentVoiceDraft.isEmpty()) agentPanel.setInputText(text);
                 }
                 @Override public void onFinal(String text) {
                     if (token != agentVoiceGeneration) return;
@@ -2283,20 +2287,28 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (agentPanel != null) agentPanel.setListening(false);
                     resumeAgentWakeAfterForegroundVoice();
                     String clean = text == null ? "" : text.trim();
-                    if (!clean.isEmpty()) {
-                        if (agentPanel != null) { agentPanel.setInputText(""); agentPanel.appendUser(clean); }
-                        sendAgentMessage(clean);
-                    } else if (agentPanel != null) agentPanel.setIdleStatus("没有听清楚 · 点麦克风再试一次");
+                    String draft = agentVoiceDraft;
+                    agentVoiceDraft = null;
+                    if (agentPanel == null) return;
+                    if (clean.isEmpty()) {
+                        agentPanel.setInputText(draft);
+                        agentPanel.setIdleStatus("没有听清楚 · 点麦克风再试一次");
+                    } else if (!draft.isEmpty()) {
+                        agentPanel.setInputText(draft + " " + clean);
+                        agentPanel.setIdleStatus("已补上语音文字 · 可编辑后发送");
+                    } else {
+                        agentPanel.setInputText("");
+                        sendAgentMessage(clean, true);
+                    }
                 }
                 @Override public void onFailure(String message, int errorCode) {
                     if (token != agentVoiceGeneration) return;
-                    agentVoiceListening = false;
-                    agentSpeechSession = null;
+                    cancelAgentSpeechSession(true);
+                    restoreAgentVoiceDraft();
                     if (agentPanel != null) {
                         agentPanel.setListening(false);
                         agentPanel.setIdleStatus(message + " · 点麦克风可重试");
                     }
-                    resumeAgentWakeAfterForegroundVoice();
                     if (errorCode != 6 && errorCode != 7) toast(message + " · " + errorCode);
                 }
             }, true /* V136-proven default: bundled Vosk Chinese first; Android fallback */);
@@ -2306,38 +2318,53 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     /** Release any previous local AudioRecord before opening a new one. Runs join off UI. */
     private void prepareAgentVoiceMicrophone(int token, Runnable ready) {
-        AgentSpeechRecognizer old = agentSpeechSession;
-        agentSpeechSession = null;
-        if (old != null) old.cancel();
+        AgentSpeechRecognizer previous = releasingAgentSpeech;
         agentVoiceListening = true;
         if (agentPanel != null) agentPanel.setListening(true);
-        new Thread(() -> {
-            boolean released = old == null || old.awaitStopped(4000L);
-            main.post(() -> {
-                if (token != agentVoiceGeneration) return;
-                if (!released) {
-                    agentVoiceListening = false;
-                    if (agentPanel != null) {
-                        agentPanel.setListening(false);
-                        agentPanel.setIdleStatus("上一次录音尚未释放，请稍后重试");
-                    }
-                    return;
-                }
-                if (agentConfig != null && agentConfig.wakeEnabled()) {
-                    // V133's original wake listener has no release acknowledgement API.
-                    // Pause it as before, with a conservative handoff delay.
-                    pauseAgentWakeForForegroundVoice();
-                    main.postDelayed(() -> { if (token == agentVoiceGeneration) ready.run(); }, 650L);
-                } else {
-                    ready.run();
-                }
-            });
-        }, "Lunaxy-V137-Voice-Mic-Release").start();
+        Runnable requestMicrophone = () -> {
+            if (token != agentVoiceGeneration) return;
+            releasingAgentSpeech = null;
+            agentWakePausedForVoice = agentConfig != null && agentConfig.wakeEnabled();
+            AgentVoiceWakeService.pauseForDictation(released -> completeAgentVoiceHandoff(token, released, ready));
+        };
+        if (previous == null) {
+            requestMicrophone.run();
+        } else {
+            new Thread(() -> {
+                boolean released = previous.awaitStopped(4000L);
+                main.post(() -> {
+                    if (released) requestMicrophone.run();
+                    else completeAgentVoiceHandoff(token, false, ready);
+                });
+            }, "Lunaxy-Dictation-Release").start();
+        }
+    }
+
+    private void completeAgentVoiceHandoff(int token, boolean released, Runnable ready) {
+        if (token != agentVoiceGeneration) return;
+        if (released) {
+            ready.run();
+            return;
+        }
+        agentVoiceListening = false;
+        restoreAgentVoiceDraft();
+        if (agentPanel != null) {
+            agentPanel.setListening(false);
+            agentPanel.setIdleStatus("麦克风尚未释放 · 请稍后重试");
+        }
+        resumeAgentWakeAfterForegroundVoice();
+    }
+
+    private void restoreAgentVoiceDraft() {
+        if (agentVoiceDraft == null) return;
+        if (agentPanel != null) agentPanel.setInputText(agentVoiceDraft);
+        agentVoiceDraft = null;
     }
 
     private void stopAgentVoiceInput() {
         ++agentVoiceGeneration;
         cancelAgentSpeechSession(true);
+        restoreAgentVoiceDraft();
         if (agentPanel != null) agentPanel.setListening(false);
     }
 
@@ -2345,17 +2372,30 @@ public final class MainActivity extends Activity implements PlaybackService.List
         agentVoiceListening = false;
         AgentSpeechRecognizer session = agentSpeechSession;
         agentSpeechSession = null;
-        if (session != null) session.cancel();
+        if (session != null) {
+            session.cancel();
+            releasingAgentSpeech = session;
+        }
         if (resumeWake) {
             final int token = agentVoiceGeneration;
+            AgentSpeechRecognizer previous = releasingAgentSpeech;
+            if (previous == null) {
+                resumeAgentWakeAfterForegroundVoice();
+                return;
+            }
             new Thread(() -> {
-                boolean released = session == null || session.awaitStopped(4000L);
+                boolean released = previous.awaitStopped(4000L);
                 main.post(() -> {
                     if (token != agentVoiceGeneration) return;
-                    if (released) resumeAgentWakeAfterForegroundVoice();
-                    else { agentWakePausedForVoice = false; stopAgentWakeService(); }
+                    if (released) {
+                        releasingAgentSpeech = null;
+                        resumeAgentWakeAfterForegroundVoice();
+                    } else {
+                        agentWakePausedForVoice = false;
+                        stopAgentWakeService();
+                    }
                 });
-            }, "Lunaxy-V137-Voice-Cancel-Release").start();
+            }, "Lunaxy-Dictation-Cancel").start();
         }
     }
 
@@ -2445,6 +2485,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return;
         }
         if (agentConfig != null) agentConfig.setWakeEnabled(true);
+        if (agentVoiceListening || agentSpeechSession != null) {
+            agentWakePausedForVoice = true;
+            return;
+        }
         try {
             Intent i = new Intent(this, AgentVoiceWakeService.class).setAction(AgentVoiceWakeService.ACTION_START);
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
@@ -2572,7 +2616,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void showAgentSettings() {
         final boolean wake = agentConfig != null && agentConfig.wakeEnabled();
-        LinearLayout card = modalCard("Lunaxy Agent", "Agnes AI · 原生 Tool Calling");
+        final boolean[] deepSeek = {agentConfig.usesDeepSeek()};
+        LinearLayout card = modalCard("Lunaxy Agent", "模型、工具和语音");
 
         // V119: model setup help only. Keep this separate from all Agent/Tool Calling
         // state so dismissing the guide preserves the unsaved fields in this sheet.
@@ -2601,56 +2646,75 @@ public final class MainActivity extends Activity implements PlaybackService.List
         com.xingyu.music.ui.AgentOrbView orb = new com.xingyu.music.ui.AgentOrbView(this);
         hero.addView(orb, Ui.lp(Ui.dp(this, 58), Ui.dp(this, 58)));
         LinearLayout heroText = Ui.column(this); heroText.setPadding(Ui.dp(this, 12), 0, 0, 0);
-        heroText.addView(Ui.text(this, agentConfig != null && !agentConfig.apiKey().trim().isEmpty() ? "Agent 工具层已连接" : "只差 Agnes API Key", 16.2f, Ui.TEXT, true), Ui.lp(-1, Ui.dp(this, 29)));
+        heroText.addView(Ui.text(this, agentConfig != null && !agentConfig.apiKey().trim().isEmpty() ? "已保存模型配置" : "先配置模型 API Key", 16.2f, Ui.TEXT, true), Ui.lp(-1, Ui.dp(this, 29)));
         TextView endpoint = Ui.text(this, (agentConfig == null ? "" : agentConfig.model()) + " · " + (wake ? "语音唤醒已开启" : "按需语音输入"), 10.8f, Ui.TEXT_2, false);
         endpoint.setSingleLine(true); endpoint.setEllipsize(TextUtils.TruncateAt.END);
         heroText.addView(endpoint, Ui.lp(-1, Ui.dp(this, 25)));
         hero.addView(heroText, new LinearLayout.LayoutParams(0, Ui.dp(this, 58), 1f));
         card.addView(hero, marginTop(12));
 
-        EditText base = agentSettingInput("API Base URL", agentConfig == null ? "https://apihub.agnes-ai.com/v1" : agentConfig.baseUrl(), false);
-        // Official Agnes routes: switch only on an explicit tap; never redirect an API key silently.
-        TextView routeSwitch = Ui.text(this, "切换 Agnes 官方备用线路  ·  需手动保存", 11.6f, Ui.CYAN, true);
-        routeSwitch.setGravity(Gravity.CENTER_VERTICAL);
-        routeSwitch.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 12), 0);
-        routeSwitch.setBackground(Ui.contentSurface(14, this));
+        LinearLayout providers = Ui.row(this);
+        TextView agnes = modalButton("Agnes / 兼容接口", !deepSeek[0]);
+        TextView deep = modalButton("DeepSeek", deepSeek[0]);
+        providers.addView(agnes, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1f));
+        providers.addView(deep, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1f));
+        card.addView(providers, marginTop(12));
+
+        EditText base = agentSettingInput("API Base URL", "", false);
+        EditText model = agentSettingInput("模型", "", false);
+        EditText key = agentSettingInput("API Key", "", true);
+        TextView modelHint = Ui.text(this, "", 11f, Ui.TEXT_2, false);
+        TextView routeSwitch = modalButton("切换 Agnes 官方备用线路", false);
         routeSwitch.setOnClickListener(v -> {
-            String current = base.getText() == null ? "" : base.getText().toString().trim();
-            if (!current.equals("https://apihub.agnes-ai.com/v1")
-                    && !current.equals("https://apihub.agnes-ai.cn/v1")) {
-                toast("当前为自定义接口，不自动覆盖；请先核对接入服务");
-                return;
-            }
-            String destination = current.endsWith("agnes-ai.cn/v1")
-                    ? "https://apihub.agnes-ai.com/v1" : "https://apihub.agnes-ai.cn/v1";
-            base.setText(destination);
-            base.setSelection(base.length());
-            toast("已填入官方线路，请点保存并测试；不会自动发送密钥");
+            String current = base.getText().toString().trim();
+            if (current.equals("https://apihub.agnes-ai.com/v1")) base.setText("https://apihub.agnes-ai.cn/v1");
+            else if (current.equals("https://apihub.agnes-ai.cn/v1")) base.setText("https://apihub.agnes-ai.com/v1");
+            else toast("当前为自定义接口");
         });
-        card.addView(routeSwitch, heightWithTop(39, 5));
+        Runnable loadProfile = () -> {
+            AgentConfigStore.Provider profile = agentConfig.profile(deepSeek[0]);
+            agnes.setSelected(!deepSeek[0]);
+            deep.setSelected(deepSeek[0]);
+            agnes.setTextColor(!deepSeek[0] ? Ui.CYAN : Ui.TEXT);
+            deep.setTextColor(deepSeek[0] ? Ui.CYAN : Ui.TEXT);
+            base.setText(profile.baseUrl());
+            base.setEnabled(!deepSeek[0]);
+            model.setText(profile.model());
+            key.setText(profile.apiKey());
+            routeSwitch.setVisibility(deepSeek[0] ? View.GONE : View.VISIBLE);
+            agentConfigHelp.setVisibility(deepSeek[0] ? View.GONE : View.VISIBLE);
+            modelHint.setText(deepSeek[0] ? "DeepSeek 使用自己的 API Key，按账号用量计费。"
+                    : "支持 Agnes 官方线路和兼容的 HTTPS 接口。");
+        };
+        agnes.setOnClickListener(v -> { if (deepSeek[0]) { deepSeek[0] = false; loadProfile.run(); } });
+        deep.setOnClickListener(v -> { if (!deepSeek[0]) { deepSeek[0] = true; loadProfile.run(); } });
+        card.addView(modelHint, marginTop(8));
+        card.addView(base, heightWithTop(50, 10));
+        card.addView(routeSwitch, heightWithTop(42, 5));
+        card.addView(model, heightWithTop(50, 8));
+        card.addView(key, heightWithTop(50, 8));
+        loadProfile.run();
 
-        EditText model = agentSettingInput("模型", agentConfig == null ? "agnes-3.0-flash" : agentConfig.model(), false);
-        EditText key = agentSettingInput("Agnes API Key", agentConfig == null ? "" : agentConfig.apiKey(), true);
-        card.addView(base, heightWithTop(54, 14)); card.addView(model, heightWithTop(54, 8)); card.addView(key, heightWithTop(54, 8));
-
-        TextView save = modalButton("保存并测试连接", true);
+        TextView save = modalButton("启用此模型并测试", true);
         save.setOnClickListener(v -> {
-            boolean saved = agentConfig.saveProvider(base.getText().toString(), model.getText().toString(), key.getText().toString());
-            if (!saved) { toast("系统安全存储不可用 · API Key 未保存"); return; }
-            toast("Agent 配置已保存 · API Key 已加密");
+            boolean saved = agentConfig.saveProvider(deepSeek[0], base.getText().toString(),
+                    model.getText().toString(), key.getText().toString());
+            if (!saved) { toast("保存失败 · 请检查 HTTPS 地址或系统安全存储"); return; }
+            String provider = agentConfig.snapshot().name();
+            endpoint.setText(agentConfig.model() + " · " + (wake ? "语音唤醒已开启" : "按需语音输入"));
             if (agentRuntime != null) agentRuntime.test(new AgentRuntime.Listener() {
-                @Override public void onStatus(String label) { }
+                @Override public void onStatus(String label) { main.post(() -> toast(label)); }
                 @Override public void onToolStart(String toolName, String argsPreview) { }
                 @Override public void onToolResult(String toolName, boolean success, String preview) { }
-                @Override public void onAssistant(String text) { main.post(() -> toast("Agnes 连接成功")); }
+                @Override public void onAssistant(String text) { main.post(() -> toast(provider + " 连接成功")); }
                 @Override public void onError(String message) { main.post(() -> {
                     String tlsAdvice = com.xingyu.music.agent.AgentTlsDiagnostics.userMessage(new Exception(message));
-                    if (tlsAdvice != null) showGlassMessage("Agnes 安全连接失败", tlsAdvice, "知道了", null, null, null);
+                    if (tlsAdvice != null) showGlassMessage(provider + " 安全连接失败", tlsAdvice, "知道了", null, null, null);
                     else toast("连接失败 · " + message);
                 }); }
             });
         });
-        card.addView(save, heightWithTop(56, 12));
+        card.addView(save, heightWithTop(54, 12));
 
         TextView wakeToggle = modalButton(wake ? "关闭后台唤醒 · “" + agentConfig.wakeWord() + "”" : "开启后台唤醒 · “" + agentConfig.wakeWord() + "”", false);
         wakeToggle.setGravity(Gravity.CENTER_VERTICAL); wakeToggle.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);

@@ -43,8 +43,9 @@ public final class AgentSpeechRecognizer {
     private int attempt;
     private int attemptGeneration;
     private OfflineAgentSpeech offline;
-    private OfflineAgentSpeech stoppingOffline;
+    private volatile OfflineAgentSpeech stoppingOffline;
     private Runnable watchdog;
+    private Runnable offlineStartupTimeout;
     private int generation;
     private boolean cancelled;
     private boolean deliveredFinal;
@@ -76,15 +77,16 @@ public final class AgentSpeechRecognizer {
     }
 
     public void cancel() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post(this::cancel);
+            return;
+        }
         cancelled = true;
         generation++;
+        clearOfflineStartupTimeout();
         OfflineAgentSpeech local = offline; offline = null;
         if (local != null) { stoppingOffline = local; local.stop(); }
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post(this::destroyRecognizer);
-        } else {
-            destroyRecognizer();
-        }
+        destroyRecognizer();
     }
 
     public boolean awaitStopped(long timeoutMs) {
@@ -145,6 +147,11 @@ public final class AgentSpeechRecognizer {
                         ArrayList<String> values = results == null ? null
                                 : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                         String text = values == null || values.isEmpty() || values.get(0) == null ? "" : values.get(0).trim();
+                        if (text.isEmpty()) {
+                            if (callback != null) callback.onListening(false);
+                            handleError(listenerToken, SpeechRecognizer.ERROR_NO_MATCH);
+                            return;
+                        }
                         deliveredFinal = true;
                         destroyRecognizer();
                         if (callback != null) { callback.onListening(false); callback.onFinal(text); }
@@ -251,6 +258,7 @@ public final class AgentSpeechRecognizer {
         offline = new OfflineAgentSpeech(context, false, new OfflineAgentSpeech.Callback() {
             @Override public void onReady() {
                 if (valid(token) && callback != null) {
+                    clearOfflineStartupTimeout();
                     callback.onState("本地中文识别 · 请说话"); callback.onListening(true);
                 }
             }
@@ -258,11 +266,13 @@ public final class AgentSpeechRecognizer {
             @Override public void onPartial(String text) { if (valid(token) && callback != null) callback.onPartial(text); }
             @Override public void onResult(String text) {
                 if (!valid(token)) return;
+                clearOfflineStartupTimeout();
                 deliveredFinal = true; offline = null;
                 if (callback != null) { callback.onListening(false); callback.onFinal(text); }
             }
             @Override public void onError(String message) {
                 if (!valid(token)) return;
+                clearOfflineStartupTimeout();
                 offline = null;
                 if (preferLocalFirst) {
                     if (callback != null) { callback.onListening(false);callback.onState("离线识别未就绪，尝试系统语音服务"); }
@@ -275,6 +285,37 @@ public final class AgentSpeechRecognizer {
             }
         });
         offline.start();
+        offlineStartupTimeout = () -> {
+            if (!valid(token) || offline == null) return;
+            OfflineAgentSpeech stalled = offline;
+            offline = null;
+            stoppingOffline = stalled;
+            stalled.stop();
+            if (callback != null) callback.onState("正在释放未就绪的本地录音");
+            new Thread(() -> {
+                boolean released = stalled.awaitStopped(4000L);
+                main.post(() -> {
+                    if (!valid(token)) return;
+                    if (released && preferLocalFirst) {
+                        attempt = 0;
+                        startAttempt(token, 0L);
+                    } else {
+                        deliveredFinal = true;
+                        if (callback != null) {
+                            callback.onListening(false);
+                            callback.onFailure("本地识别初始化超时，再点麦克风重试", SpeechRecognizer.ERROR_CLIENT);
+                        }
+                    }
+                });
+            }, "Lunaxy-OfflineSpeech-Timeout").start();
+        };
+        main.postDelayed(offlineStartupTimeout, 13000L);
+    }
+
+    private void clearOfflineStartupTimeout() {
+        if (offlineStartupTimeout == null) return;
+        main.removeCallbacks(offlineStartupTimeout);
+        offlineStartupTimeout = null;
     }
 
     private void destroyRecognizer() {

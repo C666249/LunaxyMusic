@@ -2,8 +2,6 @@ package com.xingyu.music.agent;
 
 import android.content.Context;
 
-import com.xingyu.music.data.Http;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -17,7 +15,6 @@ import java.util.concurrent.Future;
 /** OpenAI-compatible tool-calling loop. Agnes is the default provider but any compatible endpoint can be used. */
 public final class AgentRuntime {
     private static final int MAX_TOOL_ROUNDS = 2;
-    private static final int AGENT_CONNECT_MS = 9000;
     private static final int AGENT_READ_MS = 24000;
     private static final int FINAL_READ_MS = 20000;
 
@@ -31,10 +28,7 @@ public final class AgentRuntime {
         default void onTrace(String title, String summary, String detail, boolean done) { }
     }
 
-    private static final class AgentTimeoutException extends Exception {
-        AgentTimeoutException(String message, Throwable cause) { super(message, cause); }
-    }
-
+    private final AgentModelClient client = new AgentModelClient();
     private final AgentConfigStore config;
     private final AgentToolRegistry tools;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
@@ -100,19 +94,20 @@ public final class AgentRuntime {
     public Future<?> sendCancellable(String input, Listener listener) {
         final String clean = input == null ? "" : input.trim();
         if (clean.isEmpty()) return null;
-        return executor.submit(() -> runTurn(clean, listener));
+        AgentConfigStore.Provider provider = config.snapshot();
+        return executor.submit(() -> runTurn(clean, listener, provider));
     }
 
     public void test(Listener listener) {
+        AgentConfigStore.Provider provider = config.snapshot();
         executor.submit(() -> {
             try {
-                String key = config.apiKey();
-                if (key == null || key.trim().isEmpty()) throw new IllegalStateException("还没有配置 Agnes API Key");
-                if (listener != null) listener.onStatus("正在测试 Agnes 连接");
+                requireKey(provider);
+                if (listener != null) listener.onStatus("正在测试 " + provider.name() + " 连接");
                 JSONArray probe = new JSONArray();
                 probe.put(new JSONObject().put("role", "system").put("content", "这是连接测试。只回复：连接成功。不要调用工具。"));
                 probe.put(new JSONObject().put("role", "user").put("content", "ping"));
-                JSONObject response = requestFinal(probe, key);
+                JSONObject response = requestFinal(probe, provider);
                 JSONArray choices = response.optJSONArray("choices");
                 if (choices == null || choices.length() == 0) throw new Exception("模型没有返回 choices");
                 if (listener != null) listener.onAssistant("连接成功");
@@ -122,133 +117,102 @@ public final class AgentRuntime {
         });
     }
 
-    private void runTurn(String input, Listener listener) {
+    private void runTurn(String input, Listener listener, AgentConfigStore.Provider provider) {
         String fallbackAnswer = null;
-        boolean hasSuccessfulToolResult = false;
-        int toolRounds = 0;
         try {
-            String key = config.apiKey();
-            if (key == null || key.trim().isEmpty()) throw new IllegalStateException("还没有配置 Agnes API Key");
-            if (listener != null) listener.onTrace("处理请求", "正在判断需要哪些 Lunaxy 能力", "不会额外请求模型来生成这段过程；这里只显示 App 实际发生的步骤。", false);
-            history.put(new JSONObject().put("role", "user").put("content", input));
-            trimHistory();
+            requireKey(provider);
+            JSONArray turn = cloneArray(history);
+            turn.put(new JSONObject().put("role", "user").put("content", input));
+            Map<String, String> completedActions = new LinkedHashMap<>();
 
-            for (int round = 0; round < 4; round++) {
+            for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (Thread.currentThread().isInterrupted()) return;
-                if (listener != null) listener.onStatus(toolRounds == 0 ? "正在处理" : "正在整理结果");
-
-                JSONObject response;
-                try {
-                    // Two tool rounds are enough for the common profile -> catalog/web -> answer path.
-                    // After that, force a smaller no-tools finalizer instead of letting a free model
-                    // keep planning and multiplying network round trips.
-                    response = toolRounds >= MAX_TOOL_ROUNDS && hasSuccessfulToolResult
-                            ? requestFinal(history, key)
-                            : requestWithTools(history, key);
-                } catch (AgentTimeoutException timeout) {
-                    if (hasSuccessfulToolResult) {
-                        String recovered = tryFinalizeAfterTimeout(key);
-                        if (recovered != null && !recovered.isEmpty()) {
-                            finishAnswer(recovered, listener);
-                            return;
-                        }
-                        if (fallbackAnswer != null && !fallbackAnswer.isEmpty()) {
-                            finishAnswer(fallbackAnswer, listener);
-                            return;
-                        }
-                    }
-                    throw timeout;
-                }
-
-                JSONObject message = firstMessage(response);
-                String content = message.optString("content", "");
+                boolean finalRound = round == MAX_TOOL_ROUNDS;
+                if (listener != null) listener.onStatus(round == 0 ? "正在处理" : "正在整理结果");
+                JSONObject message = firstMessage(finalRound ? requestFinal(turn, provider) : requestWithTools(turn, provider));
+                String content = message.isNull("content") ? "" : message.optString("content", "").trim();
                 JSONArray calls = message.optJSONArray("tool_calls");
-
-                JSONObject assistant = new JSONObject().put("role", "assistant");
-                assistant.put("content", content.isEmpty() ? JSONObject.NULL : content);
-                if (calls != null && calls.length() > 0) assistant.put("tool_calls", calls);
-                history.put(assistant);
-
                 if (calls == null || calls.length() == 0) {
-                    if (listener != null) listener.onTrace("整理回答", "已取得所需信息，正在生成最终结果", "", false);
-                    String finalText = content == null ? "" : content.trim();
-                    if (finalText.isEmpty()) finalText = fallbackAnswer == null ? "这次没有拿到可显示的回答。" : fallbackAnswer;
-                    finishAnswer(finalText, listener);
+                    String answer = content.isEmpty() ? fallbackAnswer : content;
+                    if (answer == null) throw new IllegalStateException("模型没有返回可显示的回答");
+                    finishAnswer(input, answer, listener);
                     return;
                 }
-
-                if (Thread.currentThread().isInterrupted()) return;
-                toolRounds++;
-                if (listener != null) listener.onStatus("正在查找需要的信息");
+                if (finalRound) throw new IllegalStateException("模型仍在请求工具，本轮已到达执行上限");
+                validateCallEnvelope(calls);
+                turn.put(new JSONObject().put("role", "assistant")
+                        .put("content", content.isEmpty() ? JSONObject.NULL : content).put("tool_calls", calls));
                 for (int i = 0; i < calls.length(); i++) {
-                    // Cancellation forbids any new side-effecting tool call from starting.
                     if (Thread.currentThread().isInterrupted()) return;
-                    JSONObject call = calls.optJSONObject(i);
-                    if (call == null) continue;
-                    String id = call.optString("id", "call_" + round + "_" + i);
-                    JSONObject fn = call.optJSONObject("function");
-                    if (fn == null) continue;
-                    String name = fn.optString("name", "");
-                    String rawArgs = fn.optString("arguments", "{}");
-                    JSONObject args;
-                    try { args = new JSONObject(rawArgs); } catch (Exception e) { args = new JSONObject(); }
-
+                    JSONObject call = calls.getJSONObject(i);
+                    JSONObject fn = call.getJSONObject("function");
+                    String name = fn.getString("name");
+                    String rawArgs = fn.optString("arguments", "");
                     if (listener != null) listener.onToolStart(name, preview(rawArgs, 520));
-                    String result;
-                    if (!sideEffectAllowed(name, input)) {
-                        result = new JSONObject().put("success", false)
-                                .put("error", "该工具会产生可见操作，但用户本轮没有明确要求执行；已安全阻止。").toString();
-                    } else {
-                        if (Thread.currentThread().isInterrupted()) return;
-                        result = tools.execute(name, args);
-                    }
-                    JSONObject resultJson;
-                    try { resultJson = new JSONObject(result); } catch (Exception badResult) { resultJson = new JSONObject(); }
+                    String result = runTool(name, rawArgs, input, completedActions);
+                    JSONObject resultJson = new JSONObject(result);
                     boolean success = resultJson.optBoolean("success", false);
                     if (listener != null) listener.onToolResult(name, success, preview(result, 900));
                     if (success) {
-                        hasSuccessfulToolResult = true;
                         String candidate = fallbackFromTool(name, resultJson);
                         if (candidate != null && !candidate.isEmpty()) fallbackAnswer = candidate;
                     }
-                    history.put(new JSONObject().put("role", "tool").put("tool_call_id", id).put("name", name).put("content", compactToolResult(result)));
+                    turn.put(new JSONObject().put("role", "tool").put("tool_call_id", call.getString("id"))
+                            .put("content", compactToolResult(result)));
                 }
-                trimHistory();
             }
-
-            if (hasSuccessfulToolResult) {
-                String recovered = tryFinalizeAfterTimeout(key);
-                if (recovered != null && !recovered.isEmpty()) { finishAnswer(recovered, listener); return; }
-                if (fallbackAnswer != null && !fallbackAnswer.isEmpty()) { finishAnswer(fallbackAnswer, listener); return; }
-            }
-            throw new Exception("这次任务没有在限定步骤内完成，请换一种更直接的说法再试一次");
-        } catch (Throwable e) {
-            if (!Thread.currentThread().isInterrupted() && listener != null) listener.onError(errorText(e));
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+        } catch (Exception error) {
+            if (Thread.currentThread().isInterrupted()) return;
+            if (fallbackAnswer != null) finishAnswer(input, fallbackAnswer, listener);
+            else if (listener != null) listener.onError(errorText(error));
         }
     }
 
-    private void finishAnswer(String text, Listener listener) {
+    private static void validateCallEnvelope(JSONArray calls) throws Exception {
+        if (calls.length() > 8) throw new IllegalStateException("模型一次请求了过多工具");
+        java.util.HashSet<String> ids = new java.util.HashSet<>();
+        for (int i = 0; i < calls.length(); i++) {
+            JSONObject call = calls.getJSONObject(i);
+            String id = call.getString("id");
+            if (id.trim().isEmpty() || !ids.add(id) || call.getJSONObject("function").getString("name").trim().isEmpty()) {
+                throw new IllegalStateException("模型返回了不完整或重复的工具调用");
+            }
+        }
+    }
+
+    private String runTool(String name, String rawArgs, String input, Map<String, String> completedActions) throws Exception {
+        JSONObject args;
+        try { args = new JSONObject(rawArgs); }
+        catch (org.json.JSONException invalid) { return toolError("工具参数不是有效的 JSON"); }
+        if (!sideEffectAllowed(name, input)) return toolError("本轮未明确要求该操作");
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (!AgentToolRegistry.isMutation(name, args)) return tools.execute(name, args);
+        String action = name + ":" + AgentToolRegistry.canonicalArguments(args);
+        String previous = completedActions.get(action);
+        if (previous != null) return previous;
+        String result = tools.execute(name, args);
+        completedActions.put(action, result);
+        return result;
+    }
+
+    private static String toolError(String reason) throws Exception {
+        return new JSONObject().put("success", false).put("error", reason).toString();
+    }
+
+    private static void requireKey(AgentConfigStore.Provider provider) {
+        if (provider.apiKey().trim().isEmpty()) throw new IllegalStateException("请先配置 " + provider.name() + " API Key");
+    }
+
+    private void finishAnswer(String input, String text, Listener listener) {
         if (Thread.currentThread().isInterrupted()) return;
-        String finalText = text == null ? "" : text.trim();
-        if (finalText.isEmpty()) return;
-        try { history.put(new JSONObject().put("role", "assistant").put("content", finalText)); }
-        catch (Exception ignored) { }
-        trimHistory();
-        if (listener != null) {
-            listener.onTrace("完成", "本轮执行结束", "", true);
-            listener.onAssistant(finalText);
-        }
-    }
-
-    private String tryFinalizeAfterTimeout(String apiKey) {
         try {
-            JSONObject response = requestFinal(history, apiKey);
-            JSONObject message = firstMessage(response);
-            String text = message.optString("content", "").trim();
-            return text.isEmpty() ? null : text;
-        } catch (Throwable ignored) {
-            return null;
-        }
+            history.put(new JSONObject().put("role", "user").put("content", preview(input, 2000)));
+            history.put(new JSONObject().put("role", "assistant").put("content", preview(text, 2000)));
+        } catch (org.json.JSONException ignored) { }
+        trimHistory();
+        if (listener != null) listener.onAssistant(text);
     }
 
     private JSONObject firstMessage(JSONObject response) throws Exception {
@@ -260,58 +224,24 @@ public final class AgentRuntime {
         return message;
     }
 
-    private JSONObject requestWithTools(JSONArray messages, String apiKey) throws Exception {
-        JSONObject payload = basePayload(messages)
+    private JSONObject requestWithTools(JSONArray messages, AgentConfigStore.Provider provider) throws Exception {
+        JSONObject payload = basePayload(messages, provider)
                 .put("tools", tools.openAiDefinitions())
                 .put("tool_choice", "auto")
                 .put("max_tokens", 1800);
-        return callApi(payload, apiKey, AGENT_READ_MS);
+        return client.complete(provider, payload, AGENT_READ_MS);
     }
 
-    /** Smaller second-stage request: no tool schemas, no chance to start another tool loop. */
-    private JSONObject requestFinal(JSONArray messages, String apiKey) throws Exception {
-        JSONArray compactMessages = cloneArray(messages);
-        compactMessages.put(new JSONObject().put("role", "system").put("content",
-                "现在直接基于已经取得的数据给出最终答案。不要继续规划、不要请求工具、不要描述内部过程。"));
-        JSONObject payload = basePayload(compactMessages).put("max_tokens", 1400);
-        return callApi(payload, apiKey, FINAL_READ_MS);
+    private JSONObject requestFinal(JSONArray messages, AgentConfigStore.Provider provider) throws Exception {
+        return client.complete(provider, basePayload(messages, provider).put("max_tokens", 1400), FINAL_READ_MS);
     }
 
-    private JSONObject basePayload(JSONArray messages) throws Exception {
+    private JSONObject basePayload(JSONArray messages, AgentConfigStore.Provider provider) throws Exception {
         return new JSONObject()
-                .put("model", config.model())
-                .put("messages", cloneArray(messages))
+                .put("model", provider.model())
+                .put("messages", messages)
                 .put("temperature", 0.4)
                 .put("stream", false);
-    }
-
-    private JSONObject callApi(JSONObject payload, String apiKey, int readTimeoutMs) throws Exception {
-        String base = config.baseUrl();
-        if (base == null || base.trim().isEmpty()) base = "https://apihub.agnes-ai.com/v1";
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        Map<String,String> headers = new LinkedHashMap<>();
-        headers.put("Authorization", "Bearer " + apiKey.trim());
-        headers.put("Content-Type", "application/json; charset=UTF-8");
-
-        Http.Response res = null;
-        for (int attempt = 0; attempt < 2; attempt++) {
-            try {
-                res = Http.postRaw(base + "/chat/completions", headers, payload.toString(), readTimeoutMs);
-            } catch (SocketTimeoutException timeout) {
-                // A raw "timeout" was previously surfaced directly to the user after only 10 s.
-                // Keep the exception typed so runTurn can switch to the smaller finalizer/fallback.
-                throw new AgentTimeoutException("Agnes 响应超时", timeout);
-            }
-            if (res.code >= 200 && res.code < 300) return new JSONObject(res.body);
-            boolean transientFailure = res.code == 429 || res.code == 500 || res.code == 502 || res.code == 503 || res.code == 520;
-            if (!transientFailure || attempt == 1) break;
-            try { Thread.sleep(520L); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); break; }
-        }
-        String body = res == null || res.body == null ? "" : res.body.replaceAll("\\s+", " ");
-        if (body.length() > 280) body = body.substring(0, 280) + "…";
-        int code = res == null ? 0 : res.code;
-        throw new Exception("模型接口 HTTP " + code + (body.isEmpty() ? "" : " · " + body));
     }
 
     private static String compactToolResult(String result) {
@@ -360,7 +290,7 @@ public final class AgentRuntime {
                     JSONObject item = results.optJSONObject(i);
                     if (item != null) out.append("- ").append(item.optString("title", "搜索结果")).append('\n');
                 }
-                out.append("\nAgnes 本轮整理回复没有及时返回，你可以直接继续问，我会复用这些结果。");
+                out.append("\n模型本轮整理回复没有及时返回。");
                 return out.toString();
             }
         }
@@ -378,17 +308,21 @@ public final class AgentRuntime {
     }
 
     private static String errorText(Throwable e) {
-        if (e instanceof AgentTimeoutException || e instanceof SocketTimeoutException) {
-            return "Agnes 这次响应太慢了，请重试一次；Lunaxy 本地工具本身没有因此失效。";
+        if (e instanceof SocketTimeoutException) {
+            return "模型响应超时，请稍后重试。";
         }
         String message = e == null ? null : e.getMessage();
         return message == null || message.trim().isEmpty() ? (e == null ? "未知错误" : e.getClass().getSimpleName()) : message;
     }
 
     private static boolean sideEffectAllowed(String toolName, String userInput) {
-        // Local music actions have no secondary authorization; only opening a browser is gated.
-        if (!"open_external_browser".equals(toolName)) return true;
         String q = userInput == null ? "" : userInput.toLowerCase(java.util.Locale.ROOT);
+        if ("delete_playlist".equals(toolName)) {
+            return (q.contains("歌单") || q.contains("playlist"))
+                    && !containsAny(q, "不要删", "别删", "不删除", "don't delete", "do not delete")
+                    && containsAny(q, "删除", "删掉", "delete");
+        }
+        if (!"open_external_browser".equals(toolName)) return true;
         return containsAny(q, "打开", "浏览器", "网页", "网站", "链接", "open", "browser", "website", "link");
     }
 

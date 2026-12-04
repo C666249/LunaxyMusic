@@ -568,8 +568,72 @@ public final class AgentToolRegistry {
     public String execute(String name, JSONObject args) {
         Tool tool = tools.get(name);
         if (tool == null) return fail("未知工具: " + name).toString();
-        try { return tool.runner.run(args == null ? new JSONObject() : args).toString(); }
-        catch (Throwable e) { return fail(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()).toString(); }
+        JSONObject input = args == null ? new JSONObject() : args;
+        try {
+            String problem = validateArguments(tool.parameters, input);
+            if (problem != null) return fail(problem).toString();
+            if (Thread.currentThread().isInterrupted()) return fail("本轮已取消").toString();
+            return tool.runner.run(input).toString();
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            return fail("本轮已取消").toString();
+        } catch (Exception error) {
+            return fail(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()).toString();
+        }
+    }
+
+    private static String validateArguments(JSONObject schema, JSONObject input) {
+        JSONArray required = schema.optJSONArray("required");
+        JSONObject properties = schema.optJSONObject("properties");
+        if (required == null || properties == null) return "工具参数定义不完整";
+        for (int i = 0; i < required.length(); i++) {
+            String name = required.optString(i, "");
+            if (input.isNull(name)) return "缺少必要参数：" + name;
+        }
+        java.util.Iterator<String> names = input.keys();
+        while (names.hasNext()) {
+            String name = names.next();
+            JSONObject property = properties.optJSONObject(name);
+            if (property == null) return "未知参数：" + name;
+            Object value = input.opt(name);
+            String type = property.optString("type", "");
+            if (!matchesType(value, type)) return "参数类型不符：" + name;
+            JSONObject items = property.optJSONObject("items");
+            if (value instanceof JSONArray array && items != null) {
+                for (int i = 0; i < array.length(); i++)
+                    if (!matchesType(array.opt(i), items.optString("type", ""))) return "列表项类型不符：" + name;
+            }
+        }
+        return null;
+    }
+
+    private static boolean matchesType(Object value, String type) {
+        return switch (type) {
+            case "string" -> value instanceof String;
+            case "boolean" -> value instanceof Boolean;
+            case "array" -> value instanceof JSONArray;
+            case "number" -> value instanceof Number;
+            case "integer" -> value instanceof Number number && number.doubleValue() == number.intValue();
+            default -> false;
+        };
+    }
+
+    static boolean isMutation(String name, JSONObject args) {
+        return switch (name) {
+            case "build_smart_queue" -> args.optBoolean("apply", false);
+            case "play_music", "playback_control", "set_listening_mode", "set_sleep_timer",
+                 "create_playlist", "rename_playlist", "delete_playlist", "add_songs_to_playlist",
+                 "remove_songs_from_playlist", "reorder_playlist", "add_to_queue", "edit_play_queue",
+                 "play_playlist", "update_taste_preference", "undo_last_music_action", "open_external_browser" -> true;
+            default -> false;
+        };
+    }
+
+    // Tool parameter schemas accept only scalars and arrays of scalars.
+    static String canonicalArguments(JSONObject args) {
+        java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+        args.keys().forEachRemaining(name -> sorted.put(name, args.opt(name)));
+        return new JSONObject(sorted).toString();
     }
 
     private JSONArray webSearch(String query, int limit) throws Exception {

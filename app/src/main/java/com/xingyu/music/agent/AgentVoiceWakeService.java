@@ -57,10 +57,12 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
     private static final int NOTIFICATION_ID = 7112;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private static AgentVoiceWakeService active;
     private AgentConfigStore config;
     private SpeechRecognizer recognizer;
     private PersonalWakeListener personalWake;
     private Thread personalThread;
+    private Thread releasingPersonalThread;
     private boolean running;
     private boolean pausedForForeground;
     private boolean restarting;
@@ -77,10 +79,43 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
     private boolean globalActive;
     private int globalGeneration;
     private Runnable globalListeningTimeout;
+    private String pendingNotificationCommand;
+
+    /** Called on the main thread. Completion means the recording worker has exited. */
+    public static void pauseForDictation(java.util.function.Consumer<Boolean> ready) {
+        AgentVoiceWakeService service = active;
+        if (service == null) {
+            ready.accept(true);
+            return;
+        }
+        service.pausedForForeground = true;
+        service.stopListeningSources();
+        AgentSpeechRecognizer command = service.commandSpeech != null
+                ? service.commandSpeech : service.releasingCommandSpeech;
+        service.endGlobalSession(false);
+        service.updateNotification("后台唤醒已让出麦克风");
+        Thread oldMic = service.releasingPersonalThread;
+        final int epoch = service.wakeEpoch;
+        new Thread(() -> {
+            boolean released = awaitPersonalMic(oldMic, 4000L);
+            if (released && command != null) released = command.awaitStopped(4000L);
+            final boolean available = released;
+            service.main.post(() -> ready.accept(available && (active != service
+                    || (service.pausedForForeground && epoch == service.wakeEpoch))));
+        }, "Lunaxy-Dictation-Handoff").start();
+    }
+
+    private static boolean awaitPersonalMic(Thread oldMic, long timeoutMs) {
+        if (oldMic == null) return true;
+        try { oldMic.join(timeoutMs); }
+        catch (InterruptedException error) { Thread.currentThread().interrupt(); return false; }
+        return !oldMic.isAlive();
+    }
 
     @Override public void onCreate() {
         super.onCreate();
         config = new AgentConfigStore(this);
+        active = this;
         ensureChannel();
     }
 
@@ -125,7 +160,7 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         }
         config.setWakeEnabled(true);
         // A late START must not tear down an already listening global command.
-        if (globalActive) return START_STICKY;
+        if (globalActive || (running && pausedForForeground)) return START_STICKY;
         boolean wasListening = personalThread != null || recognizer != null;
         stopListeningSources(); // Re-read enrolled templates without leaving the old mic open.
         running = true; pausedForForeground = false; speechMode = 0;
@@ -136,6 +171,7 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
     }
 
     @Override public void onDestroy() {
+        if (active == this) active = null;
         endGlobalSession(false);
         running = false;
         main.removeCallbacksAndMessages(null);
@@ -178,6 +214,16 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
 
     private void startListening() {
         if (!running || pausedForForeground || restarting || globalActive) return;
+        if (releasingPersonalThread != null && releasingPersonalThread.isAlive()) {
+            scheduleWakeStart(250L);
+            return;
+        }
+        if (releasingCommandSpeech != null && !releasingCommandSpeech.awaitStopped(1L)) {
+            scheduleWakeStart(250L);
+            return;
+        }
+        releasingPersonalThread = null;
+        releasingCommandSpeech = null;
         if (config.wakeTemplateCount() >= 2) startPersonalWake();
         else startSpeechWake();
     }
@@ -214,11 +260,14 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
             try { listener.runLoop(); }
             catch (Throwable ignored) { }
             finally {
-                if (personalWake == listener) personalWake = null;
-                if (personalThread == Thread.currentThread()) personalThread = null;
-                if (running && !pausedForForeground && !globalActive
-                        && listenerEpoch == wakeEpoch && config.wakeEnabled())
-                    scheduleWakeStart(900L);
+                final Thread finished = Thread.currentThread();
+                main.post(() -> {
+                    if (personalWake == listener) personalWake = null;
+                    if (personalThread == finished) personalThread = null;
+                    if (running && !pausedForForeground && !globalActive
+                            && listenerEpoch == wakeEpoch && config.wakeEnabled())
+                        scheduleWakeStart(900L);
+                });
             }
         }, "Lunaxy-Personal-Wake");
         personalThread.setDaemon(true);
@@ -302,37 +351,25 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
     /** A detected wake no longer requires background startActivity() to begin dictation. */
     private void launchAgent(String query) {
         if (globalActive) return;
-        // Without the explicit overlay grant retain V138's notification/Activity fallback.
-        if (!Settings.canDrawOverlays(this)) {
-            updateNotification("已匹配唤醒词，但缺少悬浮窗授权 · 点击通知或前往 Agent 设置授权");
-            launchLegacyAgent(query);
-            return;
-        }
+        pendingNotificationCommand = null;
         globalActive = true;
         final int token = ++globalGeneration;
         pausedForForeground = true;
-        final Thread oldMic = personalThread;
         stopListeningSources();
+        final Thread oldMic = releasingPersonalThread;
         Log.i(TAG, "WAKE_HANDOFF: matcher stopped; overlay=" + Settings.canDrawOverlays(this));
         if (globalCard != null) globalCard.hideNow();
-        globalCard = new GlobalWakeCard(this, () -> endGlobalSession(true));
-        if (!globalCard.show()) {
-            globalActive = false;
-            globalCard = null;
-            updateNotification("唤醒成功，但系统阻止全局横幅 · 请检查悬浮窗权限");
-            launchLegacyAgent(query);
-            return;
+        globalCard = null;
+        if (Settings.canDrawOverlays(this)) {
+            GlobalWakeCard card = new GlobalWakeCard(this, () -> endGlobalSession(true));
+            if (card.show()) globalCard = card;
         }
         updateNotification("已唤醒 · 正在准备指令识别");
         // Physical microphone handoff: AudioRecord must be stopped and closed before Vosk starts.
         new Thread(() -> {
-            if (oldMic != null && oldMic != Thread.currentThread()) {
-                try { oldMic.join(1900L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-                if (oldMic.isAlive()) {
-                    main.post(() -> finishGlobalError(token,
-                            "上一轮唤醒麦克风尚未释放 · 已停止本次指令监听，可再次唤醒"));
-                    return; // Never start competing AudioRecord sessions.
-                }
+            if (!awaitPersonalMic(oldMic, 4000L)) {
+                main.post(() -> finishGlobalError(token, "上一轮录音尚未释放 · 可再次唤醒"));
+                return;
             }
             main.post(() -> {
                 if (!activeGlobal(token)) return;
@@ -397,7 +434,7 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         if (speech != null) { speech.cancel(); releasingCommandSpeech = speech; }
         if (globalListeningTimeout != null) { main.removeCallbacks(globalListeningTimeout); globalListeningTimeout = null; }
         if (globalCard != null) globalCard.recognized(command);
-        updateNotification("指令已识别 · " + command);
+        updateNotification("指令已识别 · 正在处理");
         boolean accepted = MainActivity.dispatchGlobalWakeCommand(command, new AgentRuntime.Listener() {
             @Override public void onStatus(String state) {
                 if (activeGlobal(token) && globalCard != null) globalCard.state(state);
@@ -424,7 +461,14 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
             }
             @Override public void onError(String error) { finishGlobalError(token, error); }
         });
-        if (!accepted) finishGlobalError(token, "Agent 尚未就绪。请先打开 Lunaxy 一次并检查 Agnes 连接，再重新唤醒。");
+        if (!accepted && activeGlobal(token)) {
+            pendingNotificationCommand = command;
+            if (globalCard != null) {
+                globalCard.error("点语音唤醒通知，可在 Agent 中继续这条指令");
+                globalCard.finishAfterDelay(6500L);
+            }
+            releaseGlobalAndRearm(token);
+        }
         else if (activeGlobal(token)) {
             // A destroyed Activity or silent provider must never strand the overlay/microphone.
             globalListeningTimeout = () -> {
@@ -459,7 +503,7 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         globalActive = false;
         pausedForForeground = false;
         speechMode = 0;
-        releasingCommandSpeech = null;
+        releasingCommandSpeech = previousSpeech;
         if (globalListeningTimeout != null) { main.removeCallbacks(globalListeningTimeout); globalListeningTimeout = null; }
         rearmAfterMicRelease(previousSpeech, globalGeneration);
     }
@@ -492,7 +536,7 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         commandSpeech = null;
         if (voice != null) { voice.cancel(); releasingCommandSpeech = voice; }
         AgentSpeechRecognizer released = voice != null ? voice : releasingCommandSpeech;
-        releasingCommandSpeech = null;
+        releasingCommandSpeech = released;
         if (wasActive) MainActivity.cancelGlobalWakeCommand();
         if (globalCard != null) { globalCard.hideNow(); globalCard = null; }
         if (rearm && wasActive) {
@@ -500,24 +544,6 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
             speechMode = 0;
             rearmAfterMicRelease(released, globalGeneration);
         }
-    }
-
-    private void launchLegacyAgent(String query) {
-        pausedForForeground = true;
-        stopListeningSources();
-        try {
-            Intent open = new Intent(this, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    .putExtra(EXTRA_OPEN_AGENT, true);
-            if (query == null || query.isEmpty()) open.putExtra(EXTRA_VOICE_INPUT, true);
-            else open.putExtra(EXTRA_QUERY, query);
-            startActivity(open);
-        } catch (Throwable ignored) { }
-        main.postDelayed(() -> {
-            if (running && pausedForForeground && config.wakeEnabled() && !globalActive) {
-                pausedForForeground = false; speechMode = 0; startListening();
-            }
-        }, 15000L);
     }
 
     private void scheduleRestart(long delay) {
@@ -534,7 +560,7 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         if (p != null) p.stop();
         Thread t = personalThread;
         personalThread = null;
-        if (t != null) t.interrupt();
+        if (t != null) { releasingPersonalThread = t; t.interrupt(); }
     }
 
     private void stopSpeechRecognizer() {
@@ -554,6 +580,10 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
     private Notification notification(String text) {
         Intent open = new Intent(this, MainActivity.class).putExtra(EXTRA_OPEN_AGENT, true)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (pendingNotificationCommand != null) {
+            open.putExtra(EXTRA_QUERY, pendingNotificationCommand);
+            text = "点此在 Agent 中继续刚才的语音指令";
+        }
         PendingIntent pi = PendingIntent.getActivity(this, 7112, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)

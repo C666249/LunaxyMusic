@@ -105,12 +105,15 @@ public final class AgentPanel extends FrameLayout {
     private FrameLayout messageActionsLayer;
     private final ViewTreeObserver.OnGlobalLayoutListener keyboardListener = this::syncKeyboardInset;
 
+    private final StarfieldView agentStars;
+
     public AgentPanel(Context context) {
         super(context);
         setClickable(true);
         setFocusable(true);
         setClipChildren(false);
-        setBackground(new AgentFogBackdrop(AppearanceSystem.isLight()));
+        agentStars = new StarfieldView(context);
+        addView(agentStars, Ui.frame(-1, -1, Gravity.FILL));
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
 
         // Transcript owns the whole surface. Header and composer are floating layers above it.
@@ -124,20 +127,17 @@ public final class AgentPanel extends FrameLayout {
                 return super.onTouchEvent(event);
             }
         };
-        scroll.setOnScrollChangeListener((View view, int x, int y, int oldX, int oldY) -> {
-            // A reader who manually returns to the bottom opts back into live following.
-            if (!followLatest && y > oldY && distanceFromLatest() <= Ui.dp(getContext(), 10)) followLatest = true;
-            updateLatestJumpVisibility();
-        });
-        // Keep transcript content out of the fixed header and composer regions.
-        scroll.setClipToPadding(true);
+        // Padding keeps reading positions clear while allowing older text to scroll behind the fog.
+        scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
         messages = Ui.column(context);
         messages.setPadding(Ui.dp(context, 4), 0, Ui.dp(context, 4), Ui.dp(context, 8));
         scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
         scroll.setPadding(0, Ui.dp(context, 82), 0, Ui.dp(context, 126));
-        addView(scroll, Ui.frame(-1, -1, Gravity.FILL));
+        LabBackdropFrame transcript = new LabBackdropFrame(context);
+        transcript.addView(scroll, Ui.frame(-1, -1, Gravity.FILL));
+        addView(transcript, Ui.frame(-1, -1, Gravity.FILL));
         messages.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             // Handles tool rows, cascade disclosure, and long answers as they grow.
             if (b - t != ob - ot) onTranscriptContentChanged();
@@ -147,7 +147,6 @@ public final class AgentPanel extends FrameLayout {
         LinearLayout header = Ui.row(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(Ui.dp(context, 9), Ui.dp(context, 6), Ui.dp(context, 5), Ui.dp(context, 6));
-        header.setBackground(Ui.functionalGlass(26, context));
         orb = new AgentOrbView(context);
         header.addView(orb, Ui.lp(Ui.dp(context, 44), Ui.dp(context, 44)));
 
@@ -182,6 +181,13 @@ public final class AgentPanel extends FrameLayout {
         hp.leftMargin = Ui.dp(context, 14);
         hp.rightMargin = Ui.dp(context, 14);
         hp.topMargin = Ui.dp(context, 11);
+        AgentHeaderFog fog = new AgentHeaderFog(agentStars, transcript);
+        addView(fog, Ui.frame(-1, Ui.dp(context, 105), Gravity.TOP));
+        scroll.setOnScrollChangeListener((View view, int x, int y, int oldX, int oldY) -> {
+            if (!followLatest && y > oldY && distanceFromLatest() <= Ui.dp(getContext(), 10)) followLatest = true;
+            updateLatestJumpVisibility();
+            fog.invalidate();
+        });
         addView(header, hp);
 
         bottomDock = Ui.column(context);
@@ -194,7 +200,10 @@ public final class AgentPanel extends FrameLayout {
         LinearLayout composer = Ui.row(context);
         composer.setGravity(Gravity.CENTER_VERTICAL);
         composer.setPadding(Ui.dp(context, 6), Ui.dp(context, 5), Ui.dp(context, 5), Ui.dp(context, 5));
-        composer.setBackground(Ui.functionalGlass(28, context));
+        composer.setBackground(android.os.Build.VERSION.SDK_INT >= 33 && !Ui.isReducedTransparency()
+                ? new LabLiquidGlassDrawable(composer, 28f, agentStars, null, transcript,
+                    null, null, LabLiquidGlassDrawable.presetValues(0))
+                : Ui.labOpticalGlass(28, Ui.CYAN, context));
         input = new EditText(context);
         input.setSingleLine(false);
         input.setMaxLines(4);
@@ -202,7 +211,7 @@ public final class AgentPanel extends FrameLayout {
         input.setMaxHeight(Ui.dp(context, 112));
         input.setTextColor(Ui.TEXT);
         input.setHintTextColor(Ui.DIM);
-        input.setHint("Message Lunaxy Agent…");
+        input.setHint("给 Lunaxy Agent 发消息");
         input.setTextSize(14.5f);
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setPadding(Ui.dp(context, 10), Ui.dp(context, 7), Ui.dp(context, 7), Ui.dp(context, 7));
@@ -360,6 +369,17 @@ public final class AgentPanel extends FrameLayout {
     }
 
     public void setInputText(String text) { input.setText(text == null ? "" : text); input.setSelection(input.length()); }
+
+    public void matchHomeStarfield(int accent, float speed) {
+        agentStars.setBackgroundColor(Ui.BG);
+        agentStars.setAccentColor(accent);
+        agentStars.setMotionSpeedMultiplier(speed);
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (changedView == this && agentStars != null) agentStars.setVisibility(visibility);
+    }
     public String inputText() { return input.getText() == null ? "" : input.getText().toString(); }
 
     public void focusInput() {
