@@ -43,6 +43,12 @@ public final class LabLiquidGlassDrawable extends Drawable {
     public static final String[] PRESET_NOTES={"现有清透折射，薄高光","Lab 2 风格，较宽光边","轻微柔化背景文字","中度雾化，保留光学边缘","强雾化与更高染色","深色染色，低反光","冷蓝色调与晶体光边"};
     // These are parameter presets of the same renderer, not independent material engines.
     public static void applyPreset(Context c,int preset) {
+        float[] v=presetValues(preset);
+        android.content.SharedPreferences.Editor e=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit();
+        for(int i=0;i<KEYS.length;i++)e.putFloat(KEYS[i],v[i]);
+        e.apply();
+    }
+    public static float[] presetValues(int preset) {
         float[] v=DEFAULT.clone();
         switch(preset) {
             case 1:v[4]=.52f;v[6]=12f;v[7]=.14f;v[14]=.24f;break;
@@ -52,9 +58,7 @@ public final class LabLiquidGlassDrawable extends Drawable {
             case 5:v[15]=4f;v[5]=.37f;v[11]=.08f;v[4]=.20f;v[7]=.04f;break;
             case 6:v[15]=3f;v[10]=202f;v[11]=.68f;v[5]=.24f;v[4]=.42f;v[6]=3.2f;break;
         }
-        android.content.SharedPreferences.Editor e=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit();
-        for(int i=0;i<KEYS.length;i++)e.putFloat(KEYS[i],v[i]);
-        e.apply();
+        return v;
     }
 
     // Pixel coordinates in a padded local render node. The straight sides have nonzero
@@ -136,6 +140,9 @@ public final class LabLiquidGlassDrawable extends Drawable {
     private final StarfieldView stars;
     private final View radioWall;
     private final LabBackdropFrame page;
+    private final LabBackdropFrame fullPlayer;
+    private final View dimLayer;
+    private final float[] localPreset;
     private final float radiusDp;
     private final int[] ownerXY=new int[2],sourceXY=new int[2];
     private final float[] current=new float[KEYS.length],last=new float[KEYS.length];
@@ -146,7 +153,14 @@ public final class LabLiquidGlassDrawable extends Drawable {
     private int alpha=255;
 
     public LabLiquidGlassDrawable(View owner,float radiusDp,StarfieldView stars,View radioWall,LabBackdropFrame page) {
+        this(owner,radiusDp,stars,radioWall,page,null,null,null);
+    }
+    /** A sheet owns its preset; it never writes to the global glass preference store. */
+    public LabLiquidGlassDrawable(View owner,float radiusDp,StarfieldView stars,View radioWall,LabBackdropFrame page,
+                                  LabBackdropFrame fullPlayer,View dimLayer,float[] localPreset) {
         this.owner=owner;this.radiusDp=radiusDp;this.stars=stars;this.radioWall=radioWall;this.page=page;
+        this.fullPlayer=fullPlayer;this.dimLayer=dimLayer;
+        this.localPreset=localPreset==null?null:localPreset.clone();
     }
     @Override public void draw(Canvas canvas) {
         Rect b=getBounds();
@@ -157,7 +171,7 @@ public final class LabLiquidGlassDrawable extends Drawable {
         try {
             if (lens==null) { lens=new RenderNode("Lab optical crop"); shader=new RuntimeShader(AGSL); }
             float d=owner.getResources().getDisplayMetrics().density;
-            for(int i=0;i<KEYS.length;i++) current[i]=option(owner.getContext(),i);
+            for(int i=0;i<KEYS.length;i++) current[i]=localPreset==null?option(owner.getContext(),i):localPreset[i];
             // Pad for all refracted samples, including those just outside the physical shape.
             // Extra padding for the pre-refraction blur kernel; avoid edge smearing.
             int pad=(int)Math.ceil((current[2]*1.8f*(1f+.02f*current[3])+3f+current[15]*2.5f)*d);
@@ -172,6 +186,15 @@ public final class LabLiquidGlassDrawable extends Drawable {
                 drawSource(rec,stars,0);
                 drawSource(rec,radioWall,1);
                 drawSource(rec,page,2);
+                // The full player is a sibling of the modal, not its ancestor. Capture only
+                // the player content, never the modal or its children.
+                if(fullPlayer!=null&&fullPlayer.isShown()&&fullPlayer.getAlpha()>0f)
+                    drawSource(rec,fullPlayer,3);
+                if(dimLayer!=null && dimLayer.getBackground() instanceof android.graphics.drawable.ColorDrawable) {
+                    int color=((android.graphics.drawable.ColorDrawable)dimLayer.getBackground()).getColor();
+                    int opacity=Math.round(android.graphics.Color.alpha(color)*dimLayer.getAlpha());
+                    rec.drawColor((color&0x00ffffff)|(opacity<<24));
+                }
             } finally { lens.endRecording(); }
 
             boolean light=Ui.isLightAppearance();
@@ -230,7 +253,10 @@ public final class LabLiquidGlassDrawable extends Drawable {
         if(v.getAlpha()<.999f) c.saveLayerAlpha(0,0,v.getWidth(),v.getHeight(),Math.round(255*v.getAlpha()));
         if(kind==0) ((StarfieldView)v).drawLabCapturedFrame(c);
         else if(kind==2) ((LabBackdropFrame)v).drawCaptured(c);
-        else if(v.getBackground()!=null) v.getBackground().draw(c);
+        else if(kind==3) {
+            if(v.getBackground()!=null)v.getBackground().draw(c);
+            ((LabBackdropFrame)v).drawCaptured(c);
+        } else if(v.getBackground()!=null) v.getBackground().draw(c);
         c.restoreToCount(s);
     }
     private void fallback(Canvas c,Rect b) {

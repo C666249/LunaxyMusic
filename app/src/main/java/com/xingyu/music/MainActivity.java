@@ -3034,6 +3034,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (modalOverlay == null) return;
         modalOverlay.animate().alpha(0f).setDuration(SpringMotion.fadeDuration()).withEndAction(() -> {
             modalOverlay.removeAllViews();
+            setQueuePlayerCapture(false);
             modalOverlay.setVisibility(View.GONE);
             modalOverlay.setAlpha(1f);
             restoreSoftInputMode();
@@ -3050,6 +3051,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (modalOverlay == null) return;
         modalOverlay.animate().cancel();
         modalOverlay.removeAllViews();
+        setQueuePlayerCapture(false);
         modalOverlay.setAlpha(1f);
         modalOverlay.setVisibility(View.GONE);
         restoreSoftInputMode();
@@ -3152,6 +3154,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void presentModal(View card) {
+        setQueuePlayerCapture(false);
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.bringToFront();
@@ -3176,6 +3179,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void presentFractionModal(View card, float fraction, boolean growFromBottom) {
+        setQueuePlayerCapture(false);
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.bringToFront();
@@ -13676,6 +13680,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
     }
 
+    private void setQueuePlayerCapture(boolean enabled) {
+        if(playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame)
+            ((com.xingyu.music.ui.LabBackdropFrame)playerOverlay).setRecordingEnabled(enabled);
+    }
+
     private void showPlaybackQueue() {
         if (playback == null) { toast("播放器正在连接"); return; }
         List<Song> initial = playback.queueSnapshot();
@@ -13683,7 +13692,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         LinearLayout card = Ui.column(this);
         card.setPadding(Ui.dp(this, 18), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 14));
-        card.setBackground(Ui.labOpticalGlass(25, nowAccent, this));
+        if(Build.VERSION.SDK_INT>=33 && pageHost instanceof com.xingyu.music.ui.LabBackdropFrame) {
+            card.setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(card,25f,stars,
+                    privateRadioDiscoveryBackdrop,(com.xingyu.music.ui.LabBackdropFrame)pageHost,
+                    playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame
+                        ? (com.xingyu.music.ui.LabBackdropFrame)playerOverlay : null,
+                    modalOverlay,com.xingyu.music.ui.LabLiquidGlassDrawable.presetValues(2)));
+        } else card.setBackground(Ui.functionalGlass(25,this));
         card.setElevation(Ui.dp(this, 10));
 
         View handle = new View(this);
@@ -13765,6 +13780,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         card.addView(list, lp);
 
         presentFractionModal(card, .50f, true);
+        setQueuePlayerCapture(true);
         list.post(() -> {
             if (playback == null || adapter.getCount() == 0) return;
             int current = Math.max(0, Math.min(playback.currentQueueIndex(), adapter.getCount() - 1));
@@ -16353,7 +16369,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void buildNowPlaying() {
-        playerOverlay = new FrameLayout(this);
+        playerOverlay = new com.xingyu.music.ui.LabBackdropFrame(this);
+        ((com.xingyu.music.ui.LabBackdropFrame)playerOverlay).setRecordingEnabled(false);
         playerOverlay.setBackgroundColor(Ui.BG);
         appRoot.addView(playerOverlay, Ui.frame(-1, -1, Gravity.FILL));
 

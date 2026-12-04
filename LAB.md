@@ -15,3 +15,6 @@ The branch-only CI compiles, verifies signer pin and publishes immutable version
 
 ## Lab 4 — independent frosted backdrop and seven presets
 140-lab.4 / 140204. Frost radius 0–24dp (default 0) uses GPU blur before AGSL refraction, with expanded crop padding; highlights and foreground children are not blurred. Existing Lab3 preferences remain; new parameter defaults to zero. Seven presets share one physical lens renderer: clear liquid, classic thick rim, light haze, frosted crystal, matte acrylic, smoke crystal and ice blue. Each editable independently. No claim of material parity with real acrylic or device performance; test strong haze on device. Fixed signing still requires dedicated Secrets provisioning.
+
+## Lab 5 — queue light-frost liquid glass
+140-lab.5 / 140205. Queue sheet only uses the original light-haze preset (5dp GPU blur before AGSL, 20dp optical thickness, 1.40 IOR, 28dp travel, 2.4dp rim, 12% tint). No global glass preference write. Same renderer as Lab4. Home backdrop plus optional actual full-player display list and modal dim tone; no capture of sheet contents. Full-player capture enabled only for queue, disabled on dismiss or other modal. Queue list/selection/reorder/delete/mode and sheet motion preserved. Fixed Lab signing still must be configured; isolated preview has no auto-updater. Device performance and actual appearance pending.

@@ -10,9 +10,16 @@ import android.widget.FrameLayout;
  * Never draws a glass surface into its own backdrop. */
 public final class LabBackdropFrame extends FrameLayout {
     private RenderNode captured;
+    private boolean recordingEnabled=true;
     public LabBackdropFrame(Context context) { super(context); }
+    public void setRecordingEnabled(boolean enabled) {
+        if(recordingEnabled==enabled)return;
+        recordingEnabled=enabled;
+        if(!enabled && captured!=null){captured.discardDisplayList();captured=null;}
+        invalidate();
+    }
     @Override protected void dispatchDraw(Canvas canvas) {
-        if (Build.VERSION.SDK_INT < 33 || !canvas.isHardwareAccelerated()
+        if (!recordingEnabled || Build.VERSION.SDK_INT < 33 || !canvas.isHardwareAccelerated()
                 || getWidth() <= 0 || getHeight() <= 0) {
             super.dispatchDraw(canvas);
             return;

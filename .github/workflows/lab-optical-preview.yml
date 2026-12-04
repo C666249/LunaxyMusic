@@ -23,6 +23,7 @@ jobs:
           python3 tests/Lab2GlassContractTest.py
           python3 tests/Lab3ContractTest.py
           python3 tests/Lab4GlassContractTest.py
+          python3 tests/Lab5QueueGlassContractTest.py
           python3 tests/PlaybackChainLockTest.py
           python3 tests/AgentArchitecturePolicyTest.py
       - name: Isolate visual preview from Stable and regular Lab
@@ -32,8 +33,8 @@ jobs:
           p=Path('app/build.gradle.kts')
           s=p.read_text()
           assert 'applicationId = "com.xingyu.music.lab"' in s
-          assert 'versionName = "140-lab.4"' in s
-          p.write_text(s.replace('applicationId = "com.xingyu.music.lab"', 'applicationId = "com.xingyu.music.lab.preview"').replace('versionName = "140-lab.4"', 'versionName = "140-lab.4-preview"'))
+          assert 'versionName = "140-lab.5"' in s
+          p.write_text(s.replace('applicationId = "com.xingyu.music.lab"', 'applicationId = "com.xingyu.music.lab.preview"').replace('versionName = "140-lab.5"', 'versionName = "140-lab.5-preview"'))
           p=Path('app/src/main/res/values/strings.xml')
           s=p.read_text()
           assert '>Lunaxy Lab<' in s
@@ -61,16 +62,16 @@ jobs:
           set -euo pipefail
           APK=app/build/outputs/apk/debug/app-debug.apk
           mkdir -p deliver
-          cp "$APK" deliver/LunaxyMusic-V140-Lab4-Preview.apk
+          cp "$APK" deliver/LunaxyMusic-V140-Lab5-Preview.apk
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" > deliver/manifest.txt
           grep -F "name='com.xingyu.music.lab.preview'" deliver/manifest.txt
-          grep -F "versionName='140-lab.4-preview'" deliver/manifest.txt
+          grep -F "versionName='140-lab.5-preview'" deliver/manifest.txt
           grep -F "application-label:'Lunaxy Lab Preview'" deliver/manifest.txt
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" > deliver/signer.txt
-          cd deliver && sha256sum LunaxyMusic-V140-Lab4-Preview.apk > LunaxyMusic-V140-Lab4-Preview.apk.sha256
+          cd deliver && sha256sum LunaxyMusic-V140-Lab5-Preview.apk > LunaxyMusic-V140-Lab5-Preview.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: Lunaxy-Lab4-Optical-Preview-APK
+          name: Lunaxy-Lab5-Optical-Preview-APK
           path: deliver/*
           if-no-files-found: error
           retention-days: 30
