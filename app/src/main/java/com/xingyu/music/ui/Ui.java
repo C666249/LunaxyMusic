@@ -175,6 +175,25 @@ public final class Ui {
         return stroke(Color.argb(a, Color.red(SURFACE), Color.green(SURFACE), Color.blue(SURFACE)), radius, border, c);
     }
 
+    /**
+     * LAB optical material: translucent tint, directional highlight and edge.
+     * No background sampling/refraction claim; retains a solid accessibility fallback.
+     */
+    public static GradientDrawable labOpticalGlass(float radius, int accent, Context c) {
+        if (REDUCED_TRANSPARENCY) return functionalGlass(radius, c);
+        int neutral = mix(SURFACE, accent, LIGHT_APPEARANCE ? .055f : .085f);
+        int top = mix(neutral, Color.WHITE, LIGHT_APPEARANCE ? .35f : .15f);
+        int mid = mix(neutral, Color.WHITE, LIGHT_APPEARANCE ? .10f : .025f);
+        int bottom = mix(neutral, accent, .09f);
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{
+                withAlpha(top, LIGHT_APPEARANCE ? 244 : 226),
+                withAlpha(mid, LIGHT_APPEARANCE ? 231 : 196),
+                withAlpha(bottom, LIGHT_APPEARANCE ? 242 : 218)});
+        d.setCornerRadius(dp(c, radius));
+        d.setStroke(dp(c, 1), LIGHT_APPEARANCE ? Color.argb(72, 255,255,255) : Color.argb(92, 229,235,250));
+        return d;
+    }
+
     /** Temporary interaction layer: sheets/popovers get the strongest separation. */
     public static GradientDrawable transientGlass(float radius, Context c) {
         int a = REDUCED_TRANSPARENCY ? 255 : (LIGHT_APPEARANCE ? 253 : 247);

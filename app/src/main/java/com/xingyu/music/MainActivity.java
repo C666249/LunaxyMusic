@@ -430,6 +430,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private View activePlayerHeroSource;
     private boolean miniMorphGeometryReady;
     private float miniMorphDx, miniMorphDy, miniMorphStartScale;
+    private boolean labTitleGeometryReady;
+    private float labTitleDx, labTitleDy;
     private final WeakHashMap<View, FluidTrackHaloDrawable> playbackRowHalos = new WeakHashMap<>();
     private ValueAnimator playlistLocateAnimator;
     private ScrollView activePlaylistScroll;
@@ -1583,8 +1585,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             playerStars2D.setAccentColor(resolvedStarfieldColor());
             playerStars2D.invalidate();
         }
-        if (navHost != null) navHost.setBackground(Ui.functionalGlass(30, this));
-        if (miniBar != null) miniBar.setBackground(Ui.functionalGlass(21, this));
+        if (navHost != null) navHost.setBackground(Ui.labOpticalGlass(30, nowAccent, this));
+        if (miniBar != null) miniBar.setBackground(Ui.labOpticalGlass(21, nowAccent, this));
         if (miniTitle != null) miniTitle.setTextColor(Ui.TEXT);
         if (miniArtist != null) miniArtist.setTextColor(Ui.DIM);
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
@@ -1685,7 +1687,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void buildNav() {
         navHost = new FrameLayout(this);
         navHost.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 5));
-        navHost.setBackground(Ui.functionalGlass(30, this));
+        navHost.setBackground(Ui.labOpticalGlass(30, nowAccent, this));
         navHost.setElevation(Ui.dp(this, 8));
 
         navSelectionPill = new View(this);
@@ -1881,7 +1883,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         if (agentNavLabel != null) agentNavLabel.setTextColor(Ui.TEXT);
         if (agentNavOrb != null && agentNavOrb.phase() != AgentOrbView.Phase.LISTENING) agentNavOrb.setPhase(AgentOrbView.Phase.IDLE);
-        if (navHost != null) navHost.setBackground(Ui.functionalGlass(30, this));
+        if (navHost != null) navHost.setBackground(Ui.labOpticalGlass(30, nowAccent, this));
         navBar.post(this::animateNavSelectionPill);
     }
 
@@ -1984,7 +1986,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void buildMiniPlayer() {
         miniBar = new FrameLayout(this);
         miniBar.setVisibility(View.GONE);
-        miniBar.setBackground(Ui.functionalGlass(21, this));
+        miniBar.setBackground(Ui.labOpticalGlass(21, nowAccent, this));
         miniBar.setElevation(Ui.dp(this, 8));
         miniBar.setClickable(true);
         Ui.applyRipple(miniBar, Color.argb(30, 255, 255, 255));
@@ -8588,8 +8590,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
             tabView.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             tabView.setAlpha(selected ? 1f : .82f);
         }
-        if (activeSearchTabs != null && activeSearchTabs.getTag() instanceof View)
-            activeSearchTabs.post(() -> positionSearchTabIndicator(activeSearchTabs, (View) activeSearchTabs.getTag(), searchResultMode, false));
+        if (activeSearchTabs != null && activeSearchTabs.getTag() instanceof View) {
+            FrameLayout stableTabs = activeSearchTabs;
+            View ink = (View)stableTabs.getTag();
+            stableTabs.post(() -> {
+                if (stableTabs != activeSearchTabs) return;
+                if (!(ink.getTag() instanceof ValueAnimator) || !((ValueAnimator)ink.getTag()).isRunning())
+                    positionSearchTabIndicator(stableTabs, ink, searchResultMode, false);
+            });
+        }
     }
 
     private FrameLayout searchResultModeTabs(LinearLayout holder) {
@@ -8644,7 +8653,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void animateSearchResultModeSwitch(FrameLayout tabs, TextView[] tabViews, LinearLayout holder, int targetMode) {
-        if (targetMode < 0 || targetMode > 2 || targetMode == searchResultMode || tabs == null) return;
+        if (targetMode < 0 || targetMode > 2 || tabs == null) return;
+        View currentInk = tabs.getTag() instanceof View ? (View) tabs.getTag() : null;
+        boolean inFlight = currentInk != null && currentInk.getTag() instanceof ValueAnimator
+                && ((ValueAnimator)currentInk.getTag()).isRunning();
+        if (targetMode == searchResultMode && !inFlight) return;
         if (targetMode == 2 && !lyricSearchStarted && lastQuery != null && !lastQuery.trim().isEmpty())
             startLyricSearchOnDemand(lastQuery, searchRequestToken, holder);
         View indicator = tabs.getTag() instanceof View ? (View) tabs.getTag() : null;
@@ -8676,7 +8689,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             searchResultMode = targetMode;
             renderSearchResults(holder);
             animateSearchResultContent(holder, direction);
-        }, 255L);
+        }, SpringMotion.isReducedMotion() ? 0L : 440L);
     }
 
     private void positionSearchTabIndicator(FrameLayout tabs, View indicator, int mode, boolean animate) {
@@ -8693,19 +8706,40 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return;
         }
 
-        // One continuous motion: glide to the next third while the underline subtly stretches,
-        // then settles back to its compact width at the destination.
-        final float startX = indicator.getTranslationX();
+        if (SpringMotion.isReducedMotion()) {
+            indicator.setTranslationX(targetX); indicator.setScaleX(1f); indicator.setTag(null);
+            return;
+        }
+        // FMV-inspired dual edge spring: the leading and trailing edges carry different
+        // response times. Retarget from the live presentation; never queue a tween.
+        final float w = Math.max(1f, indicator.getLayoutParams().width);
+        final float center = indicator.getTranslationX() + w * .5f;
+        final float half = w * indicator.getScaleX() * .5f;
+        final float left = center - half, right = center + half;
+        final boolean forward = targetX + w * .5f >= center;
         ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
-        motion.setDuration(245L);
-        motion.setInterpolator(new DecelerateInterpolator(1.45f));
+        motion.setDuration(420L);
+        motion.setInterpolator(new android.view.animation.LinearInterpolator());
         motion.addUpdateListener(a -> {
-            float t = (float) a.getAnimatedValue();
-            indicator.setTranslationX(startX + (targetX - startX) * t);
-            indicator.setScaleX(1f + .24f * (float) Math.sin(Math.PI * t));
+            float t = (float)a.getAnimatedValue();
+            float lead = labInkSpring(t, 8.0f, 12.5f);
+            float trail = labInkSpring(t, 6.2f, 8.4f);
+            float l = left + (targetX - left) * (forward ? trail : lead);
+            float r = right + (targetX + w - right) * (forward ? lead : trail);
+            indicator.setScaleX(Math.max(.45f, (r - l) / w));
+            indicator.setTranslationX((l + r - w) * .5f);
         });
         indicator.setTag(motion);
         motion.start();
+    }
+
+    private static float labInkSpring(float t, float damping, float frequency) {
+        if (t >= 1f) return 1f;
+        double x = 1.0 - Math.exp(-damping*t) * (Math.cos(frequency*t)
+                + damping/frequency*Math.sin(frequency*t));
+        // The carrier settles exactly at its destination on the final frame.
+        float tail = Math.max(0f, (t-.80f)/.20f);
+        return (float)(x+(1.0-x)*tail);
     }
 
     private void animateSearchResultContent(LinearLayout holder, int direction) {
@@ -13534,7 +13568,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         LinearLayout card = Ui.column(this);
         card.setPadding(Ui.dp(this, 18), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 14));
-        card.setBackground(Ui.transientGlass(25, this));
+        card.setBackground(Ui.labOpticalGlass(25, nowAccent, this));
         card.setElevation(Ui.dp(this, 10));
 
         View handle = new View(this);
@@ -15538,7 +15572,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (artworkFlip != null) artworkFlip.reset();
         playerOpenGeneration++;
         cancelPlayerOpenMotion();
-        miniMorphGeometryReady = false;
+        miniMorphGeometryReady = false; labTitleGeometryReady = false;
         trackSwipeGeneration++;
         trackSwipeAnimating = false;
         trackSwipeAdoptionStarted = false;
@@ -15615,7 +15649,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             int action = e.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 miniPlayerDownX = e.getRawX(); miniPlayerDownY = e.getRawY();
-                miniMorphGeometryReady = false;
+                miniMorphGeometryReady = false; labTitleGeometryReady = false;
                 miniPlayerMorphDragging = false;
                 if (miniPlayerVelocity != null) miniPlayerVelocity.recycle();
                 miniPlayerVelocity = VelocityTracker.obtain(); miniPlayerVelocity.addMovement(e);
@@ -15673,6 +15707,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
             miniMorphGeometryReady = true;
             miniBar.animate().cancel();
         }
+        // Measure the untransformed title anchors once, before moving the mini bar.
+        // The old per-frame getLocationOnScreen(nowTitle) fed its own translation back.
+        if (!labTitleGeometryReady && nowTitle != null && miniTitle != null
+                && nowTitle.getWidth() > 0 && miniTitle.getWidth() > 0
+                && nowTitle.getParent() instanceof View) {
+            int[] srcTitle = new int[2], parentTitle = new int[2];
+            View titleParent = (View) nowTitle.getParent();
+            miniTitle.getLocationOnScreen(srcTitle);
+            titleParent.getLocationOnScreen(parentTitle);
+            labTitleDx = srcTitle[0] - (parentTitle[0] + nowTitle.getLeft() - titleParent.getScrollX());
+            labTitleDy = srcTitle[1] - (parentTitle[1] + nowTitle.getTop() - titleParent.getScrollY());
+            labTitleGeometryReady = true;
+        }
         playerOverlay.setVisibility(View.VISIBLE);
         playerOverlay.setAlpha(Math.min(1f, p * 1.10f));
         miniBar.setTranslationY(-Ui.dp(this, 28f) * p);
@@ -15689,10 +15736,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
             nowVinyl.setTranslationY(miniMorphDy * (1f - p));
             nowVinyl.setAlpha(Math.min(1f, .16f + p * 1.05f));
         }
-        if (nowTitle != null && miniTitle != null && nowTitle.getWidth() > 0) {
-            int[] src = new int[2], dst = new int[2]; miniTitle.getLocationOnScreen(src); nowTitle.getLocationOnScreen(dst);
-            nowTitle.setTranslationX((src[0] - dst[0]) * (1f - p));
-            nowTitle.setTranslationY((src[1] - dst[1]) * (1f - p));
+        if (nowTitle != null && labTitleGeometryReady) {
+            nowTitle.setTranslationX(labTitleDx * (1f - p));
+            nowTitle.setTranslationY(labTitleDy * (1f - p));
             nowTitle.setScaleX(.72f + .28f * p); nowTitle.setScaleY(.72f + .28f * p);
             nowTitle.setAlpha(p);
         }

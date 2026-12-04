@@ -1,0 +1,7 @@
+# Lunaxy Lab 1 — experimental ONLY
+
+Baseline: user supplied V140 Stable import commit 9e6dc267f48cc128f000385e4a4b3a6da04f30a7; authoritative long-term stable remains V140 (140-stable / 1402 / com.xingyu.music). Never merge Lab into main automatically or distribute as Stable.
+Lab branch: lab; applicationId com.xingyu.music.lab; versionName 140-lab.1; versionCode 140201; label Lunaxy Lab. Private app data isolated by application ID; Android backup disabled. Namespace stays unchanged for internal classes.
+Motion changes: native dual-edge damped search indicator with interruption and reduced-motion fallback; correct title-anchor feedback in mini/full player; tinted optical gradient on dock, mini player and queue sheet. Glass is an optical prototype, not true backdrop refraction or a verified PC shader port. Playback chain lock retained; no wake/audio/data refactor. FMV references: native Hero Continuity, spring-underlining concept, Lume optical material.
+Not yet implemented: native cross-flight queue shared proxy, true PC glass renderer, liquid volume controls. No device testing claimed.
+Build: Android Studio or lab-only Actions, artifact name LunaxyMusic-V140-Lab1-APK. CI debug signing is test-only. Cache restores dedicated debug keystore while available; cache eviction can change signer. For long-lived upgrades configure separate durable Lab signing before relying on installed test data; never reuse production signing key.

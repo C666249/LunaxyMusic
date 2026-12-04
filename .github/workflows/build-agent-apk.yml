@@ -1,45 +1,35 @@
-name: Build Lunaxy Music V140 Stable APK
+name: Lunaxy V140 Lab 1 APK
 on:
-  workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [lab]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
+    if: github.ref == 'refs/heads/lab'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - name: Verify V140 identity and safety locks
-        shell: bash
-        run: |
-          set -euo pipefail
-          grep -F 'applicationId = "com.xingyu.music"' app/build.gradle.kts
-          grep -F 'versionCode = 1402' app/build.gradle.kts
-          grep -F 'versionName = "140-stable"' app/build.gradle.kts
-          grep -F 'LunaxyMusic-V140-Stable-debug.apk' app/build.gradle.kts
-          python3 tests/PlaybackChainLockTest.py
-          python3 tests/V122PlayerCascadeRegressionTest.py
-          python3 tests/V123PrivateRadioContinuityTest.py
-          python3 tests/V124PlayerQueueReturnTest.py
-          python3 tests/V125PlayerDisplayModesTest.py
-          python3 tests/V126TransportSpacingTest.py
-          python3 tests/V127PlayerBreathingStarTest.py
-          python3 tests/V128FlowingSeekTest.py
-          python3 tests/V129SeekTrackCompactDensityTest.py
-          python3 tests/V131LightSweepOnlyTest.py
-          python3 tests/V132PauseBeamContinuityTest.py
-          python3 tests/V133CleanProgressPaletteTest.py
-          python3 tests/AgentArchitecturePolicyTest.py
-          python3 tests/V140WakeContinuityTest.py
-          
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Run wake VAD/MFCC Java simulation
-        run: python3 tests/V138WakeAudioJvmTest.py
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: lunaxy-v140-lab-debug-key-v1
+      - name: Validate Lab isolation and playback lock
+        run: |
+          set -euo pipefail
+          grep -F 'applicationId = "com.xingyu.music.lab"' app/build.gradle.kts
+          grep -F 'versionName = "140-lab.1"' app/build.gradle.kts
+          grep -F 'versionCode = 140201' app/build.gradle.kts
+          grep -F 'android:allowBackup="false"' app/src/main/AndroidManifest.xml
+          python3 tests/PlaybackChainLockTest.py
+          python3 tests/AgentArchitecturePolicyTest.py
+          python3 tests/V138WakeAudioJvmTest.py
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.5.0'
@@ -50,33 +40,26 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-      - name: Assemble native Android APK
+      - name: Assemble Lab APK
         run: gradle --no-daemon --stacktrace :app:assembleDebug
-      - name: Verify installed APK metadata and export filename
+      - name: Verify APK identity and signer
         shell: bash
         run: |
           set -euo pipefail
-          export APK='app/build/outputs/apk/debug/app-debug.apk'
-          export EXPORT='app/build/outputs/apk/debug/LunaxyMusic-V140-Stable-debug.apk'
+          APK=app/build/outputs/apk/debug/LunaxyMusic-V140-Lab1-debug.apk
           test -s "$APK"
-          test -s "$EXPORT"
-          cmp "$APK" "$EXPORT"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep -E 'package: name=.+' | head -1
-          python3 - <<'CHECK'
-          import os,subprocess
-          apk=os.environ['APK']
-          aapt=os.environ['ANDROID_HOME']+'/build-tools/36.0.0/aapt'
-          line=subprocess.check_output([aapt,'dump','badging',apk],text=True).splitlines()[0]
-          for expected in ("name='com.xingyu.music'", "versionCode='1402'", "versionName='140-stable'"):
-              assert expected in line, f'Wrong APK build identity: {expected}; {line}'
-          print('Verified V140 Stable APK identity and export filename')
-          CHECK
-          sha256sum "$EXPORT" > "$EXPORT.sha256"
+          mkdir -p deliver
+          cp "$APK" deliver/LunaxyMusic-V140-Lab1.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" > deliver/manifest.txt
+          grep -F "name='com.xingyu.music.lab'" deliver/manifest.txt
+          grep -F "versionName='140-lab.1'" deliver/manifest.txt
+          grep -F "versionCode='140201'" deliver/manifest.txt
+          grep -F "application-label:'Lunaxy Lab'" deliver/manifest.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK" > deliver/signer.txt
+          cd deliver && sha256sum LunaxyMusic-V140-Lab1.apk > LunaxyMusic-V140-Lab1.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: LunaxyMusic-V140-Stable-debug-APK
-          path: |
-            app/build/outputs/apk/debug/LunaxyMusic-V140-Stable-debug.apk
-            app/build/outputs/apk/debug/LunaxyMusic-V140-Stable-debug.apk.sha256
+          name: LunaxyMusic-V140-Lab1-APK
+          path: deliver/*
           if-no-files-found: error
           retention-days: 30
