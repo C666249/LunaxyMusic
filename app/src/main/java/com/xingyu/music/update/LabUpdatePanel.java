@@ -66,7 +66,7 @@ final class LabUpdatePanel {
         TextView button = Ui.text(host, label, 13f, color, true);
         button.setGravity(Gravity.CENTER);
         button.setPadding(Ui.dp(host, 14), 0, Ui.dp(host, 14), 0);
-        button.setBackground(Ui.tintedGlass(color, 16f, host));
+        host.applyStudioLightFrost(button, 16f, true);
         button.setFocusable(true);
         Ui.applyRipple(button, color);
         button.setOnClickListener(v -> { dismiss(); if (action != null) action.run(); });

@@ -6,7 +6,7 @@ glass = (root / "ui/LabLiquidGlassDrawable.java").read_text(encoding="utf-8")
 flight = (root / "ui/PlayerSurfaceMorphView.java").read_text(encoding="utf-8")
 updater = (root / "update/LabUpdater.java").read_text(encoding="utf-8")
 assert 'MINI_PLAYER("mini.")' in glass and 'RECOMMENDATIONS("recommendations.")' in glass
-assert 'if (!prefs.contains(key)) edit.putFloat(key, prefs.getFloat(KEYS[i], frost[i]));' in glass
+assert 'if (!prefs.contains(key)) edit.putFloat(key, prefs.getFloat(KEYS[i], DEFAULT[i]));' in glass
 assert 'option(owner.getContext(),surface,i)' in glass
 assert 'setOption(MainActivity.this,surface,index,next)' in activity
 assert 'Surface.RECOMMENDATIONS' in activity and 'Surface.MINI_PLAYER' in flight

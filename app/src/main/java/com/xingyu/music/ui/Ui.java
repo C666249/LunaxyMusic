@@ -147,7 +147,9 @@ public final class Ui {
     }
 
     public static GradientDrawable stroke(int color, float radius, int strokeColor, Context c) {
-        return new FrostedGlassDrawable(c, radius, color, strokeColor);
+        GradientDrawable d = round(color, radius, c);
+        d.setStroke(dp(c, 1), strokeColor);
+        return d;
     }
 
     /** Theme-aware translucent surface retained for compatibility with older screens. */
@@ -215,8 +217,10 @@ public final class Ui {
     /** Flat premium primary action. Deliberately avoids the V15 purple-cyan AI gradient. */
     public static GradientDrawable primaryFill(int accent, float radius, Context c) {
         int fill = mix(accent, Color.WHITE, LIGHT_APPEARANCE ? .24f : .42f);
+        GradientDrawable d = round(fill, radius, c);
         int stroke = LIGHT_APPEARANCE ? withAlpha(mix(accent, TEXT, .22f), 48) : withAlpha(Color.WHITE, 42);
-        return stroke(fill, radius, stroke, c);
+        d.setStroke(dp(c, 1), stroke);
+        return d;
     }
 
     /** Compact split/segmented action container used for paired contextual controls. */
@@ -330,7 +334,7 @@ public final class Ui {
         b.setClickable(true);
         b.setFocusable(true);
         if (Color.alpha(bgColor) == 0) {
-            b.setBackground(glass(52, sizeDp / 2f, 28, c));
+            b.setBackgroundColor(Color.TRANSPARENT);
         } else {
             b.setBackground(stroke(bgColor, sizeDp / 2f, Color.argb(24, 255, 255, 255), c));
         }

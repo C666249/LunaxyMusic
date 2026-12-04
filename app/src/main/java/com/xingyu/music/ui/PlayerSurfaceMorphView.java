@@ -22,6 +22,7 @@ public final class PlayerSurfaceMorphView extends View {
     private final Path clip = new Path();
     private final Drawable glass;
     private float progress;
+    private boolean holdAtMini;
     private final float startRadiusPx;
 
     public PlayerSurfaceMorphView(Context context, StarfieldView stars, View radioBackdrop,
@@ -51,6 +52,10 @@ public final class PlayerSurfaceMorphView extends View {
         invalidate();
     }
 
+    public void holdGlassThroughLanding() {
+        holdAtMini = true;
+    }
+
     /** Crossfade only when every edge is within the local glass handoff distance. */
     public float miniHandoff(float fullProgress) {
         float travel = Math.max(Math.max(Math.abs(end.top - start.top), Math.abs(end.bottom - start.bottom)),
@@ -69,7 +74,7 @@ public final class PlayerSurfaceMorphView extends View {
                 lerp(start.right, end.right, p),
                 lerp(start.bottom, end.bottom, p)
         );
-        int opacity = Math.round(255f * (1f - miniHandoff(p)));
+        int opacity = holdAtMini ? 255 : Math.round(255f * (1f - miniHandoff(p)));
         if (opacity == 0) return;
         float radius = startRadiusPx * (1f - p);
         clip.reset();

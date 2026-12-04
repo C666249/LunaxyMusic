@@ -40,11 +40,10 @@ public final class LabLiquidGlassDrawable extends Drawable {
         android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if (prefs.contains("separate_surfaces")) return;
         android.content.SharedPreferences.Editor edit = prefs.edit();
-        float[] frost = presetValues(2);
         for (Surface surface : Surface.values()) {
             for (int i = 0; i < KEYS.length; i++) {
                 String key = surface.prefix + KEYS[i];
-                if (!prefs.contains(key)) edit.putFloat(key, prefs.getFloat(KEYS[i], frost[i]));
+                if (!prefs.contains(key)) edit.putFloat(key, prefs.getFloat(KEYS[i], DEFAULT[i]));
             }
         }
         edit.putBoolean("separate_surfaces", true).apply();
