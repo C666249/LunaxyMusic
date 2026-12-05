@@ -108,6 +108,7 @@ public final class AgentPanel extends FrameLayout {
     private final StarfieldView agentStars;
     private final LinearLayout header;
     private final AgentHeaderFog headerFog;
+    private final AgentHeaderFog bottomFog;
     private int topInset;
     private int bottomInset;
 
@@ -132,7 +133,7 @@ public final class AgentPanel extends FrameLayout {
             }
         };
         // Padding keeps reading positions clear while allowing older text to scroll behind the fog.
-        scroll.setClipToPadding(false);
+        scroll.setClipToPadding(true);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
         messages = Ui.column(context);
@@ -185,18 +186,20 @@ public final class AgentPanel extends FrameLayout {
         hp.leftMargin = Ui.dp(context, 14);
         hp.rightMargin = Ui.dp(context, 14);
         hp.topMargin = Ui.dp(context, 11);
-        headerFog = new AgentHeaderFog(agentStars, transcript);
+        headerFog = new AgentHeaderFog(agentStars, transcript, false);
+        bottomFog = new AgentHeaderFog(agentStars, transcript, true);
         addView(headerFog, Ui.frame(-1, Ui.dp(context, 105), Gravity.TOP));
         scroll.setOnScrollChangeListener((View view, int x, int y, int oldX, int oldY) -> {
             if (!followLatest && y > oldY && distanceFromLatest() <= Ui.dp(getContext(), 10)) followLatest = true;
             updateLatestJumpVisibility();
             headerFog.invalidate();
+            if (bottomFog != null) bottomFog.invalidate();
         });
         addView(header, hp);
 
         bottomDock = Ui.column(context);
         bottomDock.setClipChildren(false);
-        bottomDock.setBackground(new AgentDockScrimDrawable(AppearanceSystem.isLight()));
+        addView(bottomFog, Ui.frame(-1, 0, Gravity.BOTTOM));
         bottomDock.setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 14), Ui.dp(context, 11));
         suggestions = suggestionStrip(context);
         bottomDock.addView(suggestions, Ui.lp(-1, Ui.dp(context, 44)));
@@ -239,6 +242,14 @@ public final class AgentPanel extends FrameLayout {
 
         FrameLayout.LayoutParams bp = Ui.frame(-1, -2, Gravity.BOTTOM);
         addView(bottomDock, bp);
+        bottomDock.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            int height = b - t + Ui.dp(getContext(), 18);
+            if (bottomFog.getLayoutParams().height != height) {
+                bottomFog.getLayoutParams().height = height;
+                bottomFog.requestLayout();
+            }
+            syncKeyboardInset();
+        });
 
         latestJump = new AgentLatestJumpView(context);
         // Center the latest-message affordance above the composer. The 48dp touch
@@ -1010,16 +1021,21 @@ public final class AgentPanel extends FrameLayout {
         }
         if (Math.abs(bottomDock.getTranslationY() - targetY) > 1f) {
             bottomDock.animate().cancel();
-            if (SpringMotion.isReducedMotion()) bottomDock.setTranslationY(targetY);
-            else bottomDock.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
+            bottomFog.animate().cancel();
+            if (SpringMotion.isReducedMotion()) {
+                bottomDock.setTranslationY(targetY);
+                bottomFog.setTranslationY(targetY);
+            } else {
+                bottomDock.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
+                bottomFog.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
+            }
         }
         // The latest-message affordance stays a constant gap above the floating composer.
         latestJump.animate().cancel();
         if (SpringMotion.isReducedMotion()) latestJump.setTranslationY(targetY);
         else latestJump.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
-        int baseBottom = open ? Ui.dp(getContext(), 82) : Ui.dp(getContext(), 126);
         int paddingTop = topInset + Ui.dp(getContext(), 82);
-        int paddingBottom = bottomInset + baseBottom + Math.round(overlap);
+        int paddingBottom = bottomDock.getHeight() + Ui.dp(getContext(), 8) + Math.round(overlap);
         if (scroll.getPaddingTop() != paddingTop || scroll.getPaddingBottom() != paddingBottom)
             scroll.setPadding(0, paddingTop, 0, paddingBottom);
         if (followLatest) scheduleFollowLatest();

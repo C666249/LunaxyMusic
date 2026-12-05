@@ -610,6 +610,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private static final int REQ_LOCAL_AUDIO = 2108;
     private static final int REQ_EXPORT_PLAYLIST = 2109;
     private static final int REQ_IMPORT_LUNAXY_PLAYLIST = 2110;
+    private static final int REQ_PORTABLE_EXPORT = 2193;
+    private static final int REQ_PORTABLE_IMPORT = 2194;
+    private boolean portableBackupBusy;
     private static final int REQ_DESKTOP_LYRIC_NOTIFICATIONS = 2111;
     private static final int REQ_AGENT_AUDIO = 2112;
     private static final int REQ_PLAYER_WALLPAPER = 2113;
@@ -1260,6 +1263,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void continueAfterStartupScene() {
         if (startupContinuationStarted || isFinishing() || isDestroyed()) return;
         startupContinuationStarted = true;
+        String restoreStatus = com.xingyu.music.data.PortableBackup.consumeRestoreStatus(this);
+        if (!restoreStatus.isEmpty()) toast(restoreStatus);
         handleAgentLaunchIntent(getIntent());
         if (agentConfig != null && agentConfig.wakeEnabled() && agentMicGranted())
             main.postDelayed(this::startAgentWakeService, 920L);
@@ -2652,7 +2657,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         endpoint.setSingleLine(true); endpoint.setEllipsize(TextUtils.TruncateAt.END);
         heroText.addView(endpoint, Ui.lp(-1, Ui.dp(this, 25)));
         hero.addView(heroText, new LinearLayout.LayoutParams(0, Ui.dp(this, 58), 1f));
-        card.addView(hero, marginTop(12));
+        card.addView(hero, marginTop(8));
 
         FrameLayout providerTabs = new FrameLayout(this);
         LinearLayout providers = Ui.row(this);
@@ -2745,12 +2750,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (wake) stopAgentWakeService(); else startAgentWakeService();
             main.postDelayed(this::showAgentSettings, 260L);
         });
-        card.addView(wakeToggle, heightWithTop(54, 9));
+        TextView voiceHeading = Ui.text(this, "语音唤醒", 15f, Ui.TEXT, true);
+        card.addView(voiceHeading, heightWithTop(34, 16));
+        LinearLayout wakeRow = Ui.row(this);
+        wakeToggle.setText(wake ? "关闭后台唤醒" : "开启后台唤醒");
+        addAgentSettingAction(wakeRow, wakeToggle);
+        card.addView(wakeRow, heightWithTop(46, 3));
 
         // Required by Android for a visible wake card across other apps. User grants it in Settings.
         boolean overlayAllowed = Settings.canDrawOverlays(this);
         TextView overlayPermission = modalButton(overlayAllowed
-                ? "全局唤醒横幅  ·  已授权" : "授权全局唤醒横幅  ·  必须手动开启", overlayAllowed);
+                ? "悬浮窗已授权" : "授权悬浮窗", false);
         overlayPermission.setGravity(Gravity.CENTER_VERTICAL);
         overlayPermission.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         overlayPermission.setOnClickListener(v -> {
@@ -2765,7 +2775,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 toast("请允许 Lunaxy 显示在其他应用上层，然后返回即可");
             } catch (Exception error) { toast("无法打开悬浮窗设置，请在系统应用权限中手动开启"); }
         });
-        card.addView(overlayPermission, heightWithTop(54, 8));
+        addAgentSettingAction(wakeRow, overlayPermission);
 
         // Diagnostic only: proves Android overlay permission/layout independent of wake matching.
         TextView previewWake = modalButton("测试全局横幅显示  ·  不占麦克风", false);
@@ -2779,13 +2789,20 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 toast("仅测试横幅显示；不会触发唤醒或执行 Agent 指令");
             } catch (Exception e) { toast("测试横幅启动失败，请先开启后台唤醒"); }
         });
-        card.addView(previewWake, heightWithTop(50, 7));
+        LinearLayout diagnostics = Ui.row(this);
+        previewWake.setText("测试横幅");
+        addAgentSettingAction(diagnostics, previewWake);
 
-        TextView wakeWord = modalButton("自定义唤醒词  ·  " + agentConfig.wakeWord(), false);
+        TextView wakeWord = modalButton("唤醒词  ·  " + agentConfig.wakeWord(), false);
         wakeWord.setGravity(Gravity.CENTER_VERTICAL); wakeWord.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         wakeWord.setOnClickListener(v -> {
             dismissModalNow();
             showGlassInput("Agent 唤醒词", "例如：露娜希", false, "保存", value -> {
+                if (value == null || value.trim().length() < 2 || value.trim().length() > 24) {
+                    toast("唤醒词请输入 2–24 个字符");
+                    main.postDelayed(this::showAgentSettings, 200L);
+                    return;
+                }
                 String before = agentConfig.wakeWord();
                 agentConfig.setWakeWord(value);
                 if (!agentConfig.wakeWord().equals(before) && agentConfig.wakeTemplateCount() > 0) {
@@ -2795,6 +2812,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     toast("唤醒词已更新");
                 }
                 if (agentConfig.wakeEnabled()) startAgentWakeService();
+                main.postDelayed(this::showAgentSettings, 220L);
             }, view -> {
                 if (view instanceof EditText) { ((EditText)view).setText(agentConfig.wakeWord()); ((EditText)view).setSelection(((EditText)view).length()); }
             });
@@ -2805,7 +2823,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         TextView trainWake = modalButton("训练离线个人唤醒  ·  " + wakeTemplates + "/3", wakeTemplates >= 2);
         trainWake.setGravity(Gravity.CENTER_VERTICAL); trainWake.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         trainWake.setOnClickListener(v -> { dismissModalNow(); enrollAgentPersonalWake(); });
-        card.addView(trainWake, heightWithTop(54, 8));
+        trainWake.setText("个人训练  " + wakeTemplates + "/3");
+        addAgentSettingAction(diagnostics, trainWake);
+        card.addView(diagnostics, heightWithTop(46, 5));
 
         if (wakeTemplates > 0) {
             TextView clearWake = modalButton("清除个人唤醒模板", false);
@@ -2822,7 +2842,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
         TextView privacy = Ui.text(this, "建议训练 3 次“" + agentConfig.wakeWord() + "”：之后后台唤醒使用本机 AudioRecord + 声学模板匹配，不依赖系统中文语音包；真正的指令转文字会自动尝试多种 Android 识别兼容模式。唤醒模板仅保存在本机。对话与工具结果会发送到你配置的模型端点。", 10.2f, Ui.DIM, false);
         privacy.setLineSpacing(0f, 1.16f); card.addView(privacy, marginTop(12));
         TextView done = modalButton("完成", false); done.setOnClickListener(v -> hideModal()); card.addView(done, heightWithTop(52, 10));
-        presentModal(card);
+        ScrollView settingsScroll = new ScrollView(this);
+        settingsScroll.setFillViewport(false);
+        settingsScroll.setVerticalScrollBarEnabled(true);
+        settingsScroll.addView(card, new ScrollView.LayoutParams(-1, -2));
+        presentModal(settingsScroll);
+    }
+
+    private void addAgentSettingAction(LinearLayout row, TextView action) {
+        action.setBackgroundColor(Color.TRANSPARENT);
+        action.setTextColor(Ui.CYAN);
+        action.setGravity(Gravity.CENTER);
+        action.setPadding(0, 0, 0, 0);
+        row.addView(action, new LinearLayout.LayoutParams(0, -1, 1f));
     }
 
     /** V120 glass guide: independent Dialog keeps unsaved Agent config inputs alive. */
@@ -5137,6 +5169,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
             t.setEllipsize(TextUtils.TruncateAt.END);
             root.addView(t, Ui.lp(-1, Ui.dp(this, 48)));
         } else {
+            if (rotatingHomeLyric) {
+                FrameLayout heroRow = new FrameLayout(this);
+                TextView titleText = Ui.text(this, title, 30.5f, Ui.TEXT, true);
+                titleText.setSingleLine(true);
+                titleText.setEllipsize(TextUtils.TruncateAt.END);
+                FrameLayout.LayoutParams titleParams = Ui.frame(-1, Ui.dp(this, 48), Gravity.TOP);
+                titleParams.rightMargin = Ui.dp(this, 56);
+                heroRow.addView(titleText, titleParams);
+                heroRow.addView(titleAction, Ui.frame(Ui.dp(this, 48), Ui.dp(this, 48), Gravity.TOP | Gravity.RIGHT));
+                root.addView(heroRow, Ui.lp(-1, -2));
+            } else {
             LinearLayout titleRow = Ui.row(this);
             titleRow.setGravity(Gravity.TOP);
             TextView t = Ui.text(this, title, 30.5f, Ui.TEXT, true);
@@ -5148,6 +5191,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             titleRow.addView(titleAction, actionLp);
             titleRow.setMinimumHeight(Ui.dp(this, 48));
             root.addView(titleRow, Ui.lp(-1, -2));
+            }
         }
         if (rotatingHomeLyric || subtitle != null) {
             TextView sub = Ui.text(this, subtitle == null ? "" : subtitle, 13.5f, Ui.TEXT_2, false);
@@ -5241,12 +5285,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         // V92.9.5: one quiet top-right hub owns secondary Home utilities. It grows vertically
         // from the touched source, so microphone and engine diagnostics do not crowd Search.
-        FluidToolDock homeTools = new FluidToolDock(this, FluidToolDock.Direction.DOWN,
+        FluidToolDock homeTools = new FluidToolDock(this, FluidToolDock.Direction.HORIZONTAL_DRAWER,
                 IconView.Type.GRID, Ui.CYAN, "首页工具，点击展开引擎矩阵");
         FrameLayout engineTool = homeTools.addAction(IconView.Type.SCAN, Ui.CYAN, "引擎矩阵",
                 () -> showEngineMatrixCenter(0));
         homeTools.addAction(IconView.Type.LAYERS, Ui.PURPLE, "液态玻璃调控室", this::showLabGlassStudio);
-        homeTools.addAction(IconView.Type.REFRESH, Ui.GREEN, "检查 Lab 更新", () -> com.xingyu.music.update.LabUpdater.check(this));
+        homeTools.addAction(IconView.Type.REFRESH, Ui.GREEN, getPackageName().endsWith(".lab") ? "检查 Lab 更新" : "检查更新", () -> com.xingyu.music.update.LabUpdater.check(this));
+        homeTools.addAction(IconView.Type.DOWNLOAD, Ui.CYAN, "应用数据备份与导入", this::showPortableDataTools);
         onboardingSourceTarget = homeTools.hubView();
         View page = pageScaffold(greetingTitle(), "", body, homeTools, true);
         onboardingHomeScroll = page instanceof ScrollView ? (ScrollView) page : null;
@@ -6816,7 +6861,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (requestCode == REQ_EXPORT_PLAYLIST) {
+        if (requestCode == REQ_PORTABLE_EXPORT || requestCode == REQ_PORTABLE_IMPORT) {
+            handlePortableData(uri, requestCode == REQ_PORTABLE_EXPORT);
+        } else if (requestCode == REQ_EXPORT_PLAYLIST) {
             ImportedPlaylist playlist = pendingPlaylistExport; pendingPlaylistExport = null;
             if (playlist != null) writePlaylistBundle(uri, playlist);
         } else if (requestCode == REQ_IMPORT_LUNAXY_PLAYLIST) {
@@ -6824,6 +6871,61 @@ public final class MainActivity extends Activity implements PlaybackService.List
         } else if (requestCode == REQ_PLAYER_WALLPAPER) {
             importDetailWallpaper(uri);
         }
+    }
+
+    private void showPortableDataTools() {
+        showGlassMessage("应用数据", "迁移歌单、收藏、听歌学习、音源矩阵、对话和离线音乐。",
+                "导出备份", () -> pickPortableData(true), "导入备份", () -> pickPortableData(false));
+    }
+
+    private void pickPortableData(boolean exporting) {
+        if (portableBackupBusy) { toast("正在读取或写入备份"); return; }
+        Intent picker = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType(exporting ? "application/zip" : "*/*");
+        if (exporting) {
+            String day = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(new java.util.Date());
+            picker.putExtra(Intent.EXTRA_TITLE, "Lunaxy-" + day + ".lunaxybackup.zip");
+        }
+        try { startActivityForResult(picker, exporting ? REQ_PORTABLE_EXPORT : REQ_PORTABLE_IMPORT); }
+        catch (android.content.ActivityNotFoundException missing) { toast("系统文件选择器不可用"); }
+    }
+
+    private void handlePortableData(Uri uri, boolean exporting) {
+        if (portableBackupBusy) return;
+        if (!exporting) {
+            showGlassMessage("导入应用数据", "备份中包含的数据会替换此版本内对应的数据。请先导出本版本的备份，再继续。",
+                    "校验并恢复", () -> performPortableData(uri, false), "取消", null);
+        } else performPortableData(uri, true);
+    }
+
+    private void performPortableData(Uri uri, boolean exporting) {
+        if (portableBackupBusy) return;
+        portableBackupBusy = true;
+        toast(exporting ? "正在打包应用数据" : "正在校验备份");
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                if (exporting) com.xingyu.music.data.PortableBackup.exportTo(app, uri);
+                else com.xingyu.music.data.PortableBackup.stage(app, uri);
+                main.post(() -> {
+                    portableBackupBusy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (exporting) toast("应用数据已导出");
+                    else showGlassMessage("备份校验通过", "关闭后重新打开 Lunaxy，导入将自动完成。",
+                            "立即关闭", () -> {
+                                finishAndRemoveTask();
+                                android.os.Process.killProcess(android.os.Process.myPid());
+                            }, "稍后关闭", null);
+                });
+            } catch (Exception failure) {
+                main.post(() -> {
+                    portableBackupBusy = false;
+                    if (!isFinishing() && !isDestroyed()) toast("备份操作失败 · " + (failure.getMessage() == null
+                            ? "请检查文件和剩余空间" : failure.getMessage()));
+                });
+            }
+        }, "Lunaxy-Portable-Backup").start();
     }
 
     @Override public List<Song> agentRecent() { return new ArrayList<>(history); }

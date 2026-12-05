@@ -6,7 +6,8 @@ panel = (source / "ui/AgentPanel.java").read_text(encoding="utf-8")
 settings = activity.split("private void showAgentSettings()", 1)[1].split("private EditText agentSettingInput", 1)[0]
 assert "agentPanel.setWindowInsets(systemTopInset, systemBottomInset)" in activity
 assert "headerFog.getLayoutParams()" in panel and "top + Ui.dp(getContext(), 105)" in panel
-assert "Gravity.BOTTOM" in panel and "bottomDock.setBackground(new AgentDockScrimDrawable" in panel
+assert "Gravity.BOTTOM" in panel and "bottomFog = new AgentHeaderFog" in panel
+assert "scroll.setClipToPadding(true)" in panel and "paddingBottom = bottomDock.getHeight()" in panel
 assert "composer.setBackground" not in panel
 assert 'modalButton("启用此模型并测试", false)' in settings
 assert "positionElasticTabIndicator(providerTabs, providerInk, selected, 2, true)" in settings

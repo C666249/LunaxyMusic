@@ -63,6 +63,8 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
     private PersonalWakeListener personalWake;
     private Thread personalThread;
     private Thread releasingPersonalThread;
+    private OfflineAgentSpeech localWake;
+    private OfflineAgentSpeech releasingLocalWake;
     private boolean running;
     private boolean pausedForForeground;
     private boolean restarting;
@@ -95,9 +97,11 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         service.endGlobalSession(false);
         service.updateNotification("后台唤醒已让出麦克风");
         Thread oldMic = service.releasingPersonalThread;
+        OfflineAgentSpeech oldLocal = service.releasingLocalWake;
         final int epoch = service.wakeEpoch;
         new Thread(() -> {
             boolean released = awaitPersonalMic(oldMic, 4000L);
+            if (released && oldLocal != null) released = oldLocal.awaitStopped(4000L);
             if (released && command != null) released = command.awaitStopped(4000L);
             final boolean available = released;
             service.main.post(() -> ready.accept(available && (active != service
@@ -222,10 +226,15 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
             scheduleWakeStart(250L);
             return;
         }
+        if (releasingLocalWake != null && !releasingLocalWake.awaitStopped(1L)) {
+            scheduleWakeStart(250L);
+            return;
+        }
         releasingPersonalThread = null;
+        releasingLocalWake = null;
         releasingCommandSpeech = null;
         if (config.wakeTemplateCount() >= 2) startPersonalWake();
-        else startSpeechWake();
+        else startLocalWordWake();
     }
 
     private void startPersonalWake() {
@@ -273,6 +282,32 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         personalThread.setDaemon(true);
         personalThread.start();
         updateNotification(wakeStatusText());
+    }
+
+    /** Continuous Vosk avoids repeatedly opening the vendor recognizer while other apps are visible. */
+    private void startLocalWordWake() {
+        if (localWake != null) return;
+        final int epoch = wakeEpoch;
+        updateNotification("正在准备本地唤醒识别");
+        localWake = new OfflineAgentSpeech(this, true, new OfflineAgentSpeech.Callback() {
+            @Override public void onReady() {
+                if (epoch == wakeEpoch) updateNotification("本地监听 · 等待 “" + config.wakeWord() + "”");
+            }
+            @Override public void onLevel(float level) { }
+            @Override public void onPartial(String text) { }
+            @Override public void onResult(String text) {
+                if (epoch != wakeEpoch || !running || pausedForForeground || globalActive) return;
+                String command = extractAfterWake(text);
+                if (command != null) launchAgent(command);
+            }
+            @Override public void onError(String error) {
+                if (epoch != wakeEpoch || !running || pausedForForeground) return;
+                localWake = null; // OfflineAgentSpeech posts errors after releasing AudioRecord.
+                updateNotification("本地监听未就绪 · 正在切换系统识别");
+                startSpeechWake();
+            }
+        });
+        localWake.start();
     }
 
     private void startSpeechWake() {
@@ -336,9 +371,10 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         String raw = phrase.trim();
         String compactRaw = raw.replace(" ", "");
         String normalized = compactRaw.toLowerCase(Locale.ROOT);
-        List<String> aliases = new ArrayList<>(Arrays.asList("lunaxy", "露娜希", "露娜西", "路娜希", "路娜西"));
-        String custom = config.wakeWord();
-        if (custom != null && !custom.trim().isEmpty()) aliases.add(0, custom.trim().toLowerCase(Locale.ROOT).replace(" ", ""));
+        String custom = config.wakeWord().trim().toLowerCase(Locale.ROOT).replace(" ", "");
+        List<String> aliases = "露娜希".equals(custom)
+                ? Arrays.asList("lunaxy", "露娜希", "露娜西", "路娜希", "路娜西", "露娜兮")
+                : java.util.Collections.singletonList(custom);
         for (String alias : aliases) {
             int at = normalized.indexOf(alias);
             if (at < 0) continue;
@@ -357,6 +393,7 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         pausedForForeground = true;
         stopListeningSources();
         final Thread oldMic = releasingPersonalThread;
+        final OfflineAgentSpeech oldLocal = releasingLocalWake;
         Log.i(TAG, "WAKE_HANDOFF: matcher stopped; overlay=" + Settings.canDrawOverlays(this));
         if (globalCard != null) globalCard.hideNow();
         globalCard = null;
@@ -367,7 +404,7 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         updateNotification("已唤醒 · 正在准备指令识别");
         // Physical microphone handoff: AudioRecord must be stopped and closed before Vosk starts.
         new Thread(() -> {
-            if (!awaitPersonalMic(oldMic, 4000L)) {
+            if (!awaitPersonalMic(oldMic, 4000L) || (oldLocal != null && !oldLocal.awaitStopped(4000L))) {
                 main.post(() -> finishGlobalError(token, "上一轮录音尚未释放 · 可再次唤醒"));
                 return;
             }
@@ -555,6 +592,11 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
         ++wakeEpoch;
         restarting = false;
         stopSpeechRecognizer();
+        if (localWake != null) {
+            releasingLocalWake = localWake;
+            localWake = null;
+            releasingLocalWake.stop();
+        }
         PersonalWakeListener p = personalWake;
         personalWake = null;
         if (p != null) p.stop();

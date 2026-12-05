@@ -16,27 +16,33 @@ import android.view.View;
 final class AgentHeaderFog extends View {
     private final StarfieldView stars;
     private final LabBackdropFrame transcript;
+    private final boolean bottom;
     private final Paint tint = new Paint();
     private final Paint mask = new Paint();
     private final int[] origin = new int[2];
     private final int[] location = new int[2];
     private RenderNode fog;
 
-    AgentHeaderFog(StarfieldView stars, LabBackdropFrame transcript) {
+    AgentHeaderFog(StarfieldView stars, LabBackdropFrame transcript, boolean bottom) {
         super(stars.getContext());
         this.stars = stars;
         this.transcript = transcript;
+        this.bottom = bottom;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
         if (h <= 0) return;
-        mask.setShader(new LinearGradient(0, 0, 0, h,
-                new int[] {Color.WHITE, Color.WHITE, Color.TRANSPARENT},
-                new float[] {0f, .35f, 1f}, Shader.TileMode.CLAMP));
-        int shade = AppearanceSystem.isLight() ? 0xe8f4f6fc : 0xe80c101a;
-        tint.setShader(new LinearGradient(0, 0, 0, h, shade, shade & 0x00ffffff, Shader.TileMode.CLAMP));
+        float edge = bottom ? h : 0;
+        float fade = bottom ? 0 : h;
+        mask.setShader(new LinearGradient(0, edge, 0, fade,
+                new int[] {Color.WHITE, Color.WHITE, 0x70ffffff, Color.TRANSPARENT},
+                new float[] {0f, .52f, .82f, 1f}, Shader.TileMode.CLAMP));
+        int tone = AppearanceSystem.isLight() ? 0x00f4f6fc : 0x00090d14;
+        tint.setShader(new LinearGradient(0, edge, 0, fade,
+                new int[] {tone | 0xe6000000, tone | 0xcf000000, tone | 0x52000000, tone},
+                new float[] {0f, .52f, .82f, 1f}, Shader.TileMode.CLAMP));
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -49,7 +55,7 @@ final class AgentHeaderFog extends View {
     }
 
     private void drawBlur(Canvas canvas, int width, int height) {
-        float radius = Ui.dp(getContext(), 20);
+        float radius = Ui.dp(getContext(), 9);
         int pad = (int) (radius * 2);
         if (fog == null) {
             fog = new RenderNode("Agent toolbar backdrop");

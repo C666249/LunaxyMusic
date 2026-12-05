@@ -19,7 +19,7 @@ import java.util.List;
  * Motion is interruptible: a new tap cancels the previous settle and resumes from current progress.
  */
 public final class FluidToolDock extends FrameLayout {
-    public enum Direction { LEFT, DOWN }
+    public enum Direction { LEFT, DOWN, HORIZONTAL_DRAWER }
 
     private static final int HIT_DP = 48;
     private static final int VISUAL_DP = 40;
@@ -100,7 +100,7 @@ public final class FluidToolDock extends FrameLayout {
         expanded = expand;
         float target = expand ? 1f : 0f;
         if (animator != null) animator.cancel();
-        animateHubTurn(expand, animate);
+        if (direction != Direction.HORIZONTAL_DRAWER) animateHubTurn(expand, animate);
         if (!animate || SpringMotion.isReducedMotion()) {
             setPresentation(target);
             return;
@@ -111,7 +111,8 @@ public final class FluidToolDock extends FrameLayout {
         // now deliberately takes a little longer than the press acknowledgement. The icon turn
         // has its own clock so layout/requestLayout work cannot visually collapse 0°→90° into a
         // single frame on small/symmetric glyphs.
-        animator.setDuration(Math.max(210L, Math.round(620L * Math.abs(target - start))));
+        long duration = direction == Direction.HORIZONTAL_DRAWER ? 420L : 620L;
+        animator.setDuration(Math.max(90L, Math.round(duration * Math.abs(target - start))));
         animator.setInterpolator(input -> input);
         animator.addUpdateListener(a -> setPresentation((Float) a.getAnimatedValue()));
         animator.start();
@@ -151,6 +152,10 @@ public final class FluidToolDock extends FrameLayout {
 
     private void setPresentation(float value) {
         progress = clamp(value);
+        if (direction == Direction.HORIZONTAL_DRAWER) {
+            presentHorizontalDrawer();
+            return;
+        }
         float geometry = smoothstep(progress);
         int count = actions.size();
         int expandedW = direction == Direction.LEFT ? itemPx + count * (itemPx + gapPx) : itemPx;
@@ -201,7 +206,28 @@ public final class FluidToolDock extends FrameLayout {
         invalidate();
     }
 
+    private void presentHorizontalDrawer() {
+        // FMV-WEB-SEARCH-MORPH-001: sink 220 ms, hold 30 ms, grow 170 ms.
+        float sink = smoothstep(clamp(progress * 420f / 220f));
+        float grow = clamp((progress * 420f - 250f) / 170f);
+        int stride = itemPx + gapPx;
+        int width = itemPx + Math.round(actions.size() * stride * smoothstep(grow));
+        setLayoutParamsSized(width, itemPx + Math.round(stride * sink));
+        hub.setTranslationY(stride * sink);
+        setHubAngle(180f * sink);
+        for (int i = 0; i < actions.size(); i++) {
+            View child = actions.get(i);
+            float local = easeOutCubic(clamp((grow - i * .12f) / (1f - i * .12f)));
+            child.setTranslationX(-(i + 1) * stride * local);
+            child.setTranslationY(stride * sink);
+            child.setAlpha(smoothstep(local));
+            child.setVisibility(local > .6f ? VISIBLE : INVISIBLE);
+            child.setClickable(local >= .98f);
+        }
+    }
+
     private int hubGravity() {
+        if (direction == Direction.HORIZONTAL_DRAWER) return Gravity.RIGHT | Gravity.TOP;
         return direction == Direction.LEFT ? Gravity.RIGHT | Gravity.CENTER_VERTICAL : Gravity.TOP | Gravity.CENTER_HORIZONTAL;
     }
 

@@ -25,6 +25,7 @@
     </queries>
 
     <application
+        android:name=".LunaxyApplication"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:icon="@drawable/icon_stardust"
