@@ -15,6 +15,7 @@ final class LabUpdatePanel {
     private final MainActivity host;
     private final LinearLayout card;
     private ProgressBar progress;
+    private TextView downloadPercent;
 
     LabUpdatePanel(MainActivity host, String title, String description) {
         this.host = host;
@@ -35,14 +36,23 @@ final class LabUpdatePanel {
         progress.setIndeterminate(indeterminate);
         progress.setIndeterminateTintList(ColorStateList.valueOf(Ui.CYAN));
         progress.setProgressTintList(ColorStateList.valueOf(Ui.CYAN));
-        progress.setMax(100);
+        progress.setMax(UpdateDownloadProgress.COMPLETE);
+        if (!indeterminate) {
+            downloadPercent = Ui.text(host, UpdateDownloadProgress.label(0), 15f, Ui.TEXT, true);
+            downloadPercent.setGravity(Gravity.END);
+            downloadPercent.setFontFeatureSettings("tnum");
+            LinearLayout.LayoutParams labelParams = Ui.lp(-1, -2);
+            labelParams.topMargin = Ui.dp(host, 10);
+            card.addView(downloadPercent, labelParams);
+        }
         LinearLayout.LayoutParams params = Ui.lp(-1, Ui.dp(host, 22));
-        params.topMargin = Ui.dp(host, 10);
+        params.topMargin = Ui.dp(host, indeterminate ? 10 : 2);
         card.addView(progress, params);
     }
 
     void setProgress(int value) {
         if (progress != null) progress.setProgress(value);
+        if (downloadPercent != null) downloadPercent.setText(UpdateDownloadProgress.label(value));
     }
 
     void cancelOnDismiss(Runnable cancel) {

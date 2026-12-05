@@ -37,6 +37,7 @@ jobs:
           python3 tests/Lab12AgentVisualContractTest.py
           python3 tests/Lab13TransferContractTest.py
           python3 tests/Lab14AgentGlassProfileTest.py
+          python3 tests/Lab15DownloadProgressTest.py
           python3 tests/V96AgentToolsJavaIntegrationTest.py
           python3 tests/V138WakeAudioJvmTest.py
       - name: Fail early if dedicated signing is not provisioned

@@ -17,12 +17,14 @@ import android.view.View;
 /** Composites a blurred background and its tint under the Agent controls. */
 final class AgentHeaderFog extends View {
     private static final int GRADIENT_STEPS = 20;
+    private static final float BACKDROP_SCALE = .5f;
     private final StarfieldView stars;
     private final LabBackdropFrame transcript;
     private final boolean bottom;
     private final AgentEdgeGlassProfile profile;
     private final Paint tint = new Paint();
     private final Paint mask = new Paint();
+    private final Paint colorLayer = new Paint();
     private final int[] origin = new int[2];
     private final int[] location = new int[2];
     private RenderNode fog;
@@ -35,6 +37,9 @@ final class AgentHeaderFog extends View {
         profile = bottom ? AgentEdgeGlassProfile.BOTTOM : AgentEdgeGlassProfile.TOP;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        ColorMatrix saturation = new ColorMatrix();
+        saturation.setSaturation(profile.saturation());
+        colorLayer.setColorFilter(new ColorMatrixColorFilter(saturation));
     }
 
     int glassHeightPx() {
@@ -86,16 +91,17 @@ final class AgentHeaderFog extends View {
         int pad = (int) (radius * 2);
         if (fog == null) {
             fog = new RenderNode(bottom ? "Agent bottom backdrop" : "Agent top backdrop");
-            ColorMatrix saturation = new ColorMatrix();
-            saturation.setSaturation(profile.saturation());
-            RenderEffect blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
-            fog.setRenderEffect(RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(saturation), blur));
+            float sampleRadius = radius * BACKDROP_SCALE;
+            fog.setRenderEffect(RenderEffect.createBlurEffect(sampleRadius, sampleRadius, Shader.TileMode.CLAMP));
         }
-        fog.setPosition(-pad, -pad, width + pad, height + pad);
-        Canvas capture = fog.beginRecording(width + 2 * pad, height + 2 * pad);
+        int sampleWidth = (int) Math.ceil((width + 2 * pad) * BACKDROP_SCALE);
+        int sampleHeight = (int) Math.ceil((height + 2 * pad) * BACKDROP_SCALE);
+        fog.setPosition(0, 0, sampleWidth, sampleHeight);
+        Canvas capture = fog.beginRecording(sampleWidth, sampleHeight);
         getLocationInWindow(origin);
         try {
             capture.drawColor(Ui.BG);
+            capture.scale(BACKDROP_SCALE, BACKDROP_SCALE);
             int save = capture.save();
             stars.getLocationInWindow(location);
             capture.translate(pad + location[0] - origin[0], pad + location[1] - origin[1]);
@@ -109,8 +115,12 @@ final class AgentHeaderFog extends View {
         } finally {
             fog.endRecording();
         }
-        int layer = canvas.saveLayer(0, 0, width, height, null);
+        int layer = canvas.saveLayer(0, 0, width, height, colorLayer);
+        int sample = canvas.save();
+        canvas.translate(-pad, -pad);
+        canvas.scale(1f / BACKDROP_SCALE, 1f / BACKDROP_SCALE);
         canvas.drawRenderNode(fog);
+        canvas.restoreToCount(sample);
         canvas.drawRect(0, 0, width, height, mask);
         canvas.restoreToCount(layer);
         if (isShown() && !SpringMotion.isReducedMotion()) postInvalidateOnAnimation();
