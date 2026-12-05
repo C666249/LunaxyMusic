@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.widget.Toast;
 import org.json.JSONObject;
@@ -101,12 +102,19 @@ public final class LabUpdater {
             try{
                 cleanup(a);apk=File.createTempFile("lab-update-",".apk",a.getCacheDir());
                 MessageDigest md=MessageDigest.getInstance("SHA-256");long total=0;int prev=-1;
+                long nextProgressAt = 0L;
                 HttpURLConnection c=open(url);
                 try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(apk)){
                     byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){
                         if(cancel.get())throw new IOException("已取消");total+=n;if(total>size||total>MAX_APK)throw new IOException("文件大小异常");
-                        out.write(b,0,n);md.update(b,0,n);int progress=(int)(100*total/size);
-                        if(progress!=prev){prev=progress;final int q=progress;a.runOnUiThread(()->{if(alive(a)&&p.isShowing())p.setProgress(q);});}
+                        out.write(b,0,n);md.update(b,0,n);
+                        int progress = UpdateDownloadProgress.inTenths(total, size);
+                        long now = SystemClock.elapsedRealtime();
+                        if (progress != prev && (now >= nextProgressAt || progress == UpdateDownloadProgress.COMPLETE)) {
+                            prev = progress;
+                            nextProgressAt = now + 80L;
+                            a.runOnUiThread(() -> { if (alive(a) && p.isShowing()) p.setProgress(progress); });
+                        }
                     }
                 }finally{c.disconnect();}
                 if(total!=size||!sha.equals(hex(md.digest())))throw new IOException("APK 完整性校验失败");
@@ -121,7 +129,7 @@ public final class LabUpdater {
                         byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){if(cancel.get())throw new IOException("已取消");out.write(b,0,n);}session.fsync(out);
                     }
                     if(cancel.get())throw new IOException("已取消");
-                    apk.delete(); // System installer owns staged bytes; no public Downloads APK.
+                    if (!apk.delete()) throw new IOException("无法清理下载的安装包");
                     Intent result=new Intent(a,LabInstallReceiver.class).setAction(action(selected.packageName));
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
                     session.commit(PendingIntent.getBroadcast(a,sid,result,flags).getIntentSender());committed=true;

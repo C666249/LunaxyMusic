@@ -1,0 +1,82 @@
+name: LunaxyMusic Stable fixed-signature release
+on:
+  push:
+    branches: [stable]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: lunaxy-stable-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'C666249/LunaxyMusic' && github.ref == 'refs/heads/stable'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: write
+    environment: stable-signing
+    env:
+      RELEASE_APP: LunaxyMusic
+      RELEASE_SLUG: lunaxy
+      RELEASE_PACKAGE: com.xingyu.music
+      BASE_VERSION_CODE: '1412'
+      SIGNER_SHA256: 57ad983bf70aec4d668d2a0e6f7ea850afd0f0724f021f926372bf27b28eeddb
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install Android SDK and verify source
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          python3 tests/Lab15DownloadProgressTest.py
+          python3 tests/PlaybackChainLockTest.py
+      - name: Build unsigned APK
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:assembleRelease
+      - name: Sign and verify against the previous Stable APK signer
+        env:
+          KEYSTORE_B64: ${{ secrets.STABLE_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.STABLE_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" && test -n "$KEYSTORE_PASSWORD"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/stable-key.XXXXXX")
+          aligned=$(mktemp "$RUNNER_TEMP/stable-aligned.XXXXXX")
+          trap 'rm -f "$key" "$aligned"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$key"
+          unset KEYSTORE_B64
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          expected=$(keytool -exportcert -keystore "$key" -alias androiddebugkey -storepass:env KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)
+          test "$expected" = "$SIGNER_SHA256"
+          shopt -s nullglob
+          candidates=(app/build/outputs/apk/release/app-release-unsigned.apk)
+          test "${#candidates[@]}" -eq 1
+          mkdir -p stable-out
+          "$bt/zipalign" -P 16 -f 4 "${candidates[0]}" "$aligned"
+          "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out stable-out/signed.apk "$aligned"
+          "$bt/apksigner" verify --verbose --print-certs stable-out/signed.apk > stable-out/signer.txt
+          "$bt/aapt" dump badging stable-out/signed.apk > stable-out/badging.txt
+          python3 .github/scripts/stable-release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LunaxyMusic-Stable-Signed-APK
+          path: stable-out/*
+          if-no-files-found: error
+      - name: Publish and independently verify the update channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/publish-stable.sh
