@@ -2,6 +2,8 @@ package com.xingyu.music.ui;
 
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
@@ -12,11 +14,13 @@ import android.graphics.Shader;
 import android.os.Build;
 import android.view.View;
 
-/** Renders the scene behind the Agent toolbar, with a fog edge that fades into the transcript. */
+/** Composites a blurred background and its tint under the Agent controls. */
 final class AgentHeaderFog extends View {
+    private static final int GRADIENT_STEPS = 20;
     private final StarfieldView stars;
     private final LabBackdropFrame transcript;
     private final boolean bottom;
+    private final AgentEdgeGlassProfile profile;
     private final Paint tint = new Paint();
     private final Paint mask = new Paint();
     private final int[] origin = new int[2];
@@ -28,21 +32,44 @@ final class AgentHeaderFog extends View {
         this.stars = stars;
         this.transcript = transcript;
         this.bottom = bottom;
+        profile = bottom ? AgentEdgeGlassProfile.BOTTOM : AgentEdgeGlassProfile.TOP;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
     }
 
+    int glassHeightPx() {
+        return Ui.dp(getContext(), profile.endDp());
+    }
+
     @Override protected void onSizeChanged(int w, int h, int oldWidth, int oldHeight) {
-        if (h <= 0) return;
+        if (h > 0) updateGradients(h);
+    }
+
+    private void updateGradients(int h) {
         float edge = bottom ? h : 0;
-        float fade = bottom ? 0 : h;
-        mask.setShader(new LinearGradient(0, edge, 0, fade,
-                new int[] {Color.WHITE, Color.WHITE, 0x70ffffff, Color.TRANSPARENT},
-                new float[] {0f, .52f, .82f, 1f}, Shader.TileMode.CLAMP));
-        int tone = AppearanceSystem.isLight() ? 0x00f4f6fc : 0x00090d14;
-        tint.setShader(new LinearGradient(0, edge, 0, fade,
-                new int[] {tone | 0xe6000000, tone | 0xcf000000, tone | 0x52000000, tone},
-                new float[] {0f, .52f, .82f, 1f}, Shader.TileMode.CLAMP));
+        float fade = edge + (bottom ? -glassHeightPx() : glassHeightPx());
+        int size = GRADIENT_STEPS + 2;
+        float[] stops = new float[size];
+        int[] blurColors = new int[size];
+        int[] tintColors = new int[size];
+        // The approved black tint is for the dark scene. Keep dark text legible in Moonlight.
+        int tintRgb = AppearanceSystem.isLight() ? Ui.BG & 0x00ffffff : profile.tintRgb();
+        blurColors[0] = withAlpha(Color.WHITE, profile.blurMix());
+        tintColors[0] = withAlpha(tintRgb, profile.opacity());
+        for (int i = 0; i <= GRADIENT_STEPS; i++) {
+            int stop = i + 1;
+            float distance = profile.startDp() + (profile.endDp() - profile.startDp()) * (i / (float) GRADIENT_STEPS);
+            float coverage = profile.coverageAt(distance);
+            stops[stop] = distance / profile.endDp();
+            blurColors[stop] = withAlpha(Color.WHITE, coverage * profile.blurMix());
+            tintColors[stop] = withAlpha(tintRgb, coverage * profile.opacity());
+        }
+        mask.setShader(new LinearGradient(0, edge, 0, fade, blurColors, stops, Shader.TileMode.CLAMP));
+        tint.setShader(new LinearGradient(0, edge, 0, fade, tintColors, stops, Shader.TileMode.CLAMP));
+    }
+
+    private static int withAlpha(int rgb, float alpha) {
+        return (rgb & 0x00ffffff) | (Math.round(alpha * 255f) << 24);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -55,11 +82,14 @@ final class AgentHeaderFog extends View {
     }
 
     private void drawBlur(Canvas canvas, int width, int height) {
-        float radius = Ui.dp(getContext(), 9);
+        float radius = Ui.dp(getContext(), profile.blurDp());
         int pad = (int) (radius * 2);
         if (fog == null) {
-            fog = new RenderNode("Agent toolbar backdrop");
-            fog.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+            fog = new RenderNode(bottom ? "Agent bottom backdrop" : "Agent top backdrop");
+            ColorMatrix saturation = new ColorMatrix();
+            saturation.setSaturation(profile.saturation());
+            RenderEffect blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
+            fog.setRenderEffect(RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(saturation), blur));
         }
         fog.setPosition(-pad, -pad, width + pad, height + pad);
         Canvas capture = fog.beginRecording(width + 2 * pad, height + 2 * pad);

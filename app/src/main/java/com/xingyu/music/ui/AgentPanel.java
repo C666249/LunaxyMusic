@@ -188,18 +188,18 @@ public final class AgentPanel extends FrameLayout {
         hp.topMargin = Ui.dp(context, 11);
         headerFog = new AgentHeaderFog(agentStars, transcript, false);
         bottomFog = new AgentHeaderFog(agentStars, transcript, true);
-        addView(headerFog, Ui.frame(-1, Ui.dp(context, 105), Gravity.TOP));
+        addView(headerFog, Ui.frame(-1, headerFog.glassHeightPx(), Gravity.TOP));
         scroll.setOnScrollChangeListener((View view, int x, int y, int oldX, int oldY) -> {
             if (!followLatest && y > oldY && distanceFromLatest() <= Ui.dp(getContext(), 10)) followLatest = true;
             updateLatestJumpVisibility();
             headerFog.invalidate();
-            if (bottomFog != null) bottomFog.invalidate();
+            bottomFog.invalidate();
         });
         addView(header, hp);
 
         bottomDock = Ui.column(context);
         bottomDock.setClipChildren(false);
-        addView(bottomFog, Ui.frame(-1, 0, Gravity.BOTTOM));
+        addView(bottomFog, Ui.frame(-1, bottomFog.glassHeightPx(), Gravity.BOTTOM));
         bottomDock.setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 14), Ui.dp(context, 11));
         suggestions = suggestionStrip(context);
         bottomDock.addView(suggestions, Ui.lp(-1, Ui.dp(context, 44)));
@@ -242,14 +242,7 @@ public final class AgentPanel extends FrameLayout {
 
         FrameLayout.LayoutParams bp = Ui.frame(-1, -2, Gravity.BOTTOM);
         addView(bottomDock, bp);
-        bottomDock.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            int height = b - t + Ui.dp(getContext(), 18);
-            if (bottomFog.getLayoutParams().height != height) {
-                bottomFog.getLayoutParams().height = height;
-                bottomFog.requestLayout();
-            }
-            syncKeyboardInset();
-        });
+        bottomDock.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> syncKeyboardInset());
 
         latestJump = new AgentLatestJumpView(context);
         // Center the latest-message affordance above the composer. The 48dp touch
@@ -390,9 +383,6 @@ public final class AgentPanel extends FrameLayout {
         FrameLayout.LayoutParams headerParams = (FrameLayout.LayoutParams) header.getLayoutParams();
         headerParams.topMargin = top + Ui.dp(getContext(), 11);
         header.setLayoutParams(headerParams);
-        FrameLayout.LayoutParams fogParams = (FrameLayout.LayoutParams) headerFog.getLayoutParams();
-        fogParams.height = top + Ui.dp(getContext(), 105);
-        headerFog.setLayoutParams(fogParams);
         int side = Ui.dp(getContext(), 14);
         bottomDock.setPadding(side, Ui.dp(getContext(), 12), side, bottom + Ui.dp(getContext(), 11));
         FrameLayout.LayoutParams jumpParams = (FrameLayout.LayoutParams) latestJump.getLayoutParams();
