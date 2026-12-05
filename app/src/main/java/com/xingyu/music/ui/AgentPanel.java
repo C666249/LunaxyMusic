@@ -132,8 +132,8 @@ public final class AgentPanel extends FrameLayout {
                 return super.onTouchEvent(event);
             }
         };
-        // Padding keeps reading positions clear while allowing older text to scroll behind the fog.
-        scroll.setClipToPadding(true);
+        // Padding reserves resting space; drawing must extend through it into the floating fog.
+        scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
         messages = Ui.column(context);
@@ -242,6 +242,7 @@ public final class AgentPanel extends FrameLayout {
 
         FrameLayout.LayoutParams bp = Ui.frame(-1, -2, Gravity.BOTTOM);
         addView(bottomDock, bp);
+        updateFogBounds(scroll.getPaddingTop(), scroll.getPaddingBottom());
         bottomDock.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> syncKeyboardInset());
 
         latestJump = new AgentLatestJumpView(context);
@@ -389,6 +390,7 @@ public final class AgentPanel extends FrameLayout {
         jumpParams.bottomMargin = bottom + Ui.dp(getContext(), 144);
         latestJump.setLayoutParams(jumpParams);
         scroll.setPadding(0, top + Ui.dp(getContext(), 82), 0, bottom + Ui.dp(getContext(), 126));
+        updateFogBounds(scroll.getPaddingTop(), scroll.getPaddingBottom());
     }
 
     @Override protected void onVisibilityChanged(View changedView, int visibility) {
@@ -1025,11 +1027,19 @@ public final class AgentPanel extends FrameLayout {
         if (SpringMotion.isReducedMotion()) latestJump.setTranslationY(targetY);
         else latestJump.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
         int paddingTop = topInset + Ui.dp(getContext(), 82);
-        int paddingBottom = bottomDock.getHeight() + Ui.dp(getContext(), 8) + Math.round(overlap);
+        int dockClearAt = bottomDock.getHeight() + Ui.dp(getContext(), 8);
+        int paddingBottom = dockClearAt + Math.round(overlap);
         if (scroll.getPaddingTop() != paddingTop || scroll.getPaddingBottom() != paddingBottom)
             scroll.setPadding(0, paddingTop, 0, paddingBottom);
+        // The bottom fog translates with the dock; its local extent excludes IME overlap.
+        updateFogBounds(paddingTop, dockClearAt);
         if (followLatest) scheduleFollowLatest();
         else updateLatestJumpVisibility();
+    }
+
+    private void updateFogBounds(int topClearAt, int bottomClearAt) {
+        headerFog.setClearAtPx(topClearAt);
+        bottomFog.setClearAtPx(bottomClearAt);
     }
 
     private void setSuggestionsForIme(boolean keyboardOpen) {
