@@ -43,11 +43,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.xingyu.music.lab"
+        applicationId = "com.xingyu.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 140213
-        versionName = "140-lab.13"
+        versionCode = 1412
+        versionName = "141-stable"
     }
 
     buildTypes {
@@ -78,7 +78,7 @@ tasks.matching { it.name == "assembleDebug" }.configureEach {
         val apkDir = project.layout.buildDirectory.dir("outputs/apk/debug").get().asFile
         val source = apkDir.resolve("app-debug.apk")
         if (source.isFile) source.copyTo(
-            apkDir.resolve("LunaxyMusic-V140-Lab13-debug.apk"),
+            apkDir.resolve("LunaxyMusic-V141-Stable-debug.apk"),
             overwrite = true
         )
     }
@@ -90,7 +90,7 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
         val source = listOf(apkDir.resolve("app-release.apk"), apkDir.resolve("app-release-unsigned.apk"))
             .firstOrNull { it.isFile }
         if (source != null) source.copyTo(
-            apkDir.resolve("LunaxyMusic-V140-Lab13-release.apk"),
+            apkDir.resolve("LunaxyMusic-V141-Stable-release.apk"),
             overwrite = true
         )
     }
