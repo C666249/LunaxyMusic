@@ -38,8 +38,11 @@ final class LabUpdatePanel {
         progress.setProgressTintList(ColorStateList.valueOf(Ui.CYAN));
         progress.setMax(UpdateDownloadProgress.COMPLETE);
         if (!indeterminate) {
-            downloadPercent = Ui.text(host, UpdateDownloadProgress.label(0), 15f, Ui.TEXT, true);
-            downloadPercent.setGravity(Gravity.END);
+            downloadPercent = Ui.text(host, "下载进度  " + UpdateDownloadProgress.label(0), 20f, Ui.TEXT, true);
+            downloadPercent.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            downloadPercent.setVisibility(View.VISIBLE);
+            downloadPercent.setSingleLine(true);
+            downloadPercent.setMinHeight(Ui.dp(host, 32));
             downloadPercent.setFontFeatureSettings("tnum");
             LinearLayout.LayoutParams labelParams = Ui.lp(-1, -2);
             labelParams.topMargin = Ui.dp(host, 10);
@@ -52,7 +55,10 @@ final class LabUpdatePanel {
 
     void setProgress(int value) {
         if (progress != null) progress.setProgress(value);
-        if (downloadPercent != null) downloadPercent.setText(UpdateDownloadProgress.label(value));
+        if (downloadPercent != null) {
+            downloadPercent.setVisibility(View.VISIBLE);
+            downloadPercent.setText("下载进度  " + UpdateDownloadProgress.label(value));
+        }
     }
 
     void cancelOnDismiss(Runnable cancel) {

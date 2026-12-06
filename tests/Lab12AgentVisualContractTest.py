@@ -19,3 +19,11 @@ assert 'modalButton("启用此模型并测试", false)' in settings
 assert "positionElasticTabIndicator(providerTabs, providerInk, selected, 2, true)" in settings
 assert 'modalButton("DeepSeek"' not in settings and 'modalButton("Agnes / 兼容接口"' not in settings
 print("PASS: edge-to-edge Agent fog, borderless composer and shared elastic model tabs")
+
+assert "EXTRA_FADE_PX = 40" in fog and "params.height = clearAt + EXTRA_FADE_PX" in fog
+assert "float start = originalHeight - originalSpan" in fog and "float span = originalSpan + EXTRA_FADE_PX" in fog
+update_panel = (source / "update/LabUpdatePanel.java").read_text(encoding="utf-8")
+updater = (source / "update/LabUpdater.java").read_text(encoding="utf-8")
+assert '下载进度  ' in update_panel and "UpdateDownloadProgress.label(value)" in update_panel
+assert "p.setProgress(0)" in updater and "p.setProgress(progress)" in updater
+print("PASS: unchanged opaque plateau, 40 physical px longer fade, visible decimal download status")

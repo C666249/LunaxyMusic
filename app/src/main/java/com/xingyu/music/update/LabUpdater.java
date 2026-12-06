@@ -97,6 +97,7 @@ public final class LabUpdater {
         p.actions("取消",()->cancel.set(true),null,null);
         p.cancelOnDismiss(() -> cancel.set(true));
         p.show();
+        p.setProgress(0);
         new Thread(()->{
             File apk=null;int sid=-1;boolean committed=false;PackageInstaller installer=a.getPackageManager().getPackageInstaller();
             try{
@@ -113,7 +114,7 @@ public final class LabUpdater {
                         if (progress != prev && (now >= nextProgressAt || progress == UpdateDownloadProgress.COMPLETE)) {
                             prev = progress;
                             nextProgressAt = now + 80L;
-                            a.runOnUiThread(() -> { if (alive(a) && p.isShowing()) p.setProgress(progress); });
+                            a.runOnUiThread(() -> { if (alive(a) && !cancel.get()) p.setProgress(progress); });
                         }
                     }
                 }finally{c.disconnect();}

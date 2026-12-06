@@ -17,7 +17,9 @@ import android.view.ViewGroup;
 
 /** Floating black edge fog. The original scroll padding is a clear endpoint, not a clipping line. */
 final class AgentHeaderFog extends View {
-    private static final int GRADIENT_STEPS = 48;
+    private static final int GRADIENT_STEPS = 64;
+    // Extend only the transition, in physical screen pixels; opaque plateau stays fixed.
+    private static final int EXTRA_FADE_PX = 40;
     private static final float BACKDROP_SCALE = .5f;
     private final StarfieldView stars;
     private final LabBackdropFrame transcript;
@@ -48,15 +50,15 @@ final class AgentHeaderFog extends View {
     }
 
     int glassHeightPx() {
-        return Ui.dp(getContext(), profile.endDp());
+        return Ui.dp(getContext(), profile.endDp()) + EXTRA_FADE_PX;
     }
 
     /** Match the previous readable boundary, including system insets and multiline composer. */
     void setClearAtPx(int clearAt) {
         if (clearAt <= 0) return;
         ViewGroup.LayoutParams params = getLayoutParams();
-        if (params != null && params.height != clearAt) {
-            params.height = clearAt;
+        if (params != null && params.height != clearAt + EXTRA_FADE_PX) {
+            params.height = clearAt + EXTRA_FADE_PX;
             setLayoutParams(params);
         }
     }
@@ -69,8 +71,10 @@ final class AgentHeaderFog extends View {
         float edge = bottom ? h : 0;
         float clear = bottom ? 0 : h;
         // Fade begins within the controls rather than at the old transcript clip edge.
-        float span = Math.min(h, Ui.dp(getContext(), bottom ? 72 : 64));
-        float start = h - span;
+        float originalHeight = Math.max(0, h - EXTRA_FADE_PX);
+        float originalSpan = Math.min(originalHeight, Ui.dp(getContext(), bottom ? 72 : 64));
+        float start = originalHeight - originalSpan;
+        float span = originalSpan + EXTRA_FADE_PX;
         int size = GRADIENT_STEPS + 1;
         float[] stops = new float[size];
         int[] softColors = new int[size];
