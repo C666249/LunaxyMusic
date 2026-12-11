@@ -49,10 +49,22 @@ public final class LabUpdater {
     }
 
     private static final AtomicBoolean busy=new AtomicBoolean();
+    private static volatile LabUpdatePanel activePanel;
+    private static final String UPDATE_STATE="lunaxy_update_diagnostics";
+    static void recordOutcome(android.content.Context a,String reason){
+        a.getSharedPreferences(UPDATE_STATE,0).edit().putString("last",reason==null?"":reason).apply();
+    }
+    private static String lastOutcome(android.content.Context a){return a.getSharedPreferences(UPDATE_STATE,0).getString("last","");}
     private LabUpdater(){}
     public static void check(MainActivity a){
         Channel selected = channel(a.getPackageName());
-        if (selected == null || !busy.compareAndSet(false,true)) return;
+        if(selected==null)return;
+        if(!busy.compareAndSet(false,true)){
+            LabUpdatePanel running=activePanel;
+            if(running!=null&&running.belongsTo(a)&&!running.isShowing())running.show();
+            else if(running==null)say(a,"正在检查更新，请稍后再次打开");
+            return;
+        }
         LabUpdatePanel p = new LabUpdatePanel(a, "检查更新", "正在检查 " + selected.label + " 发布渠道…");
         p.addProgress(true);
         p.show();
@@ -75,11 +87,15 @@ public final class LabUpdater {
                     boolean visible = p.isShowing();
                     p.dismiss();busy.set(false);if(!alive(a)||!visible)return;
                     LabUpdatePanel prompt = new LabUpdatePanel(a, "发现 " + selected.label + " 新版本",
-                            name+" · "+String.format(Locale.ROOT,"%.1f MB",size/1048576.0)+"\n保留原有应用数据。");
+                            name+" · "+String.format(Locale.ROOT,"%.1f MB",size/1048576.0)+"\n保留原有应用数据。"
+                            +(lastOutcome(a).isEmpty()?"":"\n上次更新："+lastOutcome(a)));
                     prompt.actions("稍后",null,"下载并安装",()->download(a,selected,code,name,url,sha,signer,size));
                     prompt.show();
                 });
-            }catch(Exception e){finish(a,p,"检查失败："+msg(e));}
+            }catch(Exception e){
+                String reason="检查失败："+RangeApkDownload.describe(e);recordOutcome(a,reason);
+                a.runOnUiThread(()->{busy.set(false);if(alive(a)&&p.isShowing())p.failure(reason,()->check(a));else if(alive(a))say(a,reason);});
+            }
         },"LabCheck").start();
     }
     private static void download(MainActivity a,Channel selected,int code,String name,String url,String sha,String signer,long size){
@@ -92,53 +108,66 @@ public final class LabUpdater {
         }
         if(!busy.compareAndSet(false,true))return;
         AtomicBoolean cancel=new AtomicBoolean();
-        LabUpdatePanel p = new LabUpdatePanel(a, "下载 "+name, "正在下载并校验安装包");
-        p.addProgress(false);
-        p.actions("取消",()->cancel.set(true),null,null);
-        p.cancelOnDismiss(() -> cancel.set(true));
-        p.show();
-        p.setProgress(0);
+        LabUpdatePanel p=new LabUpdatePanel(a,"下载 "+name,"正在连接发布服务器");
+        activePanel=p;p.addProgress(false);p.addLanes();
+        p.actions("暂停并保留",()->cancel.set(true),null,null);
+        // Detaching the glass panel is NOT cancellation (navigation/theme/rotation may replace it).
+        // Only explicit pause, or destruction of this Activity, stops this session.
+        p.show();p.setProgress(0);
         new Thread(()->{
-            File apk=null;int sid=-1;boolean committed=false;PackageInstaller installer=a.getPackageManager().getPackageInstaller();
+            int sid=-1;boolean committed=false;String failure=null;
+            String stage="下载";PackageInstaller installer=a.getPackageManager().getPackageInstaller();
+            File dir=new File(a.getCacheDir(),"lunaxy-update-"+sha);
             try{
-                cleanup(a);apk=File.createTempFile("lab-update-",".apk",a.getCacheDir());
-                MessageDigest md=MessageDigest.getInstance("SHA-256");long total=0;int prev=-1;
-                long nextProgressAt = 0L;
-                HttpURLConnection c=open(url);
-                try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(apk)){
-                    byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){
-                        if(cancel.get())throw new IOException("已取消");total+=n;if(total>size||total>MAX_APK)throw new IOException("文件大小异常");
-                        out.write(b,0,n);md.update(b,0,n);
-                        int progress = UpdateDownloadProgress.inTenths(total, size);
-                        long now = SystemClock.elapsedRealtime();
-                        if (progress != prev && (now >= nextProgressAt || progress == UpdateDownloadProgress.COMPLETE)) {
-                            prev = progress;
-                            nextProgressAt = now + 80L;
-                            a.runOnUiThread(() -> { if (alive(a) && !cancel.get()) p.setProgress(progress); });
-                        }
-                    }
-                }finally{c.disconnect();}
-                if(total!=size||!sha.equals(hex(md.digest())))throw new IOException("APK 完整性校验失败");
+                cleanup(a);
+                pruneOtherVersions(a,dir);
+                RangeApkDownload engine=new RangeApkDownload(dir,size,sha,
+                    (start,end,range)->openRequest(url,range?"bytes="+start+"-"+end:null),
+                    snapshot->a.runOnUiThread(()->{if(alive(a)&&!cancel.get())p.updateDownload(snapshot);}),
+                    ()->cancel.get()||!alive(a));
+                File apk=engine.fetch();
+                stage="包名与签名校验";a.runOnUiThread(()->{if(alive(a)&&!cancel.get())p.stage("正在核验 APK 签名与版本");});
                 PackageManager pm=a.getPackageManager();PackageInfo next=pm.getPackageArchiveInfo(apk.getAbsolutePath(),signFlags()),old=pm.getPackageInfo(selected.packageName,signFlags());
-                if(next==null||!selected.packageName.equals(next.packageName)||version(next)!=code||!name.equals(next.versionName)||code<=version(old)||!signer.equals(cert(next))||!signer.equals(cert(old)))throw new IOException("APK 包名、版本或证书不匹配");
-                if(cancel.get()||!alive(a))throw new IOException("已取消");
+                if(next==null||!selected.packageName.equals(next.packageName)||version(next)!=code||!name.equals(next.versionName)||code<=version(old)||!signer.equals(cert(next))||!signer.equals(cert(old))){
+                    RangeApkDownload.clear(dir);throw new IOException("APK 包名、版本或证书不匹配，已拒绝安装");
+                }
+                if(cancel.get()||!alive(a))throw new IOException("已暂停，分段缓存保留");
+                stage="写入系统安装器";a.runOnUiThread(()->{if(alive(a)&&!cancel.get())p.stage("正在写入系统安装器");});
                 PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);params.setAppPackageName(selected.packageName);params.setSize(size);
                 if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
                 sid=installer.createSession(params);
                 try(PackageInstaller.Session session=installer.openSession(sid)){
                     try(InputStream in=new FileInputStream(apk);OutputStream out=session.openWrite("base.apk",0,size)){
-                        byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){if(cancel.get())throw new IOException("已取消");out.write(b,0,n);}session.fsync(out);
+                        byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){if(cancel.get()||!alive(a))throw new IOException("已暂停，分段缓存保留");out.write(b,0,n);}session.fsync(out);
                     }
-                    if(cancel.get())throw new IOException("已取消");
-                    if (!apk.delete()) throw new IOException("无法清理下载的安装包");
+                    if(cancel.get()||!alive(a))throw new IOException("已暂停，分段缓存保留");
                     Intent result=new Intent(a,LabInstallReceiver.class).setAction(action(selected.packageName));
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
                     session.commit(PendingIntent.getBroadcast(a,sid,result,flags).getIntentSender());committed=true;
                 }
-                finish(a,p,"请在系统安装界面确认覆盖更新");
-            }catch(Exception e){finish(a,p,"更新未完成："+msg(e));}
-            finally{if(!committed&&sid>=0)try{installer.abandonSession(sid);}catch(Exception ignored){}if(apk!=null&&apk.exists())apk.delete();}
+                recordOutcome(a,"");
+                RangeApkDownload.clear(dir);
+            }catch(Exception e){
+                failure=(cancel.get()||!alive(a))?"已暂停，已下载分段保留":stage+"未完成："+RangeApkDownload.describe(e);
+                recordOutcome(a,failure);
+            }finally{
+                if(!committed&&sid>=0)try{installer.abandonSession(sid);}catch(Exception ignored){}
+                // Keep part files for the next attempt; discard only the assembled duplicate.
+                new File(dir,"verified.apk").delete();
+            }
+            final String problem=failure;final boolean installed=committed;
+            a.runOnUiThread(()->{
+                activePanel=null;busy.set(false);
+                if(!alive(a))return;
+                if(installed){p.stage("下载与校验完成，等待系统安装确认");p.dismiss();say(a,"请在系统安装界面确认覆盖更新");}
+                else if(p.isShowing())p.failure(problem==null?"更新未完成":problem,()->download(a,selected,code,name,url,sha,signer,size));
+                else say(a,problem==null?"更新未完成，重新打开检查更新查看原因":problem);
+            });
         },"LabDownload").start();
+    }
+    private static void pruneOtherVersions(Activity a,File keep){
+        File[] dirs=a.getCacheDir().listFiles((d,n)->n.matches("lunaxy-update-[0-9a-f]{64}"));
+        if(dirs!=null)for(File dir:dirs)if(!dir.equals(keep)&&dir.isDirectory())RangeApkDownload.clear(dir);
     }
     private static void cleanup(Activity a){File[] fs=a.getCacheDir().listFiles((d,n)->n.startsWith("lab-update-")&&n.endsWith(".apk"));if(fs!=null)for(File f:fs)f.delete();}
     private static boolean alive(Activity a){return !a.isFinishing()&&!a.isDestroyed();}
@@ -151,13 +180,26 @@ public final class LabUpdater {
     private static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();}
     private static String readText(String url)throws Exception{HttpURLConnection c=open(url);try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){if(out.size()+n>65536)throw new IOException("清单过大");out.write(b,0,n);}return new String(out.toByteArray(),StandardCharsets.UTF_8);}finally{c.disconnect();}}
     private static HttpURLConnection open(String value)throws Exception{
+        HttpURLConnection c=openRequest(value,null);
+        int status=c.getResponseCode();
+        if(status!=200){c.disconnect();throw new IOException(status==404?"此渠道暂未发布安装包":"HTTP "+status);}
+        return c;
+    }
+    private static HttpURLConnection openRequest(String value,String range)throws Exception{
         URL url=new URL(value);
         for(int i=0;i<7;i++){
             String host=url.getHost().toLowerCase(Locale.ROOT);
             if(!"https".equals(url.getProtocol())||url.getUserInfo()!=null||!(host.equals("github.com")||host.endsWith(".githubusercontent.com")))throw new IOException("不可信更新地址");
-            HttpURLConnection c=(HttpURLConnection)url.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(30000);c.setRequestProperty("User-Agent","Lunaxy-Lab-Updater");c.setRequestProperty("Cache-Control","no-cache");
-            int status=c.getResponseCode();if(status>=300&&status<400){String next=c.getHeaderField("Location");c.disconnect();if(next==null)throw new IOException("重定向无效");url=new URL(url,next);continue;}
-            if(status!=200){c.disconnect();throw new IOException(status==404?"此渠道暂未发布安装包":"HTTP "+status);}return c;
-        }throw new IOException("重定向次数过多");
+            HttpURLConnection c=(HttpURLConnection)url.openConnection();
+            c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(15000);
+            c.setRequestProperty("User-Agent","Lunaxy-Stable-Updater");c.setRequestProperty("Cache-Control","no-cache");c.setRequestProperty("Accept-Encoding","identity");
+            if(range!=null)c.setRequestProperty("Range",range);
+            try{
+                int status=c.getResponseCode();
+                if(status>=300&&status<400){String next=c.getHeaderField("Location");c.disconnect();if(next==null)throw new IOException("重定向无效");url=new URL(url,next);continue;}
+                return c;
+            }catch(Exception e){c.disconnect();throw e;}
+        }
+        throw new IOException("重定向次数过多");
     }
 }
