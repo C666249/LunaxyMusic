@@ -174,14 +174,17 @@ public final class AgentToolRegistry {
         add("playback_control", "控制 Lunaxy 播放器。action 仅支持 play_pause、next、previous、pause、resume。",
                 schema(new String[][]{{"action","string","play_pause / next / previous / pause / resume"}}, new String[]{"action"}), args -> {
                     String action = args.optString("action", "").trim();
-                    if(!java.util.Set.of("play_pause","next","previous","pause","resume").contains(action))return fail("无效的播放器控制指令");
+                    if(!java.util.Arrays.asList("play_pause","next","previous","pause","resume").contains(action))return fail("无效的播放器控制指令");
                     JSONObject before=env.agentPlaybackState();
                     if(!before.optBoolean("connected",false))return fail("播放器尚未连接");
                     boolean wantPlaying=!("pause".equals(action)||"play_pause".equals(action)&&before.optBoolean("playing",false));
                     String target=stateKey(before);
                     if(target.isEmpty())return fail("当前没有可控制的歌曲");
-                    if("next".equals(action)||"previous".equals(action))target="";
                     env.agentPlaybackAction(action);
+                    if("next".equals(action)||"previous".equals(action)){
+                        target=stateKey(env.agentPlaybackState());
+                        if(target.isEmpty())return fail("未读取到播放器切换后的目标歌曲");
+                    }
                     JSONObject state=awaitPlayback(target,wantPlaying,before,action);
                     if(!state.optBoolean("verified",false))return state;
                     JSONObject result=ok().put("verified",true).put("action",action).put("playback",state.optJSONObject("playback"));
@@ -379,6 +382,9 @@ public final class AgentToolRegistry {
                                 args.optInt("after_track_number", 0), args.optInt("before_track_number", 0),
                                 queueBefore == null ? 0 : queueBefore.size());
                     } catch (IllegalArgumentException badPosition) { return fail(badPosition.getMessage()); }
+                    if(queueBefore.isEmpty()&&placement==-1)placement=-2;
+                    int initialIndex=env.agentPlaybackState().optInt("queue_index",-1);
+                    List<String> expected=AgentEvidence.expectedQueue(queueKeys(queueBefore),queueKeys(selected),initialIndex,placement);
                     if (placement >= 0) {
                         // Never relocate the currently-playing track as an insertion side effect.
                         int currentIndex = env.agentPlaybackState().optInt("queue_index", -1);
@@ -390,7 +396,7 @@ public final class AgentToolRegistry {
                         env.agentQueueInsertAt(selected, placement);
                     } else env.agentQueueAdd(selected, placement == -1 ? "next" : "end");
                     List<Song> after = env.agentQueueSnapshot();
-                    if(!queueContains(after,selected))return fail("未核验到目标歌曲全部进入队列");
+                    if(!expected.equals(queueKeys(after)))return fail("未核验到目标歌曲及其指定队列顺序");
                     noteQueueMutation("add_to_queue",queueBefore,after);
                     return ok().put("verified",true).put("position", placement == -1 ? "next" : placement == -2 ? "end" : "index")
                             .put("insert_index", placement >= 0 ? placement : JSONObject.NULL)
@@ -472,15 +478,18 @@ public final class AgentToolRegistry {
                             .put("tracks",new JSONArray());
                     boolean apply=args.optBoolean("apply",false);
                     if(apply) {
+                        if(before.isEmpty()&&placement==-1)placement=-2;
+                        int initialIndex=env.agentPlaybackState().optInt("queue_index",-1);
+                        List<String> expected=AgentEvidence.expectedQueue(queueKeys(before),queueKeys(selected),initialIndex,placement);
                         if (placement >= 0) env.agentQueueInsertAt(selected, placement);
-                        else env.agentQueueAdd(selected,position);
+                        else env.agentQueueAdd(selected,placement==-1?"next":"end");
                         List<Song> after=env.agentQueueSnapshot();
-                        if(!queueContains(after,selected))return fail("未核验到推荐歌曲全部加入队列");
+                        if(!expected.equals(queueKeys(after)))return fail("未核验到推荐歌曲及其指定队列顺序");
                         noteQueueMutation("build_smart_queue",before,after);
                     }
                     return ok().put("verified",apply).put("applied",apply).put("requested",limit).put("matched",selected.size())
                             .put("style",style).put("tracks",songsWithRefs(selected,selected.size()))
-                            .put("note",apply?"已请求播放器更新队列":"仅预览；队列未修改");
+                            .put("note",apply?"已核验歌曲及播放队列顺序":"仅预览；队列未修改");
                 });
 
         add("audit_playlist", "只读检查指定歌单的重复歌曲及疑似翻唱/live版本，不会删除或改动歌单。",
@@ -565,12 +574,10 @@ public final class AgentToolRegistry {
                 });
     }
 
-    private static boolean queueContains(List<Song> queue,List<Song> selected) {
-        if(queue==null)return false;
-        java.util.HashSet<String> keys=new java.util.HashSet<>();
-        for(Song song:queue)if(song!=null)keys.add(song.key());
-        for(Song song:selected)if(song==null||!keys.contains(song.key()))return false;
-        return true;
+    private static List<String> queueKeys(List<Song> queue){
+        List<String> keys=new ArrayList<>();
+        if(queue!=null)for(Song song:queue)if(song!=null)keys.add(song.key());
+        return keys;
     }
 
     private static Song exactPlaybackCandidate(String query,List<Song> found) {
@@ -604,10 +611,10 @@ public final class AgentToolRegistry {
             boolean matches=target.isEmpty()||target.equals(key);
             if(before!=null&&("next".equals(action)||"previous".equals(action))){
                 boolean restart="previous".equals(action)&&before.optLong("position_ms",0)>5000 || before.optInt("queue_size",0)==1;
-                matches=restart?key.equals(stateKey(before))&&pos<before.optLong("position_ms",0):!key.equals(stateKey(before))&&state.optInt("queue_index",-1)!=before.optInt("queue_index",-1);
+                matches=matches&&(restart?key.equals(stateKey(before))&&pos<before.optLong("position_ms",0):!key.equals(stateKey(before))&&state.optInt("queue_index",-1)!=before.optInt("queue_index",-1));
             }
             if(ready&&matches&&state.optBoolean("playing",false)==wantPlaying){
-                if(!wantPlaying || key.equals(lastKey)&&pos>lastPosition&&lastPosition>=0)
+                if(AgentEvidence.playbackReady(state.optBoolean("connected",false),state.optBoolean("preparing",true),key,state.optString("error",""),state.optBoolean("playing",false),wantPlaying,target,pos,lastKey,lastPosition))
                     return ok().put("verified",true).put("playback",state);
                 lastKey=key;lastPosition=pos;
             }else{lastKey="";lastPosition=-1;}
