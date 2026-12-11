@@ -1,3 +1,7 @@
+# Lunaxy Stable V144 — Agent evidence and native trace
+
+- Based on Stable V143. Native function calling remains; bounded 5 tool rounds / 12 calls and one missing-action format repair. Strict UTF-8/JSON response and completion checks; mutation replies are derived from verified receipts, not model prose. Playback waits for target, connected state, no loading/error and increasing position. Timeout is unconfirmed; no automatic playback repeat. Main-thread bridge reports timeout/errors. Verified library/queue readback where available. Native trace semantic icons ported from Nexa 149; 12-spoke spinner. No new permissions, signing or playback-chain changes. Physical device validation pending.
+
 > 当前版本：V132 Stable · V131 基础上仅修正暂停时 B 光幕继续流动，详见 RELEASE_NOTES_V132.md。
 
 ## V129 Stable · 2026-10-10

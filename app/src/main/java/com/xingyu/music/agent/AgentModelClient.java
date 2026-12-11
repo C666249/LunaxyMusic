@@ -43,7 +43,8 @@ final class AgentModelClient {
                 code = connection.getResponseCode();
                 if (code >= 200 && code < 300) {
                     try (InputStream input = connection.getInputStream()) {
-                        return new JSONObject(readBounded(input));
+                        try {return new JSONObject(readBounded(input));}
+                        catch(org.json.JSONException invalid){throw new IllegalStateException("服务商响应格式无效，请重试");}
                     }
                 }
             } catch (SocketTimeoutException error) {
@@ -66,7 +67,7 @@ final class AgentModelClient {
             if (out.size() + size > MAX_RESPONSE_BYTES) throw new IllegalStateException("模型回复超出大小限制");
             out.write(buffer, 0, size);
         }
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        return AgentEvidence.decode(out.toByteArray());
     }
 
     private static String statusMessage(String provider, int code) {

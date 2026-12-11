@@ -7314,49 +7314,44 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     @Override public org.json.JSONObject agentPlaybackState() {
-        org.json.JSONObject out = new org.json.JSONObject();
-        try {
-            PlaybackSnapshot snap = playback == null ? null : playback.snapshot();
-            if (snap == null) return out.put("connected", false);
-            out.put("connected", true).put("playing", snap.playing).put("position_ms", snap.positionMs)
-                    .put("duration_ms", snap.durationMs).put("queue_index", snap.queueIndex).put("queue_size", snap.queueSize);
-            if (snap.song != null) out.put("song", new org.json.JSONObject().put("title", snap.song.title)
-                    .put("artist", snap.song.artist).put("album", snap.song.album).put("source", snap.song.sourceLabel()));
-            out.put("listening_mode", agentIsImmersiveMode() ? "immersive" : "normal");
-            out.put("sleep_timer_remaining_ms", agentSleepTimerRemainingMs());
-            if (snap.error != null && !snap.error.isEmpty()) out.put("error", snap.error);
-        } catch (Exception ignored) { }
-        return out;
+        java.util.concurrent.atomic.AtomicReference<org.json.JSONObject> result=new java.util.concurrent.atomic.AtomicReference<>();
+        runAgentPlayerAction(() -> {
+            org.json.JSONObject out=new org.json.JSONObject();
+            try {
+                PlaybackSnapshot snap=playback==null?null:playback.snapshot();
+                if(snap==null){result.set(out.put("connected",false));return;}
+                out.put("connected",true).put("playing",snap.playing).put("preparing",playback.isPreparing())
+                    .put("position_ms",snap.positionMs).put("duration_ms",snap.durationMs)
+                    .put("queue_index",snap.queueIndex).put("queue_size",snap.queueSize);
+                if(snap.song!=null)out.put("song",new org.json.JSONObject().put("title",snap.song.title)
+                    .put("artist",snap.song.artist).put("album",snap.song.album).put("source",snap.song.sourceLabel()).put("key",snap.song.key()));
+                out.put("listening_mode",agentIsImmersiveMode()).put("sleep_timer_remaining_ms",agentSleepTimerRemainingMs());
+                if(snap.error!=null&&!snap.error.isEmpty())out.put("error",snap.error);
+                result.set(out);
+            }catch(org.json.JSONException e){throw new IllegalStateException("无法读取播放器状态",e);}
+        });
+        return result.get();
     }
 
     @Override public List<Song> agentQueueSnapshot() {
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            return playback == null ? new ArrayList<>() : playback.queueSnapshot();
-        }
-        java.util.concurrent.atomic.AtomicReference<List<Song>> result =
-                new java.util.concurrent.atomic.AtomicReference<>(new ArrayList<>());
-        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        main.post(() -> {
-            try { result.set(playback == null ? new ArrayList<>() : playback.queueSnapshot()); }
-            finally { latch.countDown(); }
+        java.util.concurrent.atomic.AtomicReference<List<Song>> result=new java.util.concurrent.atomic.AtomicReference<>();
+        runAgentPlayerAction(() -> {
+            if(playback==null)throw new IllegalStateException("播放器尚未连接，无法核验队列");
+            result.set(new ArrayList<>(playback.queueSnapshot()));
         });
-        try { latch.await(1200L, TimeUnit.MILLISECONDS); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        return new ArrayList<>(result.get());
+        return result.get();
     }
 
     private void runAgentPlayerAction(Runnable action) {
-        if (action == null) return;
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            action.run();
-            return;
-        }
-        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        main.post(() -> {
-            try { action.run(); } finally { latch.countDown(); }
-        });
-        try { latch.await(1500L, TimeUnit.MILLISECONDS); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        if(action==null)throw new IllegalArgumentException("缺少播放器操作");
+        if(Thread.currentThread().isInterrupted())throw new IllegalStateException("操作已取消");
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()){action.run();return;}
+        java.util.concurrent.FutureTask<Void> task=new java.util.concurrent.FutureTask<>(action,null);
+        if(!main.post(task))throw new IllegalStateException("播放器线程不可用");
+        try {task.get(1500L,TimeUnit.MILLISECONDS);}
+        catch(java.util.concurrent.TimeoutException e){task.cancel(false);throw new IllegalStateException("播放器响应超时，操作结果未确认；请检查当前状态");}
+        catch(InterruptedException e){task.cancel(false);Thread.currentThread().interrupt();throw new IllegalStateException("操作已取消，结果未确认");}
+        catch(java.util.concurrent.ExecutionException e){throw new IllegalStateException(e.getCause()==null?"播放器操作失败":e.getCause().getMessage(),e);}
     }
 
     @Override public void agentPlaySong(Song song) {
@@ -7415,15 +7410,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     @Override public void agentQueueRemove(int index) {
-        runAgentPlayerAction(() -> { if (playback != null) playback.removeAt(index); });
+        runAgentPlayerAction(() -> { if (playback == null) throw new IllegalStateException("播放器尚未连接"); playback.removeAt(index); });
     }
 
     @Override public void agentQueueMove(int from, int to) {
-        runAgentPlayerAction(() -> { if (playback != null) playback.moveQueueItem(from, to); });
+        runAgentPlayerAction(() -> { if (playback == null) throw new IllegalStateException("播放器尚未连接"); playback.moveQueueItem(from, to); });
     }
 
     @Override public void agentQueuePlayAt(int index) {
-        runAgentPlayerAction(() -> { if (playback != null) playback.playAt(index); });
+        runAgentPlayerAction(() -> { if (playback == null) throw new IllegalStateException("播放器尚未连接"); playback.playAt(index); });
     }
 
     @Override public void agentSetListeningMode(boolean immersive) {
@@ -7460,15 +7455,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     @Override public void agentPlaybackAction(String action) {
         String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
-        main.post(() -> {
-            if (playback == null) return;
+        runAgentPlayerAction(() -> {
+            if (playback == null) throw new IllegalStateException("播放器尚未连接");
             switch (a) {
                 case "play_pause": playback.toggle(); break;
                 case "next": playback.next(); break;
                 case "previous": playback.previous(); break;
                 case "pause": playback.pause(); break;
-                case "resume": if (!playback.snapshot().playing) playback.toggle(); break;
-                default: break;
+                case "resume": if (!playback.snapshot().playing) playback.resume(); break;
+                default: throw new IllegalArgumentException("未知播放控制");
             }
         });
     }

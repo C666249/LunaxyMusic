@@ -96,6 +96,7 @@ public final class AgentPanel extends FrameLayout {
     private AgentTraceCard activeTrace;
     private final StringBuilder activeTraceDetail = new StringBuilder();
     private int activeTraceTools;
+    private boolean activeTraceHadFailure;
     private long activeTraceStartedAt;
     private int lastKeyboardInset = -1;
     private View pendingPermissionCard;
@@ -438,6 +439,7 @@ public final class AgentPanel extends FrameLayout {
         orb.setPhase(AgentOrbView.Phase.THINKING);
         subtitle.setText("Thinking · Tools stay observable");
         activeTraceTools = 0;
+        activeTraceHadFailure = false;
         activeTraceStartedAt = android.os.SystemClock.elapsedRealtime();
         activeTraceDetail.setLength(0);
         activeTraceDetail.append("• 已收到请求\n• 正在判断需要读取的数据或执行的能力");
@@ -453,7 +455,8 @@ public final class AgentPanel extends FrameLayout {
     }
 
     public void appendAssistant(String text) {
-        completeExecution(true, "完成 · 继续问我也可以");
+        boolean verified=!activeTraceHadFailure && (text==null||!text.contains("未确认")&&!text.contains("尚未全部确认")&&!text.contains("后续模型处理未完成"));
+        completeExecution(verified, verified?"回复完成":"存在未核验步骤 · 查看实际回执");
         revealAssistantAnswer(text);
         subtitle.setText("Listen · Discover · Act");
         orb.setPhase(AgentOrbView.Phase.SPEAKING);
@@ -564,6 +567,7 @@ public final class AgentPanel extends FrameLayout {
         ensureTrace();
         String friendly = friendlyTool(name);
         activeTraceTools++;
+        if(!success)activeTraceHadFailure=true;
         String detail = compact(preview, 520);
         if ("add_songs_to_playlist".equals(name) && preview != null) {
             try {
@@ -579,7 +583,7 @@ public final class AgentPanel extends FrameLayout {
         }
         appendTraceLine((success ? "✓ " : "× ") + friendly + (detail.isEmpty() ? "" : "\n  结果 " + detail));
         activeTrace.finishToolStep(name, success, preview);
-        String label = success ? "已完成 " + activeTraceTools + " 项能力 · 正在继续" : friendly + "失败 · 正在换一种方式";
+        String label = success ? "已完成 " + activeTraceTools + " 项能力 · 正在继续" : friendly + "未完成 · 查看实际结果";
         orb.setPhase(success ? AgentOrbView.Phase.THINKING : AgentOrbView.Phase.ERROR);
         activeTrace.update(success ? AgentTraceCard.State.RUNNING : AgentTraceCard.State.FAILED, "处理过程", label, activeTraceDetail.toString());
     }
@@ -611,6 +615,7 @@ public final class AgentPanel extends FrameLayout {
         activeTrace = null;
         activeTraceDetail.setLength(0);
         activeTraceTools = 0;
+        activeTraceHadFailure = false;
     }
 
     private void observeTranscriptGesture(MotionEvent event) {

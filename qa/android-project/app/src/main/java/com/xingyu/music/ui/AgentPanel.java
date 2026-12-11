@@ -96,6 +96,7 @@ public final class AgentPanel extends FrameLayout {
     private AgentTraceCard activeTrace;
     private final StringBuilder activeTraceDetail = new StringBuilder();
     private int activeTraceTools;
+    private boolean activeTraceHadFailure;
     private long activeTraceStartedAt;
     private int lastKeyboardInset = -1;
     private View pendingPermissionCard;
@@ -105,12 +106,20 @@ public final class AgentPanel extends FrameLayout {
     private FrameLayout messageActionsLayer;
     private final ViewTreeObserver.OnGlobalLayoutListener keyboardListener = this::syncKeyboardInset;
 
+    private final StarfieldView agentStars;
+    private final LinearLayout header;
+    private final AgentHeaderFog headerFog;
+    private final AgentHeaderFog bottomFog;
+    private int topInset;
+    private int bottomInset;
+
     public AgentPanel(Context context) {
         super(context);
         setClickable(true);
         setFocusable(true);
         setClipChildren(false);
-        setBackground(new AgentFogBackdrop(AppearanceSystem.isLight()));
+        agentStars = new StarfieldView(context);
+        addView(agentStars, Ui.frame(-1, -1, Gravity.FILL));
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
 
         // Transcript owns the whole surface. Header and composer are floating layers above it.
@@ -124,30 +133,26 @@ public final class AgentPanel extends FrameLayout {
                 return super.onTouchEvent(event);
             }
         };
-        scroll.setOnScrollChangeListener((View view, int x, int y, int oldX, int oldY) -> {
-            // A reader who manually returns to the bottom opts back into live following.
-            if (!followLatest && y > oldY && distanceFromLatest() <= Ui.dp(getContext(), 10)) followLatest = true;
-            updateLatestJumpVisibility();
-        });
-        // Keep transcript content out of the fixed header and composer regions.
-        scroll.setClipToPadding(true);
+        // Padding reserves resting space; drawing must extend through it into the floating fog.
+        scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setFillViewport(true);
         messages = Ui.column(context);
         messages.setPadding(Ui.dp(context, 4), 0, Ui.dp(context, 4), Ui.dp(context, 8));
         scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
         scroll.setPadding(0, Ui.dp(context, 82), 0, Ui.dp(context, 126));
-        addView(scroll, Ui.frame(-1, -1, Gravity.FILL));
+        LabBackdropFrame transcript = new LabBackdropFrame(context);
+        transcript.addView(scroll, Ui.frame(-1, -1, Gravity.FILL));
+        addView(transcript, Ui.frame(-1, -1, Gravity.FILL));
         messages.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
             // Handles tool rows, cascade disclosure, and long answers as they grow.
             if (b - t != ob - ot) onTranscriptContentChanged();
         });
         addWelcome();
 
-        LinearLayout header = Ui.row(context);
+        header = Ui.row(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(Ui.dp(context, 9), Ui.dp(context, 6), Ui.dp(context, 5), Ui.dp(context, 6));
-        header.setBackground(Ui.functionalGlass(26, context));
         orb = new AgentOrbView(context);
         header.addView(orb, Ui.lp(Ui.dp(context, 44), Ui.dp(context, 44)));
 
@@ -182,19 +187,27 @@ public final class AgentPanel extends FrameLayout {
         hp.leftMargin = Ui.dp(context, 14);
         hp.rightMargin = Ui.dp(context, 14);
         hp.topMargin = Ui.dp(context, 11);
+        headerFog = new AgentHeaderFog(agentStars, transcript, false);
+        bottomFog = new AgentHeaderFog(agentStars, transcript, true);
+        addView(headerFog, Ui.frame(-1, headerFog.glassHeightPx(), Gravity.TOP));
+        scroll.setOnScrollChangeListener((View view, int x, int y, int oldX, int oldY) -> {
+            if (!followLatest && y > oldY && distanceFromLatest() <= Ui.dp(getContext(), 10)) followLatest = true;
+            updateLatestJumpVisibility();
+            headerFog.invalidate();
+            if (bottomFog != null) bottomFog.invalidate();
+        });
         addView(header, hp);
 
         bottomDock = Ui.column(context);
         bottomDock.setClipChildren(false);
-        bottomDock.setBackground(new AgentDockScrimDrawable(AppearanceSystem.isLight()));
-        bottomDock.setPadding(0, Ui.dp(context, 12), 0, 0);
+        addView(bottomFog, Ui.frame(-1, bottomFog.glassHeightPx(), Gravity.BOTTOM));
+        bottomDock.setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 14), Ui.dp(context, 11));
         suggestions = suggestionStrip(context);
         bottomDock.addView(suggestions, Ui.lp(-1, Ui.dp(context, 44)));
 
         LinearLayout composer = Ui.row(context);
         composer.setGravity(Gravity.CENTER_VERTICAL);
         composer.setPadding(Ui.dp(context, 6), Ui.dp(context, 5), Ui.dp(context, 5), Ui.dp(context, 5));
-        composer.setBackground(Ui.functionalGlass(28, context));
         input = new EditText(context);
         input.setSingleLine(false);
         input.setMaxLines(4);
@@ -202,7 +215,7 @@ public final class AgentPanel extends FrameLayout {
         input.setMaxHeight(Ui.dp(context, 112));
         input.setTextColor(Ui.TEXT);
         input.setHintTextColor(Ui.DIM);
-        input.setHint("Message Lunaxy Agent…");
+        input.setHint("给 Lunaxy Agent 发消息");
         input.setTextSize(14.5f);
         input.setBackgroundColor(Color.TRANSPARENT);
         input.setPadding(Ui.dp(context, 10), Ui.dp(context, 7), Ui.dp(context, 7), Ui.dp(context, 7));
@@ -216,8 +229,7 @@ public final class AgentPanel extends FrameLayout {
             if (callbacks != null) callbacks.onVoice();
         });
         composer.addView(mic, Ui.lp(Ui.dp(context, 46), Ui.dp(context, 46)));
-        FrameLayout send = Ui.iconButton(context, IconView.Type.SPARK, 46, Color.rgb(10, 14, 20), Ui.CYAN);
-        send.setBackground(Ui.primaryFill(Ui.CYAN, 23, context));
+        FrameLayout send = Ui.iconButton(context, IconView.Type.SPARK, 46, Ui.CYAN, Color.TRANSPARENT);
         send.setContentDescription("发送给 Agent");
         send.setOnClickListener(v -> submit());
         composer.addView(send, Ui.lp(Ui.dp(context, 46), Ui.dp(context, 46)));
@@ -230,10 +242,9 @@ public final class AgentPanel extends FrameLayout {
         bottomDock.addView(composer, cp);
 
         FrameLayout.LayoutParams bp = Ui.frame(-1, -2, Gravity.BOTTOM);
-        bp.leftMargin = Ui.dp(context, 14);
-        bp.rightMargin = Ui.dp(context, 14);
-        bp.bottomMargin = Ui.dp(context, 11);
         addView(bottomDock, bp);
+        updateFogBounds(scroll.getPaddingTop(), scroll.getPaddingBottom());
+        bottomDock.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> syncKeyboardInset());
 
         latestJump = new AgentLatestJumpView(context);
         // Center the latest-message affordance above the composer. The 48dp touch
@@ -360,6 +371,33 @@ public final class AgentPanel extends FrameLayout {
     }
 
     public void setInputText(String text) { input.setText(text == null ? "" : text); input.setSelection(input.length()); }
+
+    public void matchHomeStarfield(int accent, float speed) {
+        agentStars.setBackgroundColor(Ui.BG);
+        agentStars.setAccentColor(accent);
+        agentStars.setMotionSpeedMultiplier(speed);
+    }
+
+    public void setWindowInsets(int top, int bottom) {
+        if (topInset == top && bottomInset == bottom) return;
+        topInset = top;
+        bottomInset = bottom;
+        FrameLayout.LayoutParams headerParams = (FrameLayout.LayoutParams) header.getLayoutParams();
+        headerParams.topMargin = top + Ui.dp(getContext(), 11);
+        header.setLayoutParams(headerParams);
+        int side = Ui.dp(getContext(), 14);
+        bottomDock.setPadding(side, Ui.dp(getContext(), 12), side, bottom + Ui.dp(getContext(), 11));
+        FrameLayout.LayoutParams jumpParams = (FrameLayout.LayoutParams) latestJump.getLayoutParams();
+        jumpParams.bottomMargin = bottom + Ui.dp(getContext(), 144);
+        latestJump.setLayoutParams(jumpParams);
+        scroll.setPadding(0, top + Ui.dp(getContext(), 82), 0, bottom + Ui.dp(getContext(), 126));
+        updateFogBounds(scroll.getPaddingTop(), scroll.getPaddingBottom());
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (changedView == this && agentStars != null) agentStars.setVisibility(visibility);
+    }
     public String inputText() { return input.getText() == null ? "" : input.getText().toString(); }
 
     public void focusInput() {
@@ -401,6 +439,7 @@ public final class AgentPanel extends FrameLayout {
         orb.setPhase(AgentOrbView.Phase.THINKING);
         subtitle.setText("Thinking · Tools stay observable");
         activeTraceTools = 0;
+        activeTraceHadFailure = false;
         activeTraceStartedAt = android.os.SystemClock.elapsedRealtime();
         activeTraceDetail.setLength(0);
         activeTraceDetail.append("• 已收到请求\n• 正在判断需要读取的数据或执行的能力");
@@ -416,7 +455,8 @@ public final class AgentPanel extends FrameLayout {
     }
 
     public void appendAssistant(String text) {
-        completeExecution(true, "完成 · 继续问我也可以");
+        boolean verified=!activeTraceHadFailure && (text==null||!text.contains("未确认")&&!text.contains("尚未全部确认")&&!text.contains("后续模型处理未完成"));
+        completeExecution(verified, verified?"回复完成":"存在未核验步骤 · 查看实际回执");
         revealAssistantAnswer(text);
         subtitle.setText("Listen · Discover · Act");
         orb.setPhase(AgentOrbView.Phase.SPEAKING);
@@ -527,6 +567,7 @@ public final class AgentPanel extends FrameLayout {
         ensureTrace();
         String friendly = friendlyTool(name);
         activeTraceTools++;
+        if(!success)activeTraceHadFailure=true;
         String detail = compact(preview, 520);
         if ("add_songs_to_playlist".equals(name) && preview != null) {
             try {
@@ -542,7 +583,7 @@ public final class AgentPanel extends FrameLayout {
         }
         appendTraceLine((success ? "✓ " : "× ") + friendly + (detail.isEmpty() ? "" : "\n  结果 " + detail));
         activeTrace.finishToolStep(name, success, preview);
-        String label = success ? "已完成 " + activeTraceTools + " 项能力 · 正在继续" : friendly + "失败 · 正在换一种方式";
+        String label = success ? "已完成 " + activeTraceTools + " 项能力 · 正在继续" : friendly + "未完成 · 查看实际结果";
         orb.setPhase(success ? AgentOrbView.Phase.THINKING : AgentOrbView.Phase.ERROR);
         activeTrace.update(success ? AgentTraceCard.State.RUNNING : AgentTraceCard.State.FAILED, "处理过程", label, activeTraceDetail.toString());
     }
@@ -574,6 +615,7 @@ public final class AgentPanel extends FrameLayout {
         activeTrace = null;
         activeTraceDetail.setLength(0);
         activeTraceTools = 0;
+        activeTraceHadFailure = false;
     }
 
     private void observeTranscriptGesture(MotionEvent event) {
@@ -967,7 +1009,7 @@ public final class AgentPanel extends FrameLayout {
         boolean open = keyboard > 0;
         int[] dockLocation = new int[2];
         bottomDock.getLocationOnScreen(dockLocation);
-        float unshiftedBottom = dockLocation[1] + bottomDock.getHeight() - bottomDock.getTranslationY();
+        float unshiftedBottom = dockLocation[1] + bottomDock.getHeight() - bottomInset - bottomDock.getTranslationY();
         float overlap = open ? Math.max(0f, unshiftedBottom - visible.bottom + Ui.dp(getContext(), 8)) : 0f;
         float targetY = -overlap;
         if (keyboard != lastKeyboardInset) {
@@ -976,17 +1018,32 @@ public final class AgentPanel extends FrameLayout {
         }
         if (Math.abs(bottomDock.getTranslationY() - targetY) > 1f) {
             bottomDock.animate().cancel();
-            if (SpringMotion.isReducedMotion()) bottomDock.setTranslationY(targetY);
-            else bottomDock.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
+            bottomFog.animate().cancel();
+            if (SpringMotion.isReducedMotion()) {
+                bottomDock.setTranslationY(targetY);
+                bottomFog.setTranslationY(targetY);
+            } else {
+                bottomDock.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
+                bottomFog.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
+            }
         }
         // The latest-message affordance stays a constant gap above the floating composer.
         latestJump.animate().cancel();
         if (SpringMotion.isReducedMotion()) latestJump.setTranslationY(targetY);
         else latestJump.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
-        int baseBottom = open ? Ui.dp(getContext(), 82) : Ui.dp(getContext(), 126);
-        scroll.setPadding(0, Ui.dp(getContext(), 82), 0, baseBottom + Math.round(overlap));
+        int paddingTop = topInset + Ui.dp(getContext(), 82);
+        int dockClearAt = bottomDock.getHeight() + Ui.dp(getContext(), 8);
+        int paddingBottom = dockClearAt + Math.round(overlap);
+        if (scroll.getPaddingTop() != paddingTop || scroll.getPaddingBottom() != paddingBottom)
+            scroll.setPadding(0, paddingTop, 0, paddingBottom);
+        updateFogBounds(paddingTop, dockClearAt);
         if (followLatest) scheduleFollowLatest();
         else updateLatestJumpVisibility();
+    }
+
+    private void updateFogBounds(int topClearAt, int bottomClearAt) {
+        headerFog.setClearAtPx(topClearAt);
+        bottomFog.setClearAtPx(bottomClearAt);
     }
 
     private void setSuggestionsForIme(boolean keyboardOpen) {

@@ -57,7 +57,7 @@ public final class AgentStatusMorphView extends View {
         stopMotion();
         if (SpringMotion.isReducedMotion() || !isAttachedToWindow()) return;
         motion = ValueAnimator.ofFloat(0f, 1f);
-        motion.setDuration(1050L);
+        motion.setDuration(950L);
         motion.setRepeatCount(ValueAnimator.INFINITE);
         motion.setRepeatMode(ValueAnimator.RESTART);
         motion.setInterpolator(new LinearInterpolator());
@@ -108,8 +108,12 @@ public final class AgentStatusMorphView extends View {
         if (state == State.RUNNING) {
             stroke.setColor(Color.rgb(138, 204, 248));
             stroke.setAlpha(230);
-            // A partial, continuously traveling ring during indeterminate execution.
-            canvas.drawArc(ring, spinFraction * 360f - 90f, 235f, false, stroke);
+            // Nexa 149 twelve-spoke spinner, native Canvas; no layout changes per frame.
+            int phase=(int)(spinFraction*12f)%12;
+            for(int i=0;i<12;i++){canvas.save();canvas.rotate(i*30f);
+                stroke.setAlpha(45+Math.floorMod(i-phase,12)*17);
+                canvas.drawLine(0,-9.5f,0,-5.5f,stroke);canvas.restore();}
+            stroke.setAlpha(255);
         } else {
             float vanish = smooth(morphFraction / .52f);
             stroke.setColor(state == State.SUCCESS ? Color.rgb(111, 225, 165) : Color.rgb(255, 160, 161));

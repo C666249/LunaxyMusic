@@ -17,6 +17,7 @@ import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Color;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -150,6 +151,7 @@ import com.xingyu.music.ui.FluidToolDock;
 import com.xingyu.music.ui.PlaybackHighlightState;
 import com.xingyu.music.ui.RecommendationGlassDrawable;
 import com.xingyu.music.ui.PlayerSurfaceMorphView;
+import com.xingyu.music.ui.LabLiquidGlassDrawable;
 import com.xingyu.music.ui.PlaylistHeroMorphView;
 import com.xingyu.music.ui.VinylStackGeometry;
 import com.xingyu.music.ui.ImageLoader;
@@ -229,7 +231,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         String clean = query == null ? "" : query.trim();
         if (clean.isEmpty() || globalWakePending || agentPendingTurns > 0) return false;
         if (agentConfig == null || agentConfig.apiKey().trim().isEmpty()) {
-            if (observer != null) observer.onError("请先在 Agent 设置中配置 Agnes API Key");
+            if (observer != null) observer.onError("请先在 Agent 设置中配置当前模型的 API Key");
             return true;
         }
         final String executable = normalizeAgentUserCommand(clean);
@@ -292,6 +294,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private final ExecutorService io = Executors.newFixedThreadPool(6);
+    private final ExecutorService libraryQuickIo = Executors.newSingleThreadExecutor();
     // V3.2: canonical merge/ranking is CPU work, not UI work. Keep it serialized off the main
     // thread so four returning catalogs cannot stall scrolling/taps while ExactTrackMatcher runs.
     private final ExecutorService searchMergeExecutor = Executors.newSingleThreadExecutor();
@@ -348,6 +351,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private Starfield3DView playerStars;
     private StarfieldView playerStars2D;
     private StarfieldBackdropView playerStarBackdrop;
+    private static final int DETAIL_STARS = 0, DETAIL_STATIC = 1, DETAIL_WALLPAPER = 2, DETAIL_COVER = 3;
+    private int detailBackgroundMode = DETAIL_STARS;
+    private ImageView detailWallpaperView;
+    private View detailWallpaperScrim;
+    private Bitmap customDetailWallpaper;
+    private boolean wallpaperLoadStarted;
+    private int wallpaperImportGeneration;
+    private Runnable refreshWallpaperPicker;
     private FrameLayout busyOverlay;
     private FrameLayout modalOverlay;
     // V92 modal/reorder safety: a drag release must never be reinterpreted as an outside-sheet tap.
@@ -373,26 +384,24 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private final Object agentLinkSongsLock = new Object();
     private final ArrayList<Song> agentLinkSongs = new ArrayList<>();
     private AgentSpeechRecognizer agentSpeechSession;
+    private AgentSpeechRecognizer releasingAgentSpeech;
+    private String agentVoiceDraft;
     private boolean agentVoiceListening;
     private boolean agentWakePausedForVoice;
     private volatile int agentVoiceGeneration;
     private StarfieldView stars;
-    private ImageView startupLogo;
-    private static boolean startupSceneShownInProcess;
-    private boolean animateStartupScene;
-    private ValueAnimator startupRevealAnimator;
     private boolean startupComplete;
-    private boolean startupRevealRunning;
-    private boolean systemSplashReleased = Build.VERSION.SDK_INT < 31;
+    private boolean playbackBindingRequested;
     private boolean restoringPlaybackConnection;
     private boolean runtimeInitStarted;
-    private final ArrayList<View> startupEntranceTargets = new ArrayList<>();
     private int libraryBootstrapGeneration;
     private boolean libraryBootstrapReady;
+    private boolean recentHistoryReady;
+    private boolean favoritesReady;
+    private final List<String> pendingStartupSearches = new ArrayList<>();
+    private int searchHistoryClearGeneration;
     private boolean startupContinuationStarted;
     private LinearLayout homeRecentSection;
-    private LifecycleStatusView homeRecentBootstrapStatus;
-    private boolean homeRecentHydrationPending;
     private LinearLayout homeImportedSection;
     private FrameLayout navHost;
     private LinearLayout navBar;
@@ -427,9 +436,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private String trackSwipeSourceKey = "";
     private int playerOpenGeneration;
     private ValueAnimator activePlayerHeroAnimator;
+    private boolean playerClosing;
     private View activePlayerHeroSource;
     private boolean miniMorphGeometryReady;
     private float miniMorphDx, miniMorphDy, miniMorphStartScale;
+    private boolean labTitleGeometryReady;
+    private float labTitleDx, labTitleDy;
     private final WeakHashMap<View, FluidTrackHaloDrawable> playbackRowHalos = new WeakHashMap<>();
     private ValueAnimator playlistLocateAnimator;
     private ScrollView activePlaylistScroll;
@@ -598,8 +610,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private static final int REQ_LOCAL_AUDIO = 2108;
     private static final int REQ_EXPORT_PLAYLIST = 2109;
     private static final int REQ_IMPORT_LUNAXY_PLAYLIST = 2110;
+    private static final int REQ_PORTABLE_EXPORT = 2193;
+    private static final int REQ_PORTABLE_IMPORT = 2194;
+    private boolean portableBackupBusy;
     private static final int REQ_DESKTOP_LYRIC_NOTIFICATIONS = 2111;
     private static final int REQ_AGENT_AUDIO = 2112;
+    private static final int REQ_PLAYER_WALLPAPER = 2113;
     private boolean pendingWeatherRadioOpen;
     private boolean pendingAgentVoiceInput;
     private boolean pendingAgentWakeEnable;
@@ -702,7 +718,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private boolean searchWyFinished;
     private boolean searchTxFinished;
     private int searchResultMode; // 0=综合 1=单曲 2=歌词
-    private int searchModeAnimationToken; // Beta V8: guards delayed tab transition commits.
     private int searchIntentMode; // 0=歌曲/歌手 1=混合 2=歌词句子
     private boolean searchMoreLoading;
     private boolean searchWyHasMore;
@@ -758,6 +773,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private LinearLayout activeSearchSourceHost;
     private FrameLayout activeSearchTabs;
     private TextView[] activeSearchTabViews;
+    // Lunaxy PC / FMV elastic underline. The physical edges swap roles with direction.
+    private static final android.view.animation.PathInterpolator SEARCH_INK_LEAD =
+            new android.view.animation.PathInterpolator(.18f, .8f, .23f, 1f);
+    private static final android.view.animation.PathInterpolator SEARCH_INK_TRAIL =
+            new android.view.animation.PathInterpolator(.53f, .05f, .24f, 1f);
     private String lastSearchContentSignature = "";
 
     private static final class LyricSearchResult {
@@ -878,9 +898,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private ValueAnimator miniPlayerMorphAnimator;
     // V92.8.2: keep the proven V92.8 morph geometry and expose only its visual timing.
     // Playback timing remains fully owned by PlaybackService and is never scaled by this setting.
-    private static final int PLAYER_OPEN_DURATION_MIN_MS = 450;
-    private static final int PLAYER_OPEN_DURATION_MAX_MS = 1000;
-    private static final int PLAYER_OPEN_DURATION_DEFAULT_MS = 900;
+    private static final int PLAYER_OPEN_DURATION_MIN_MS = 300;
+    private static final int PLAYER_OPEN_DURATION_MAX_MS = 970;
+    private static final int PLAYER_OPEN_DURATION_DEFAULT_MS = 770;
+    private static final long PLAYER_GLASS_LANDING_BLEND_MS = 55L;
     private int playerOpenMorphDurationMs = PLAYER_OPEN_DURATION_DEFAULT_MS;
     private ArtworkMorphView activeArtworkMorph;
     private PlayerSurfaceMorphView activePlayerSurfaceMorph;
@@ -998,11 +1019,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         activeVoiceHost = new java.lang.ref.WeakReference<>(this);
         configureSystemSplashExit();
 
-        // V92.9.15 launch continuity: only cheap visual state is allowed before the first Activity
-        // frame. Android 12+ cannot render a live custom starfield inside the framework splash, so
-        // the correct hand-off is to make that mandatory system surface as short as possible and
-        // let Lunaxy's own starfield + logo own the first real frame.
         AppearanceSystem.load(this);
+        LabLiquidGlassDrawable.initializeSurfaces(this);
         loadUiPreferences();
         loadStarfieldPreferences();
         agentConfig = new AgentConfigStore(this);
@@ -1010,11 +1028,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         agentRuntime = new AgentRuntime(this, agentConfig, agentTools);
         configureWindow();
         buildShell();
-        beginStartupScene();
-        // Home must not depend on store construction or SharedPreferences' disk-load queue.
-        // Its search/recommendation/navigation views exist before any large library/cache read.
         renderTab();
-        finishStartupScene();
+        startupComplete = true;
         installSystemBackHandler();
         scheduleRuntimeInitializationAfterFirstFrame();
     }
@@ -1025,9 +1040,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             initializeRuntimeAfterFirstFrame();
             return;
         }
-        // Two animation-frame posts guarantee that the first Lunaxy frame (starfield + logo) is
-        // submitted before stores/services and receiver setup are allowed to touch the main thread.
-        appRoot.postOnAnimation(() -> appRoot.postOnAnimation(this::initializeRuntimeAfterFirstFrame));
+        appRoot.post(this::initializeRuntimeAfterFirstFrame);
     }
 
     private void initializeRuntimeAfterFirstFrame() {
@@ -1046,11 +1059,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
             final SearchCacheStore nextSearch = new SearchCacheStore(this);
             final SearchPerformanceStore nextPerformance = new SearchPerformanceStore(this);
             final WeatherMoodProvider nextWeather = new WeatherMoodProvider(this);
-            // SharedPreferences starts asynchronous XML reads in its constructor. Complete the launch
-            // reads here so the first home build and service reconnect cannot block the particle frames.
-            for (String name : new String[]{"xingyu_recommend_v2", AgentConfigStore.PREFS,
-                    "lunaxy_onboarding"})
-                getSharedPreferences(name, MODE_PRIVATE).getAll();
             main.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 personalizationStore = nextPersonalization;
@@ -1065,7 +1073,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 searchCache = nextSearch;
                 searchPerformance = nextPerformance;
                 weatherMood = nextWeather;
+                connectRuntimeServices();
                 bootstrapLibraryAndFirstPage();
+                continueAfterStartupScene();
             });
         });
     }
@@ -1075,8 +1085,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         IntentFilter downloadFilter = new IntentFilter(OfflineDownloadService.ACTION_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloadReceiver, downloadFilter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(downloadReceiver, downloadFilter);
-        bindService(new Intent(this, PlaybackService.class), connection, BIND_AUTO_CREATE);
-
+        playbackBindingRequested = bindService(new Intent(this, PlaybackService.class), connection, BIND_AUTO_CREATE);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -1096,7 +1105,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void showHomeFromMediaReturn() {
         // Media-session/notification PendingIntents carry no action. Reuse the existing home,
         // including its loaded artwork; do not replay launch motion or rebuild its child views.
-        if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) closeNowPlaying();
+        if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) finishPlayerClose();
         if (modalOverlay != null && modalOverlay.getVisibility() == View.VISIBLE) dismissModalNow();
         if (tab == 0 && openPlaylist == null && openSmartCollection == null && !offlinePlaylistOpen) return;
         rememberRootTabContext();
@@ -1174,105 +1183,72 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void configureSystemSplashExit() {
         if (Build.VERSION.SDK_INT < 31) return;
-        try {
-            getSplashScreen().setOnExitAnimationListener(splashView -> {
-                // Hand off directly to the live scene. Fading/scaling the full system surface over
-                // a second logo causes a visible double pulse on launcher cold starts.
-                splashView.animate().cancel();
-                View icon = splashView.getIconView();
-                if (icon != null && startupLogo != null) {
-                    int[] origin = new int[2], location = new int[2];
-                    appRoot.getLocationOnScreen(origin);
-                    icon.getLocationOnScreen(location);
-                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(icon.getWidth(), icon.getHeight());
-                    lp.leftMargin = location[0] - origin[0];
-                    lp.topMargin = location[1] - origin[1];
-                    if (lp.width > 0 && lp.height > 0) {
-                        // Framework splash icons have their own masking/insets. Snapshot the
-                        // displayed icon instead of fitting the raw drawable a second time.
-                        Bitmap iconFrame = captureViewBitmap(icon);
-                        if (iconFrame != null) startupLogo.setImageBitmap(iconFrame);
-                        startupLogo.setScaleType(ImageView.ScaleType.FIT_XY);
-                        startupLogo.setLayoutParams(lp);
-                        // Commit the icon geometry before removing the system surface. Merely
-                        // requesting layout exposes one frame of the old 92dp logo underneath.
-                        startupLogo.measure(View.MeasureSpec.makeMeasureSpec(lp.width, View.MeasureSpec.EXACTLY),
-                                View.MeasureSpec.makeMeasureSpec(lp.height, View.MeasureSpec.EXACTLY));
-                        startupLogo.layout(lp.leftMargin, lp.topMargin, lp.leftMargin + lp.width, lp.topMargin + lp.height);
-                    }
-                }
-                splashView.remove();
-                systemSplashReleased = true;
-                finishStartupScene();
-            });
-        } catch (Throwable ignored) { systemSplashReleased = true; }
-    }
-
-    private void beginStartupScene() {
-        if (appRoot == null || safeLayer == null || stars == null) return;
-        startupComplete = false;
-        startupRevealRunning = false;
-        animateStartupScene = !startupSceneShownInProcess && !isPlainMediaReturn(getIntent())
-                && !SpringMotion.isReducedMotion();
-        startupSceneShownInProcess = true;
-        startupEntranceTargets.clear();
-        safeLayer.animate().cancel();
-        safeLayer.setVisibility(View.INVISIBLE);
-        // Do not fade/translate the entire finished page in later. Individual cards own the reveal
-        // so there is no full-screen 'refresh' at the logo-to-home boundary.
-        safeLayer.setAlpha(1f);
-        safeLayer.setTranslationY(0f);
-        stars.setAccentColor(playlistPlaybackAccent);
-        stars.setMotionSpeedMultiplier(animateStartupScene ? 4.8f : 1f);
-
-        if (!animateStartupScene) return;
-
-        startupLogo = new ImageView(this);
-        startupLogo.setImageResource(getApplicationInfo().icon);
-        startupLogo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        startupLogo.setAlpha(1f);
-        startupLogo.setScaleX(1f);
-        startupLogo.setScaleY(1f);
-        startupLogo.setContentDescription(null);
-        startupLogo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        FrameLayout.LayoutParams lp = Ui.frame(Ui.dp(this, 92), Ui.dp(this, 92), Gravity.CENTER);
-        appRoot.addView(startupLogo, lp);
-        startupLogo.bringToFront();
+        getSplashScreen().setOnExitAnimationListener(splashView -> splashView.remove());
     }
 
     private void bootstrapLibraryAndFirstPage() {
-        final int generation = ++libraryBootstrapGeneration;
-        libraryBootstrapReady = false;
-        // Home is already visible from onCreate, before runtime/store initialization began.
-        io.submit(() -> {
-            // Read each collection independently. A malformed auxiliary list must never make a
-            // healthy formal playlist library appear empty, and no catch path writes back to prefs.
-            List<Song> nextFavorites;
-            List<Song> nextHistory;
-            List<String> nextSearchHistory;
-            List<ImportedPlaylist> nextPlaylists;
-            try { nextFavorites = store.favorites(); } catch (RuntimeException ignored) { nextFavorites = new ArrayList<>(); }
-            try { nextHistory = store.history(); } catch (RuntimeException ignored) { nextHistory = new ArrayList<>(); }
-            try { nextSearchHistory = store.searchHistory(); } catch (RuntimeException ignored) { nextSearchHistory = new ArrayList<>(); }
-            try { nextPlaylists = store.playlists(); } catch (RuntimeException ignored) { nextPlaylists = new ArrayList<>(); }
-            final List<Song> f = nextFavorites;
-            final List<Song> h = nextHistory;
-            final List<String> sh = nextSearchHistory;
-            final List<ImportedPlaylist> pl = nextPlaylists;
+        int generation = ++libraryBootstrapGeneration;
+        int clearGeneration = searchHistoryClearGeneration;
+        readStartupSection(libraryQuickIo, generation, store::history, restored -> {
+            history = mergeStartupHistory(restored, history);
+            recentHistoryReady = true;
+            if (showingHomePage()) refreshHomeRecentFromPlayback();
+        });
+        readStartupSection(libraryQuickIo, generation, store::searchHistory, restored -> {
+            if (clearGeneration == searchHistoryClearGeneration) {
+                List<String> merged = new ArrayList<>(searchHistory);
+                for (String query : restored) {
+                    if (merged.size() == 16) break;
+                    if (query != null && !query.isEmpty()
+                            && merged.stream().noneMatch(query::equalsIgnoreCase)) merged.add(query);
+                }
+                searchHistory = merged;
+            }
+        });
+        for (String query : pendingStartupSearches) persistSearchHistory(query);
+        pendingStartupSearches.clear();
+        List<Song> initialFavorites = favorites;
+        readStartupSection(io, generation, store::favorites, restored -> {
+            if (favorites == initialFavorites) favorites = restored;
+            favoritesReady = true;
+            if (tab == 3) refreshReadyTab();
+        });
+        readStartupSection(io, generation, store::playlists, restored -> {
+            playlists = restored;
+            libraryBootstrapReady = true;
+            if (showingHomePage()) {
+                populateHomeImportedSection();
+                TextView quote = homeLyricQuoteView;
+                stopHomeLyricQuoteTicker();
+                startHomeLyricQuoteTicker(quote);
+            } else if (tab == 2 && !offlinePlaylistOpen) {
+                refreshReadyTab();
+            }
+        });
+    }
+
+    private <T> void readStartupSection(ExecutorService executor, int generation,
+                                        java.util.function.Supplier<List<T>> read,
+                                        java.util.function.Consumer<List<T>> publish) {
+        executor.submit(() -> {
+            List<T> loaded;
+            try { loaded = read.get(); }
+            catch (RuntimeException ignored) { loaded = new ArrayList<>(); }
+            final List<T> snapshot = loaded;
             main.post(() -> {
-                if (generation != libraryBootstrapGeneration || isFinishing() || isDestroyed()) return;
-                favorites = f;
-                // PlaybackService can reconnect before the large Library bootstrap finishes and may
-                // already have inserted the currently playing song into in-memory history. Merge
-                // rather than overwrite that newer session event with an older background snapshot.
-                history = mergeStartupHistory(h, history);
-                searchHistory = sh;
-                playlists = pl;
-                libraryBootstrapReady = true;
-                hydrateStartupHomeSections();
-                if (startupComplete) continueAfterStartupScene();
+                if (generation == libraryBootstrapGeneration && !isFinishing() && !isDestroyed())
+                    publish.accept(snapshot);
             });
         });
+    }
+
+    private boolean showingHomePage() {
+        return tab == 0 && openPlaylist == null && openSmartCollection == null && !offlinePlaylistOpen;
+    }
+
+    private void refreshReadyTab() {
+        suppressNextPageAnimation = true;
+        renderTab();
     }
 
     private List<Song> mergeStartupHistory(List<Song> background, List<Song> live) {
@@ -1284,130 +1260,16 @@ public final class MainActivity extends Activity implements PlaybackService.List
         return out.size() <= 50 ? out : new ArrayList<>(out.subList(0, 50));
     }
 
-    private void finishStartupScene() {
-        if (startupComplete || startupRevealRunning || isFinishing() || isDestroyed()) return;
-        // The real page is already mounted, but its reveal must not run behind the opaque
-        // framework splash. That consumes the visible grow animation and makes Home pop in.
-        if (animateStartupScene && !systemSplashReleased) {
-            // Draw the real widgets once underneath the opaque system surface. Hiding them at
-            // alpha zero here defers their first raster/shader work to the middle of the reveal.
-            safeLayer.setVisibility(View.VISIBLE);
-            return;
-        }
-        startupRevealRunning = true;
-        // The real home is already attached. No timer, navigation skeleton, or second page reveal.
-        prepareStartupHomeEntrance();
-        safeLayer.setVisibility(View.VISIBLE);
-        safeLayer.setAlpha(1f);
-        if (!animateStartupScene || SpringMotion.isReducedMotion()) {
-            applyStartupReveal(1f);
-            completeStartupReveal();
-            return;
-        }
-        startupRevealAnimator = ValueAnimator.ofFloat(0f, 1f);
-        startupRevealAnimator.setDuration(720L);
-        startupRevealAnimator.setInterpolator(new android.view.animation.LinearInterpolator());
-        startupRevealAnimator.addUpdateListener(a -> applyStartupReveal((Float) a.getAnimatedValue()));
-        startupRevealAnimator.addListener(new android.animation.AnimatorListenerAdapter() {
-            private boolean cancelled;
-            @Override public void onAnimationCancel(android.animation.Animator animation) { cancelled = true; }
-            @Override public void onAnimationEnd(android.animation.Animator animation) {
-                if (!cancelled) completeStartupReveal();
-            }
-        });
-        // Start after home layout, while the already-visible starfield retains all particle state.
-        appRoot.postOnAnimation(() -> {
-            if (!isFinishing() && !isDestroyed() && startupRevealAnimator != null)
-                startupRevealAnimator.start();
-        });
-    }
-
-    private void applyStartupReveal(float progress) {
-        float elapsed = progress * 720f;
-        float logoP = playlistStage(elapsed, 0f, 420f);
-        if (startupLogo != null) startupLogo.setAlpha(1f - logoP);
-        if (stars != null) stars.setMotionSpeedMultiplier(4.8f - 3.8f * playlistStage(progress, 0f, 1f));
-        for (int i = 0; i < startupEntranceTargets.size(); i++) {
-            View target = startupEntranceTargets.get(i);
-            float delay = 50f + Math.min(i, 8) * 25f;
-            float p = playlistStage(elapsed, delay, delay + 420f);
-            target.setAlpha(p);
-            target.setScaleX(.92f + .08f * p);
-            target.setScaleY(.92f + .08f * p);
-            target.setTranslationY(Ui.dp(this, 12) * (1f - p));
-        }
-    }
-
-    private void completeStartupReveal() {
-        if (isFinishing() || isDestroyed()) return;
-        applyStartupReveal(1f);
-        startupEntranceTargets.clear();
-        startupRevealRunning = false;
-        startupComplete = true;
-        startupRevealAnimator = null;
-        if (startupLogo != null && startupLogo.getParent() instanceof ViewGroup)
-            ((ViewGroup) startupLogo.getParent()).removeView(startupLogo);
-        startupLogo = null;
-        // Media3/service cold initialization can be expensive on the main Looper. Let the last
-        // home frame present first; pending play actions already queue until service connection.
-        continueAfterStartupScene();
-    }
-
     private void continueAfterStartupScene() {
-        if (!libraryBootstrapReady || startupContinuationStarted || isFinishing() || isDestroyed()) return;
+        if (startupContinuationStarted || isFinishing() || isDestroyed()) return;
         startupContinuationStarted = true;
-        appRoot.postOnAnimation(this::connectRuntimeServices);
+        String restoreStatus = com.xingyu.music.data.PortableBackup.consumeRestoreStatus(this);
+        if (!restoreStatus.isEmpty()) toast(restoreStatus);
         handleAgentLaunchIntent(getIntent());
         if (agentConfig != null && agentConfig.wakeEnabled() && agentMicGranted())
             main.postDelayed(this::startAgentWakeService, 920L);
         main.postDelayed(this::maybeStartOnboarding, 1280L);
     }
-
-    private void prepareStartupHomeEntrance() {
-        startupEntranceTargets.clear();
-        if (!animateStartupScene || SpringMotion.isReducedMotion() || tab != 0 || openPlaylist != null
-                || openSmartCollection != null || offlinePlaylistOpen || pageHost == null
-                || pageHost.getChildCount() == 0) return;
-
-        View page = pageHost.getChildAt(pageHost.getChildCount() - 1);
-        if (page instanceof ScrollView) {
-            ScrollView scroll = (ScrollView) page;
-            if (scroll.getChildCount() > 0 && scroll.getChildAt(0) instanceof ViewGroup) {
-                ViewGroup scaffold = (ViewGroup) scroll.getChildAt(0);
-                int count = scaffold.getChildCount();
-                for (int i = 0; i < count; i++) {
-                    View child = scaffold.getChildAt(i);
-                    // The scaffold's last child is Home's content column. Reveal its sections
-                    // independently so Search, Recently Played and recommendation cards grow in
-                    // rather than appearing as one refreshed slab.
-                    if (i == count - 1 && child instanceof ViewGroup) {
-                        ViewGroup sections = (ViewGroup) child;
-                        for (int j = 0; j < sections.getChildCount(); j++)
-                            addStartupEntranceTarget(sections.getChildAt(j));
-                    } else {
-                        addStartupEntranceTarget(child);
-                    }
-                }
-            }
-        }
-        addStartupEntranceTarget(miniBar);
-        addStartupEntranceTarget(navHost);
-
-        float lift = Ui.dp(this, 12);
-        for (View target : startupEntranceTargets) {
-            target.animate().cancel();
-            target.setAlpha(0f);
-            target.setScaleX(.92f);
-            target.setScaleY(.92f);
-            target.setTranslationY(lift);
-        }
-    }
-
-    private void addStartupEntranceTarget(View target) {
-        if (target == null || target.getVisibility() != View.VISIBLE || startupEntranceTargets.contains(target)) return;
-        startupEntranceTargets.add(target);
-    }
-
 
     private void loadUiPreferences() {
         SharedPreferences prefs = getSharedPreferences("xingyu_ui_settings", MODE_PRIVATE);
@@ -1419,6 +1281,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void loadStarfieldPreferences() {
         SharedPreferences p = getSharedPreferences(STARFIELD_PREFS, MODE_PRIVATE);
+        detailBackgroundMode = Math.max(DETAIL_STARS, Math.min(DETAIL_COVER,
+                p.getInt("detail_background_source", DETAIL_STARS)));
         starfieldUse3D = p.getBoolean("mode_3d", true);
         starfieldSpeed = clampFloat(p.getFloat("speed", 1f), .45f, 1.90f);
         starfieldSensitivity = clampFloat(p.getFloat("sensitivity", 1f), .35f, 1.85f);
@@ -1435,13 +1299,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
         starfieldStarDensity = clampFloat(p.getFloat("star_density", 1.16f), .60f, 1.35f);
         starfieldVinylClarity = clampFloat(p.getFloat("vinyl_side_clarity", 1f), 0f, 1f);
         vinylSwipeSensitivity = clampFloat(p.getFloat("vinyl_swipe_sensitivity", 1f), .5f, 1.5f);
-        playerOpenMorphDurationMs = Math.max(PLAYER_OPEN_DURATION_MIN_MS, Math.min(PLAYER_OPEN_DURATION_MAX_MS,
-                p.getInt("player_open_duration_ms", PLAYER_OPEN_DURATION_DEFAULT_MS)));
+        int duration = p.getInt("player_open_duration_ms", PLAYER_OPEN_DURATION_DEFAULT_MS);
+        if (!p.getBoolean("player_duration_shortened", false)) {
+            if (p.contains("player_open_duration_ms")) duration = Math.round(duration * 2f / 3f);
+            p.edit().putInt("player_open_duration_ms", duration)
+                    .putBoolean("player_duration_shortened", true).apply();
+        }
+        playerOpenMorphDurationMs = Math.max(PLAYER_OPEN_DURATION_MIN_MS, Math.min(PLAYER_OPEN_DURATION_MAX_MS, duration));
     }
 
     private void saveStarfieldPreferences() {
         getSharedPreferences(STARFIELD_PREFS, MODE_PRIVATE).edit()
                 .putBoolean("mode_3d", starfieldUse3D)
+                .putInt("detail_background_source", detailBackgroundMode)
                 .putFloat("speed", starfieldSpeed)
                 .putFloat("sensitivity", starfieldSensitivity)
                 .putInt("motion", starfieldMotionProfile)
@@ -1458,6 +1328,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void resetStarfieldPreferences() {
+        detailBackgroundMode = DETAIL_STARS;
+        wallpaperImportGeneration++;
         starfieldUse3D = true;
         starfieldSpeed = 1f;
         starfieldSensitivity = 1f;
@@ -1519,9 +1391,16 @@ public final class MainActivity extends Activity implements PlaybackService.List
             playerStars.setStarSizeMultiplier(starfieldStarSize);
             playerStars.setStarBrightnessMultiplier(starfieldStarBrightness);
             playerStars.setStarDensityMultiplier(starfieldStarDensity);
-            playerStars.setVisibility(starfieldUse3D ? View.VISIBLE : View.GONE);
+            playerStars.setVisibility(detailBackgroundMode == DETAIL_STARS && starfieldUse3D
+                    ? View.VISIBLE : View.GONE);
         }
-        if (playerStars2D != null) playerStars2D.setVisibility(starfieldUse3D ? View.GONE : View.VISIBLE);
+        if (playerStars2D != null) {
+            playerStars2D.setStaticFrame(detailBackgroundMode == DETAIL_STATIC);
+            boolean classic = detailBackgroundMode == DETAIL_STATIC
+                    || (detailBackgroundMode == DETAIL_STARS && !starfieldUse3D);
+            playerStars2D.setVisibility(classic ? View.VISIBLE : View.GONE);
+        }
+        refreshDetailWallpaper();
         if (nowVinylStack != null) nowVinylStack.setNeighbourClarity(starfieldVinylClarity);
         applyPlayerStarfieldAccent();
     }
@@ -1583,8 +1462,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             playerStars2D.setAccentColor(resolvedStarfieldColor());
             playerStars2D.invalidate();
         }
-        if (navHost != null) navHost.setBackground(Ui.functionalGlass(30, this));
-        if (miniBar != null) miniBar.setBackground(Ui.functionalGlass(21, this));
+        if (navHost != null) applyLabGlass(navHost, 36f);
+        if (miniBar != null) applyLabGlass(miniBar, 23f);
         if (miniTitle != null) miniTitle.setTextColor(Ui.TEXT);
         if (miniArtist != null) miniArtist.setTextColor(Ui.DIM);
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
@@ -1667,11 +1546,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 sp.topMargin = systemTopInset + Ui.dp(this, 12);
                 snackbar.setLayoutParams(sp);
             }
-            if (agentPanel != null) agentPanel.setPadding(0, systemTopInset, 0, systemBottomInset);
+            if (agentPanel != null) agentPanel.setWindowInsets(systemTopInset, systemBottomInset);
             return insets;
         });
 
-        pageHost = new FrameLayout(this);
+        pageHost = new com.xingyu.music.ui.LabBackdropFrame(this);
         safeLayer.addView(pageHost, Ui.frame(-1, -1, Gravity.FILL));
         buildMiniPlayer();
         buildNav();
@@ -1682,10 +1561,25 @@ public final class MainActivity extends Activity implements PlaybackService.List
         setContentView(appRoot);
     }
 
+    private void applyLabGlass(View owner, float radius) {
+        if (owner == null) return;
+        if (Build.VERSION.SDK_INT < 33 || !(pageHost instanceof com.xingyu.music.ui.LabBackdropFrame)) {
+            owner.setBackground(Ui.functionalGlass(radius, this));
+            return;
+        }
+        if (!(owner.getBackground() instanceof com.xingyu.music.ui.LabLiquidGlassDrawable)) {
+            owner.setBackground(new LabLiquidGlassDrawable(owner, radius, stars,
+                    privateRadioDiscoveryBackdrop, (com.xingyu.music.ui.LabBackdropFrame)pageHost,
+                    owner == miniBar ? LabLiquidGlassDrawable.Surface.MINI_PLAYER
+                            : LabLiquidGlassDrawable.Surface.NAVIGATION));
+        }
+        owner.invalidate();
+    }
+
     private void buildNav() {
         navHost = new FrameLayout(this);
         navHost.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 5));
-        navHost.setBackground(Ui.functionalGlass(30, this));
+        applyLabGlass(navHost, 36f);
         navHost.setElevation(Ui.dp(this, 8));
 
         navSelectionPill = new View(this);
@@ -1881,7 +1775,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         if (agentNavLabel != null) agentNavLabel.setTextColor(Ui.TEXT);
         if (agentNavOrb != null && agentNavOrb.phase() != AgentOrbView.Phase.LISTENING) agentNavOrb.setPhase(AgentOrbView.Phase.IDLE);
-        if (navHost != null) navHost.setBackground(Ui.functionalGlass(30, this));
+        if (navHost != null) applyLabGlass(navHost, 36f);
         navBar.post(this::animateNavSelectionPill);
     }
 
@@ -1984,7 +1878,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void buildMiniPlayer() {
         miniBar = new FrameLayout(this);
         miniBar.setVisibility(View.GONE);
-        miniBar.setBackground(Ui.functionalGlass(21, this));
+        applyLabGlass(miniBar, 23f);
         miniBar.setElevation(Ui.dp(this, 8));
         miniBar.setClickable(true);
         Ui.applyRipple(miniBar, Color.argb(30, 255, 255, 255));
@@ -2055,7 +1949,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     /** Bottom-anchored mini player enters as a physical object instead of popping in after service reconnect. */
     private void showMiniPlayerForPlayback(boolean playerPageOpen) {
-        if (miniBar == null) return;
+        if (miniBar == null || playerClosing || activePlayerHeroAnimator != null || miniPlayerMorphDragging) return;
         if (playerPageOpen || privateRadioFullScreen()) {
             miniBar.animate().cancel();
             miniBar.setVisibility(View.GONE);
@@ -2143,7 +2037,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         agentPanel = new AgentPanel(this);
         agentPanel.setVisibility(View.GONE);
         agentPanel.setAlpha(0f);
-        agentPanel.setPadding(0, systemTopInset, 0, systemBottomInset);
+        agentPanel.setWindowInsets(systemTopInset, systemBottomInset);
         agentPanel.setCallbacks(new AgentPanel.Callbacks() {
             @Override public void onSend(String text) { sendAgentMessage(text); }
             @Override public void onVoice() {
@@ -2216,6 +2110,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void showAgentPanel() {
         if (agentPanel == null) return;
+        agentPanel.matchHomeStarfield(playlistPlaybackAccent, stars == null ? 1f : stars.motionSpeedMultiplier());
         if (!agentSessionLoaded) {
             agentSessionLoaded = true;
             restoreAgentConversation(activeAgentConversationId);
@@ -2279,7 +2174,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             showAgentPanel();
             if (query != null && !query.trim().isEmpty()) {
                 agentPanel.setInputText(query.trim());
-                sendAgentMessage(query.trim(), true);
+                agentPanel.setIdleStatus("语音指令已填入 · 确认后发送");
             } else if (voice) startAgentVoiceInput();
         }, 180L);
     }
@@ -2309,7 +2204,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             updateAgentConversationList();
         }
         if (agentConfig == null || agentConfig.apiKey().trim().isEmpty()) {
-            if (agentPanel != null) agentPanel.showError("先在 Agent 设置中填入 Agnes API Key；工具层已经就绪。");
+            if (agentPanel != null) agentPanel.showError("先在 Agent 设置中填入当前模型的 API Key。");
             main.postDelayed(this::showAgentSettings, 220L);
             return;
         }
@@ -2371,6 +2266,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return;
         }
         final int token = ++agentVoiceGeneration;
+        agentVoiceDraft = agentPanel == null ? "" : agentPanel.inputText();
         if (agentPanel != null) agentPanel.setStatus("正在准备中文语音输入");
         prepareAgentVoiceMicrophone(token, () -> {
             if (token != agentVoiceGeneration) return;
@@ -2387,7 +2283,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (token == agentVoiceGeneration && agentPanel != null) agentPanel.setVoiceLevel(level);
                 }
                 @Override public void onPartial(String text) {
-                    if (token == agentVoiceGeneration && agentPanel != null && text != null) agentPanel.setInputText(text);
+                    if (token == agentVoiceGeneration && agentPanel != null && text != null && agentVoiceDraft.isEmpty()) agentPanel.setInputText(text);
                 }
                 @Override public void onFinal(String text) {
                     if (token != agentVoiceGeneration) return;
@@ -2396,20 +2292,28 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (agentPanel != null) agentPanel.setListening(false);
                     resumeAgentWakeAfterForegroundVoice();
                     String clean = text == null ? "" : text.trim();
-                    if (!clean.isEmpty()) {
-                        if (agentPanel != null) { agentPanel.setInputText(""); agentPanel.appendUser(clean); }
-                        sendAgentMessage(clean);
-                    } else if (agentPanel != null) agentPanel.setIdleStatus("没有听清楚 · 点麦克风再试一次");
+                    String draft = agentVoiceDraft;
+                    agentVoiceDraft = null;
+                    if (agentPanel == null) return;
+                    if (clean.isEmpty()) {
+                        agentPanel.setInputText(draft);
+                        agentPanel.setIdleStatus("没有听清楚 · 点麦克风再试一次");
+                    } else if (!draft.isEmpty()) {
+                        agentPanel.setInputText(draft + " " + clean);
+                        agentPanel.setIdleStatus("已补上语音文字 · 可编辑后发送");
+                    } else {
+                        agentPanel.setInputText("");
+                        sendAgentMessage(clean, true);
+                    }
                 }
                 @Override public void onFailure(String message, int errorCode) {
                     if (token != agentVoiceGeneration) return;
-                    agentVoiceListening = false;
-                    agentSpeechSession = null;
+                    cancelAgentSpeechSession(true);
+                    restoreAgentVoiceDraft();
                     if (agentPanel != null) {
                         agentPanel.setListening(false);
                         agentPanel.setIdleStatus(message + " · 点麦克风可重试");
                     }
-                    resumeAgentWakeAfterForegroundVoice();
                     if (errorCode != 6 && errorCode != 7) toast(message + " · " + errorCode);
                 }
             }, true /* V136-proven default: bundled Vosk Chinese first; Android fallback */);
@@ -2419,38 +2323,53 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     /** Release any previous local AudioRecord before opening a new one. Runs join off UI. */
     private void prepareAgentVoiceMicrophone(int token, Runnable ready) {
-        AgentSpeechRecognizer old = agentSpeechSession;
-        agentSpeechSession = null;
-        if (old != null) old.cancel();
+        AgentSpeechRecognizer previous = releasingAgentSpeech;
         agentVoiceListening = true;
         if (agentPanel != null) agentPanel.setListening(true);
-        new Thread(() -> {
-            boolean released = old == null || old.awaitStopped(4000L);
-            main.post(() -> {
-                if (token != agentVoiceGeneration) return;
-                if (!released) {
-                    agentVoiceListening = false;
-                    if (agentPanel != null) {
-                        agentPanel.setListening(false);
-                        agentPanel.setIdleStatus("上一次录音尚未释放，请稍后重试");
-                    }
-                    return;
-                }
-                if (agentConfig != null && agentConfig.wakeEnabled()) {
-                    // V133's original wake listener has no release acknowledgement API.
-                    // Pause it as before, with a conservative handoff delay.
-                    pauseAgentWakeForForegroundVoice();
-                    main.postDelayed(() -> { if (token == agentVoiceGeneration) ready.run(); }, 650L);
-                } else {
-                    ready.run();
-                }
-            });
-        }, "Lunaxy-V137-Voice-Mic-Release").start();
+        Runnable requestMicrophone = () -> {
+            if (token != agentVoiceGeneration) return;
+            releasingAgentSpeech = null;
+            agentWakePausedForVoice = agentConfig != null && agentConfig.wakeEnabled();
+            AgentVoiceWakeService.pauseForDictation(released -> completeAgentVoiceHandoff(token, released, ready));
+        };
+        if (previous == null) {
+            requestMicrophone.run();
+        } else {
+            new Thread(() -> {
+                boolean released = previous.awaitStopped(4000L);
+                main.post(() -> {
+                    if (released) requestMicrophone.run();
+                    else completeAgentVoiceHandoff(token, false, ready);
+                });
+            }, "Lunaxy-Dictation-Release").start();
+        }
+    }
+
+    private void completeAgentVoiceHandoff(int token, boolean released, Runnable ready) {
+        if (token != agentVoiceGeneration) return;
+        if (released) {
+            ready.run();
+            return;
+        }
+        agentVoiceListening = false;
+        restoreAgentVoiceDraft();
+        if (agentPanel != null) {
+            agentPanel.setListening(false);
+            agentPanel.setIdleStatus("麦克风尚未释放 · 请稍后重试");
+        }
+        resumeAgentWakeAfterForegroundVoice();
+    }
+
+    private void restoreAgentVoiceDraft() {
+        if (agentVoiceDraft == null) return;
+        if (agentPanel != null) agentPanel.setInputText(agentVoiceDraft);
+        agentVoiceDraft = null;
     }
 
     private void stopAgentVoiceInput() {
         ++agentVoiceGeneration;
         cancelAgentSpeechSession(true);
+        restoreAgentVoiceDraft();
         if (agentPanel != null) agentPanel.setListening(false);
     }
 
@@ -2458,17 +2377,30 @@ public final class MainActivity extends Activity implements PlaybackService.List
         agentVoiceListening = false;
         AgentSpeechRecognizer session = agentSpeechSession;
         agentSpeechSession = null;
-        if (session != null) session.cancel();
+        if (session != null) {
+            session.cancel();
+            releasingAgentSpeech = session;
+        }
         if (resumeWake) {
             final int token = agentVoiceGeneration;
+            AgentSpeechRecognizer previous = releasingAgentSpeech;
+            if (previous == null) {
+                resumeAgentWakeAfterForegroundVoice();
+                return;
+            }
             new Thread(() -> {
-                boolean released = session == null || session.awaitStopped(4000L);
+                boolean released = previous.awaitStopped(4000L);
                 main.post(() -> {
                     if (token != agentVoiceGeneration) return;
-                    if (released) resumeAgentWakeAfterForegroundVoice();
-                    else { agentWakePausedForVoice = false; stopAgentWakeService(); }
+                    if (released) {
+                        releasingAgentSpeech = null;
+                        resumeAgentWakeAfterForegroundVoice();
+                    } else {
+                        agentWakePausedForVoice = false;
+                        stopAgentWakeService();
+                    }
                 });
-            }, "Lunaxy-V137-Voice-Cancel-Release").start();
+            }, "Lunaxy-Dictation-Cancel").start();
         }
     }
 
@@ -2558,6 +2490,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return;
         }
         if (agentConfig != null) agentConfig.setWakeEnabled(true);
+        if (agentVoiceListening || agentSpeechSession != null) {
+            agentWakePausedForVoice = true;
+            return;
+        }
         try {
             Intent i = new Intent(this, AgentVoiceWakeService.class).setAction(AgentVoiceWakeService.ACTION_START);
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
@@ -2685,7 +2621,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void showAgentSettings() {
         final boolean wake = agentConfig != null && agentConfig.wakeEnabled();
-        LinearLayout card = modalCard("Lunaxy Agent", "Agnes AI · 原生 Tool Calling");
+        final boolean[] deepSeek = {agentConfig.usesDeepSeek()};
+        LinearLayout card = modalCard("Lunaxy Agent", "模型、工具和语音");
 
         // V119: model setup help only. Keep this separate from all Agent/Tool Calling
         // state so dismissing the guide preserves the unsaved fields in this sheet.
@@ -2710,60 +2647,101 @@ public final class MainActivity extends Activity implements PlaybackService.List
         LinearLayout hero = Ui.row(this);
         hero.setGravity(Gravity.CENTER_VERTICAL);
         hero.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
-        hero.setBackground(Ui.tintedGlass(Ui.CYAN, 20, this));
+        hero.setBackground(Ui.contentSurface(20, this));
         com.xingyu.music.ui.AgentOrbView orb = new com.xingyu.music.ui.AgentOrbView(this);
         hero.addView(orb, Ui.lp(Ui.dp(this, 58), Ui.dp(this, 58)));
         LinearLayout heroText = Ui.column(this); heroText.setPadding(Ui.dp(this, 12), 0, 0, 0);
-        heroText.addView(Ui.text(this, agentConfig != null && !agentConfig.apiKey().trim().isEmpty() ? "Agent 工具层已连接" : "只差 Agnes API Key", 16.2f, Ui.TEXT, true), Ui.lp(-1, Ui.dp(this, 29)));
+        TextView profileStatus = Ui.text(this, "", 16.2f, Ui.TEXT, true);
+        heroText.addView(profileStatus, Ui.lp(-1, Ui.dp(this, 29)));
         TextView endpoint = Ui.text(this, (agentConfig == null ? "" : agentConfig.model()) + " · " + (wake ? "语音唤醒已开启" : "按需语音输入"), 10.8f, Ui.TEXT_2, false);
         endpoint.setSingleLine(true); endpoint.setEllipsize(TextUtils.TruncateAt.END);
         heroText.addView(endpoint, Ui.lp(-1, Ui.dp(this, 25)));
         hero.addView(heroText, new LinearLayout.LayoutParams(0, Ui.dp(this, 58), 1f));
-        card.addView(hero, marginTop(12));
+        card.addView(hero, marginTop(8));
 
-        EditText base = agentSettingInput("API Base URL", agentConfig == null ? "https://apihub.agnes-ai.com/v1" : agentConfig.baseUrl(), false);
-        // Official Agnes routes: switch only on an explicit tap; never redirect an API key silently.
-        TextView routeSwitch = Ui.text(this, "切换 Agnes 官方备用线路  ·  需手动保存", 11.6f, Ui.CYAN, true);
-        routeSwitch.setGravity(Gravity.CENTER_VERTICAL);
-        routeSwitch.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 12), 0);
-        routeSwitch.setBackground(Ui.contentSurface(14, this));
-        routeSwitch.setOnClickListener(v -> {
-            String current = base.getText() == null ? "" : base.getText().toString().trim();
-            if (!current.equals("https://apihub.agnes-ai.com/v1")
-                    && !current.equals("https://apihub.agnes-ai.cn/v1")) {
-                toast("当前为自定义接口，不自动覆盖；请先核对接入服务");
-                return;
-            }
-            String destination = current.endsWith("agnes-ai.cn/v1")
-                    ? "https://apihub.agnes-ai.com/v1" : "https://apihub.agnes-ai.cn/v1";
-            base.setText(destination);
-            base.setSelection(base.length());
-            toast("已填入官方线路，请点保存并测试；不会自动发送密钥");
+        FrameLayout providerTabs = new FrameLayout(this);
+        LinearLayout providers = Ui.row(this);
+        TextView agnes = Ui.text(this, "Agnes / 兼容接口", 14f, Ui.TEXT, true);
+        TextView deep = Ui.text(this, "DeepSeek", 14f, Ui.TEXT, true);
+        for (TextView label : new TextView[]{agnes, deep}) {
+            label.setGravity(Gravity.CENTER);
+            label.setFocusable(true);
+            providers.addView(label, new LinearLayout.LayoutParams(0, -1, 1f));
+        }
+        providerTabs.addView(providers, Ui.frame(-1, -1, Gravity.FILL));
+        View providerInk = new View(this);
+        providerInk.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        providerInk.setBackground(Ui.round(Ui.CYAN, 2f, this));
+        providerTabs.addView(providerInk, Ui.frame(Ui.dp(this, 34), Ui.dp(this, 3), Gravity.LEFT | Gravity.BOTTOM));
+        providerTabs.addOnLayoutChangeListener((v, l, t, r, b, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (r - l != oldRight - oldLeft)
+                positionElasticTabIndicator(providerTabs, providerInk, deepSeek[0] ? 1 : 0, 2, false);
         });
-        card.addView(routeSwitch, heightWithTop(39, 5));
+        card.addView(providerTabs, heightWithTop(46, 12));
 
-        EditText model = agentSettingInput("模型", agentConfig == null ? "agnes-3.0-flash" : agentConfig.model(), false);
-        EditText key = agentSettingInput("Agnes API Key", agentConfig == null ? "" : agentConfig.apiKey(), true);
-        card.addView(base, heightWithTop(54, 14)); card.addView(model, heightWithTop(54, 8)); card.addView(key, heightWithTop(54, 8));
+        EditText base = agentSettingInput("API Base URL", "", false);
+        EditText model = agentSettingInput("模型", "", false);
+        EditText key = agentSettingInput("API Key", "", true);
+        TextView modelHint = Ui.text(this, "", 11f, Ui.TEXT_2, false);
+        TextView routeSwitch = modalButton("切换 Agnes 官方备用线路", false);
+        routeSwitch.setOnClickListener(v -> {
+            String current = base.getText().toString().trim();
+            if (current.equals("https://apihub.agnes-ai.com/v1")) base.setText("https://apihub.agnes-ai.cn/v1");
+            else if (current.equals("https://apihub.agnes-ai.cn/v1")) base.setText("https://apihub.agnes-ai.com/v1");
+            else toast("当前为自定义接口");
+        });
+        Runnable loadProfile = () -> {
+            AgentConfigStore.Provider profile = agentConfig.profile(deepSeek[0]);
+            agnes.setSelected(!deepSeek[0]);
+            deep.setSelected(deepSeek[0]);
+            profileStatus.setText(profile.apiKey().isEmpty() ? "先配置模型 API Key" : "已保存模型配置");
+            endpoint.setText(profile.model() + " · " + (wake ? "语音唤醒已开启" : "按需语音输入"));
+            base.setText(profile.baseUrl());
+            base.setEnabled(!deepSeek[0]);
+            model.setText(profile.model());
+            key.setText(profile.apiKey());
+            routeSwitch.setVisibility(deepSeek[0] ? View.GONE : View.VISIBLE);
+            agentConfigHelp.setVisibility(deepSeek[0] ? View.GONE : View.VISIBLE);
+            modelHint.setText(deepSeek[0] ? "DeepSeek 使用自己的 API Key，按账号用量计费。"
+                    : "支持 Agnes 官方线路和兼容的 HTTPS 接口。");
+        };
+        View.OnClickListener selectProvider = v -> {
+            int selected = v == deep ? 1 : 0;
+            if ((selected == 1) == deepSeek[0]) return;
+            deepSeek[0] = selected == 1;
+            loadProfile.run();
+            positionElasticTabIndicator(providerTabs, providerInk, selected, 2, true);
+        };
+        agnes.setOnClickListener(selectProvider);
+        deep.setOnClickListener(selectProvider);
+        card.addView(modelHint, marginTop(8));
+        card.addView(base, heightWithTop(50, 10));
+        card.addView(routeSwitch, heightWithTop(42, 5));
+        card.addView(model, heightWithTop(50, 8));
+        card.addView(key, heightWithTop(50, 8));
+        loadProfile.run();
 
-        TextView save = modalButton("保存并测试连接", true);
+        TextView save = modalButton("启用此模型并测试", false);
+        save.setTextColor(Ui.CYAN);
         save.setOnClickListener(v -> {
-            boolean saved = agentConfig.saveProvider(base.getText().toString(), model.getText().toString(), key.getText().toString());
-            if (!saved) { toast("系统安全存储不可用 · API Key 未保存"); return; }
-            toast("Agent 配置已保存 · API Key 已加密");
+            boolean saved = agentConfig.saveProvider(deepSeek[0], base.getText().toString(),
+                    model.getText().toString(), key.getText().toString());
+            if (!saved) { toast("保存失败 · 请检查 HTTPS 地址或系统安全存储"); return; }
+            String provider = agentConfig.snapshot().name();
+            loadProfile.run();
             if (agentRuntime != null) agentRuntime.test(new AgentRuntime.Listener() {
-                @Override public void onStatus(String label) { }
+                @Override public void onStatus(String label) { main.post(() -> toast(label)); }
                 @Override public void onToolStart(String toolName, String argsPreview) { }
                 @Override public void onToolResult(String toolName, boolean success, String preview) { }
-                @Override public void onAssistant(String text) { main.post(() -> toast("Agnes 连接成功")); }
+                @Override public void onAssistant(String text) { main.post(() -> toast(provider + " 连接成功")); }
                 @Override public void onError(String message) { main.post(() -> {
                     String tlsAdvice = com.xingyu.music.agent.AgentTlsDiagnostics.userMessage(new Exception(message));
-                    if (tlsAdvice != null) showGlassMessage("Agnes 安全连接失败", tlsAdvice, "知道了", null, null, null);
+                    if (tlsAdvice != null) showGlassMessage(provider + " 安全连接失败", tlsAdvice, "知道了", null, null, null);
                     else toast("连接失败 · " + message);
                 }); }
             });
         });
-        card.addView(save, heightWithTop(56, 12));
+        card.addView(save, heightWithTop(54, 12));
 
         TextView wakeToggle = modalButton(wake ? "关闭后台唤醒 · “" + agentConfig.wakeWord() + "”" : "开启后台唤醒 · “" + agentConfig.wakeWord() + "”", false);
         wakeToggle.setGravity(Gravity.CENTER_VERTICAL); wakeToggle.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
@@ -2772,12 +2750,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (wake) stopAgentWakeService(); else startAgentWakeService();
             main.postDelayed(this::showAgentSettings, 260L);
         });
-        card.addView(wakeToggle, heightWithTop(54, 9));
+        TextView voiceHeading = Ui.text(this, "语音唤醒", 15f, Ui.TEXT, true);
+        card.addView(voiceHeading, heightWithTop(34, 16));
+        LinearLayout wakeRow = Ui.row(this);
+        wakeToggle.setText(wake ? "关闭后台唤醒" : "开启后台唤醒");
+        addAgentSettingAction(wakeRow, wakeToggle);
+        card.addView(wakeRow, heightWithTop(46, 3));
 
         // Required by Android for a visible wake card across other apps. User grants it in Settings.
         boolean overlayAllowed = Settings.canDrawOverlays(this);
         TextView overlayPermission = modalButton(overlayAllowed
-                ? "全局唤醒横幅  ·  已授权" : "授权全局唤醒横幅  ·  必须手动开启", overlayAllowed);
+                ? "悬浮窗已授权" : "授权悬浮窗", false);
         overlayPermission.setGravity(Gravity.CENTER_VERTICAL);
         overlayPermission.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         overlayPermission.setOnClickListener(v -> {
@@ -2792,7 +2775,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 toast("请允许 Lunaxy 显示在其他应用上层，然后返回即可");
             } catch (Exception error) { toast("无法打开悬浮窗设置，请在系统应用权限中手动开启"); }
         });
-        card.addView(overlayPermission, heightWithTop(54, 8));
+        addAgentSettingAction(wakeRow, overlayPermission);
 
         // Diagnostic only: proves Android overlay permission/layout independent of wake matching.
         TextView previewWake = modalButton("测试全局横幅显示  ·  不占麦克风", false);
@@ -2806,13 +2789,20 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 toast("仅测试横幅显示；不会触发唤醒或执行 Agent 指令");
             } catch (Exception e) { toast("测试横幅启动失败，请先开启后台唤醒"); }
         });
-        card.addView(previewWake, heightWithTop(50, 7));
+        LinearLayout diagnostics = Ui.row(this);
+        previewWake.setText("测试横幅");
+        addAgentSettingAction(diagnostics, previewWake);
 
-        TextView wakeWord = modalButton("自定义唤醒词  ·  " + agentConfig.wakeWord(), false);
+        TextView wakeWord = modalButton("唤醒词  ·  " + agentConfig.wakeWord(), false);
         wakeWord.setGravity(Gravity.CENTER_VERTICAL); wakeWord.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         wakeWord.setOnClickListener(v -> {
             dismissModalNow();
             showGlassInput("Agent 唤醒词", "例如：露娜希", false, "保存", value -> {
+                if (value == null || value.trim().length() < 2 || value.trim().length() > 24) {
+                    toast("唤醒词请输入 2–24 个字符");
+                    main.postDelayed(this::showAgentSettings, 200L);
+                    return;
+                }
                 String before = agentConfig.wakeWord();
                 agentConfig.setWakeWord(value);
                 if (!agentConfig.wakeWord().equals(before) && agentConfig.wakeTemplateCount() > 0) {
@@ -2822,6 +2812,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     toast("唤醒词已更新");
                 }
                 if (agentConfig.wakeEnabled()) startAgentWakeService();
+                main.postDelayed(this::showAgentSettings, 220L);
             }, view -> {
                 if (view instanceof EditText) { ((EditText)view).setText(agentConfig.wakeWord()); ((EditText)view).setSelection(((EditText)view).length()); }
             });
@@ -2832,7 +2823,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         TextView trainWake = modalButton("训练离线个人唤醒  ·  " + wakeTemplates + "/3", wakeTemplates >= 2);
         trainWake.setGravity(Gravity.CENTER_VERTICAL); trainWake.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         trainWake.setOnClickListener(v -> { dismissModalNow(); enrollAgentPersonalWake(); });
-        card.addView(trainWake, heightWithTop(54, 8));
+        trainWake.setText("个人训练  " + wakeTemplates + "/3");
+        addAgentSettingAction(diagnostics, trainWake);
+        card.addView(diagnostics, heightWithTop(46, 5));
 
         if (wakeTemplates > 0) {
             TextView clearWake = modalButton("清除个人唤醒模板", false);
@@ -2849,7 +2842,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
         TextView privacy = Ui.text(this, "建议训练 3 次“" + agentConfig.wakeWord() + "”：之后后台唤醒使用本机 AudioRecord + 声学模板匹配，不依赖系统中文语音包；真正的指令转文字会自动尝试多种 Android 识别兼容模式。唤醒模板仅保存在本机。对话与工具结果会发送到你配置的模型端点。", 10.2f, Ui.DIM, false);
         privacy.setLineSpacing(0f, 1.16f); card.addView(privacy, marginTop(12));
         TextView done = modalButton("完成", false); done.setOnClickListener(v -> hideModal()); card.addView(done, heightWithTop(52, 10));
-        presentModal(card);
+        ScrollView settingsScroll = new ScrollView(this);
+        settingsScroll.setFillViewport(false);
+        settingsScroll.setVerticalScrollBarEnabled(true);
+        settingsScroll.addView(card, new ScrollView.LayoutParams(-1, -2));
+        presentModal(settingsScroll);
+    }
+
+    private void addAgentSettingAction(LinearLayout row, TextView action) {
+        action.setBackgroundColor(Color.TRANSPARENT);
+        action.setTextColor(Ui.CYAN);
+        action.setGravity(Gravity.CENTER);
+        action.setPadding(0, 0, 0, 0);
+        row.addView(action, new LinearLayout.LayoutParams(0, -1, 1f));
     }
 
     /** V120 glass guide: independent Dialog keeps unsaved Agent config inputs alive. */
@@ -3019,6 +3024,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (modalOverlay == null) return;
         modalOverlay.animate().alpha(0f).setDuration(SpringMotion.fadeDuration()).withEndAction(() -> {
             modalOverlay.removeAllViews();
+            setQueuePlayerCapture(false);
             modalOverlay.setVisibility(View.GONE);
             modalOverlay.setAlpha(1f);
             restoreSoftInputMode();
@@ -3035,6 +3041,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (modalOverlay == null) return;
         modalOverlay.animate().cancel();
         modalOverlay.removeAllViews();
+        setQueuePlayerCapture(false);
         modalOverlay.setAlpha(1f);
         modalOverlay.setVisibility(View.GONE);
         restoreSoftInputMode();
@@ -3137,6 +3144,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void presentModal(View card) {
+        setQueuePlayerCapture(false);
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.bringToFront();
@@ -3156,11 +3164,37 @@ public final class MainActivity extends Activity implements PlaybackService.List
         startBottomSheetReveal(shell);
     }
 
+    public void presentLabUpdatePanel(View card) {
+        dismissModalNow();
+        setQueuePlayerCapture(playerOverlay != null && playerOverlay.isShown());
+        modalOverlay.setOnClickListener(null);
+        modalOverlay.setVisibility(View.VISIBLE);
+        modalOverlay.setAlpha(1f);
+        modalOverlay.bringToFront();
+        if (Build.VERSION.SDK_INT >= 33) {
+            card.setBackground(new LabLiquidGlassDrawable(card, 24f, stars, privateRadioDiscoveryBackdrop,
+                    (com.xingyu.music.ui.LabBackdropFrame) pageHost,
+                    playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame
+                            ? (com.xingyu.music.ui.LabBackdropFrame) playerOverlay : null,
+                    modalOverlay, LabLiquidGlassDrawable.presetValues(2)));
+        } else {
+            card.setBackground(Ui.transientGlass(24f, this));
+        }
+        FrameLayout.LayoutParams bounds = Ui.frame(-1, -2, Gravity.CENTER);
+        Ui.margins(bounds, 22, 0, 22, 0, this);
+        modalOverlay.addView(card, bounds);
+    }
+
+    public void dismissLabUpdatePanel(View card) {
+        if (card.getParent() == modalOverlay) dismissModalNow();
+    }
+
     private void presentFractionModal(View card, float fraction) {
         presentFractionModal(card, fraction, true);
     }
 
     private void presentFractionModal(View card, float fraction, boolean growFromBottom) {
+        setQueuePlayerCapture(false);
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.bringToFront();
@@ -4850,7 +4884,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private View buildCurrentPageNow() {
         // Never expose empty-library edit actions while the authoritative snapshot is loading.
-        if (!libraryBootstrapReady && (tab != 0 || openPlaylist != null || openSmartCollection != null || offlinePlaylistOpen))
+        if ((tab == 2 && !offlinePlaylistOpen && !libraryBootstrapReady) || (tab == 3 && !favoritesReady)
+                || (offlinePlaylistOpen && offlineStore == null))
             return navigationSkeletonPage(tab, openPlaylist != null || openSmartCollection != null || offlinePlaylistOpen ? 1 : 0);
         if (offlinePlaylistOpen) return offlinePlaylistPage();
         if (openSmartCollection != null && "private".equals(openSmartCollection.kind)) return privateRadioDeckPage();
@@ -4958,7 +4993,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 && playlistHeroSnapshot != null
                 && (pendingPlaylistHeroPush || pendingPlaylistHeroPop)
                 && tab == 2;
-        boolean deferNavigation = startupComplete && (lateralNavigation || depthNavigation)
+        boolean deferNavigation = libraryBootstrapReady && (lateralNavigation || depthNavigation)
                 && !playlistSharedNavigation
                 && shouldDeferNavigationPage(tab, nextDepth);
         View page = deferNavigation
@@ -5124,7 +5159,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private View pageScaffold(String title, String subtitle, View body, View titleAction, boolean rotatingHomeLyric) {
         LinearLayout root = Ui.column(this);
-        root.setPadding(Ui.dp(this, 20), Ui.dp(this, 23), Ui.dp(this, 20), Ui.dp(this, 162));
+        root.setPadding(Ui.dp(this, 20), Ui.dp(this, 23), Ui.dp(this, 20), Ui.dp(this, rotatingHomeLyric ? 8 : 162));
 
         // V92.9.5: Home utilities are progressive disclosure anchored to the hero's top-right.
         // The rotating lyric keeps the full row below and never competes with floating actions.
@@ -5134,6 +5169,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
             t.setEllipsize(TextUtils.TruncateAt.END);
             root.addView(t, Ui.lp(-1, Ui.dp(this, 48)));
         } else {
+            if (rotatingHomeLyric) {
+                FrameLayout heroRow = new FrameLayout(this);
+                TextView titleText = Ui.text(this, title, 30.5f, Ui.TEXT, true);
+                titleText.setSingleLine(true);
+                titleText.setEllipsize(TextUtils.TruncateAt.END);
+                FrameLayout.LayoutParams titleParams = Ui.frame(-1, Ui.dp(this, 48), Gravity.TOP);
+                titleParams.rightMargin = Ui.dp(this, 56);
+                heroRow.addView(titleText, titleParams);
+                heroRow.addView(titleAction, Ui.frame(Ui.dp(this, 48), Ui.dp(this, 48), Gravity.TOP | Gravity.RIGHT));
+                root.addView(heroRow, Ui.lp(-1, -2));
+            } else {
             LinearLayout titleRow = Ui.row(this);
             titleRow.setGravity(Gravity.TOP);
             TextView t = Ui.text(this, title, 30.5f, Ui.TEXT, true);
@@ -5145,6 +5191,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             titleRow.addView(titleAction, actionLp);
             titleRow.setMinimumHeight(Ui.dp(this, 48));
             root.addView(titleRow, Ui.lp(-1, -2));
+            }
         }
         if (rotatingHomeLyric || subtitle != null) {
             TextView sub = Ui.text(this, subtitle == null ? "" : subtitle, 13.5f, Ui.TEXT_2, false);
@@ -5163,6 +5210,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        if (rotatingHomeLyric) {
+            scroll.setPadding(0, 0, 0, Ui.dp(this, 162));
+            scroll.setClipToPadding(true);
+        }
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(root);
         return scroll;
@@ -5225,8 +5276,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         View recommendationHeader = recommendationSectionHeader();
         onboardingRecommendationTarget = recommendationHeader;
-        body.addView(recommendationHeader, marginTop(10));
-        body.addView(recommendationCarousel(), marginTop(7));
+        body.addView(recommendationHeader, marginTop(0));
+        body.addView(recommendationCarousel(), marginTop(2));
 
         homeImportedSection = Ui.column(this);
         body.addView(homeImportedSection, Ui.lp(-1, -2));
@@ -5234,10 +5285,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         // V92.9.5: one quiet top-right hub owns secondary Home utilities. It grows vertically
         // from the touched source, so microphone and engine diagnostics do not crowd Search.
-        FluidToolDock homeTools = new FluidToolDock(this, FluidToolDock.Direction.DOWN,
+        FluidToolDock homeTools = new FluidToolDock(this, FluidToolDock.Direction.HORIZONTAL_DRAWER,
                 IconView.Type.GRID, Ui.CYAN, "首页工具，点击展开引擎矩阵");
         FrameLayout engineTool = homeTools.addAction(IconView.Type.SCAN, Ui.CYAN, "引擎矩阵",
                 () -> showEngineMatrixCenter(0));
+        homeTools.addAction(IconView.Type.LAYERS, Ui.PURPLE, "液态玻璃调控室", this::showLabGlassStudio);
+        homeTools.addAction(IconView.Type.REFRESH, Ui.GREEN, getPackageName().endsWith(".lab") ? "检查 Lab 更新" : "检查更新", () -> com.xingyu.music.update.LabUpdater.check(this));
+        homeTools.addAction(IconView.Type.DOWNLOAD, Ui.CYAN, "应用数据备份与导入", this::showPortableDataTools);
         onboardingSourceTarget = homeTools.hubView();
         View page = pageScaffold(greetingTitle(), "", body, homeTools, true);
         onboardingHomeScroll = page instanceof ScrollView ? (ScrollView) page : null;
@@ -5247,82 +5301,34 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void populateHomeRecentSection() {
         if (homeRecentSection == null) return;
         homeRecentSection.removeAllViews();
-        View header = !libraryBootstrapReady || history.isEmpty()
-                ? sectionHeader("最近播放", "")
+        View header = history.isEmpty() ? sectionHeader("最近播放", "")
                 : sectionHeaderAction("最近播放", "全部播放", this::openRecentHistory);
         onboardingRecentTarget = header;
         homeRecentSection.addView(header, marginTop(18));
-        if (!libraryBootstrapReady) {
-            // Reserve the carousel's actual height so hydration cannot push the page down. The
-            // cold-start placeholder is intentionally text-free: one rotating orbital arrow owns
-            // the center, then the resolved content reveals outward from that exact origin.
-            LinearLayout.LayoutParams slot = Ui.lp(-1, Ui.dp(this, 182));
-            slot.topMargin = Ui.dp(this, 8);
-            homeRecentSection.addView(startupRecentLoadingCard(), slot);
-        } else if (history.isEmpty()) {
-            LinearLayout.LayoutParams slot = Ui.lp(-1, Ui.dp(this, 182));
-            slot.topMargin = Ui.dp(this, 8);
-            homeRecentSection.addView(compactEmpty("播放过的歌曲会出现在这里"), slot);
-        } else {
+        if (!history.isEmpty()) {
             homeRecentSection.addView(recentCarousel(history.subList(0, Math.min(10, history.size()))), marginTop(8));
+            return;
         }
-    }
-
-    private View startupRecentLoadingCard() {
-        FrameLayout card = new FrameLayout(this);
-        card.setBackground(Ui.glass(92, 17, 16, this));
-
-        // FMV-STATUS-001: the center mark owns the entire bootstrap lifecycle.  It begins as one
-        // indeterminate progress arc and, when Library hydration resolves, draws a check in the
-        // same geometry before the real recent surface grows out from that exact origin.
-        FrameLayout orbit = new FrameLayout(this);
-        orbit.setBackground(Ui.tintedGlass(Ui.CYAN, 26, this));
-        LifecycleStatusView status = new LifecycleStatusView(this, Ui.CYAN);
-        status.setDoneColor(Ui.CYAN);
-        status.setAccessibilityLabel("最近播放");
-        status.setRunningIndeterminate();
-        homeRecentBootstrapStatus = status;
-        orbit.addView(status, Ui.frame(Ui.dp(this, 34), Ui.dp(this, 34), Gravity.CENTER));
-        card.addView(orbit, Ui.frame(Ui.dp(this, 52), Ui.dp(this, 52), Gravity.CENTER));
-        return card;
-    }
-
-    /**
-     * V92.9.16: the bootstrap loader does not disappear into a second mechanical refresh. The
-     * resolved recent-played surface grows from the loading orbit's circumference, preserving the
-     * user's spatial focus while the already-mounted Home page stays completely still.
-     */
-    private void revealHydratedHomeRecentContent() {
-        if (homeRecentSection == null || homeRecentSection.getChildCount() < 2) return;
-        View content = homeRecentSection.getChildAt(1);
-        if (content == null || SpringMotion.isReducedMotion()) return;
-        content.animate().cancel();
-        content.setAlpha(1f);
-        content.setScaleX(1f);
-        content.setScaleY(1f);
-        content.setVisibility(View.INVISIBLE);
-        content.post(() -> {
-            if (!content.isAttachedToWindow() || content.getWidth() <= 0 || content.getHeight() <= 0) {
-                content.setVisibility(View.VISIBLE);
-                return;
+        LinearLayout.LayoutParams slotSize = Ui.lp(-1, Ui.dp(this, 168));
+        slotSize.topMargin = Ui.dp(this, 8);
+        if (recentHistoryReady) {
+            homeRecentSection.addView(compactEmpty("播放过的歌曲会出现在这里"), slotSize);
+            return;
+        }
+        FrameLayout slot = new FrameLayout(this);
+        homeRecentSection.addView(slot, slotSize);
+        slot.postDelayed(() -> {
+            if (recentHistoryReady || !history.isEmpty() || slot.getParent() != homeRecentSection
+                    || !slot.isAttachedToWindow()) return;
+            LinearLayout shelf = Ui.row(this);
+            for (int i = 0; i < 2; i++) {
+                FluidPlaceholderView tile = new FluidPlaceholderView(this, FluidPlaceholderView.CARD, Ui.CYAN);
+                LinearLayout.LayoutParams size = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 124));
+                if (i > 0) size.leftMargin = Ui.dp(this, 12);
+                shelf.addView(tile, size);
             }
-            int cx = content.getWidth() / 2;
-            int cy = content.getHeight() / 2;
-            float startRadius = Ui.dp(this, 26);
-            float endRadius = (float) Math.hypot(Math.max(cx, content.getWidth() - cx),
-                    Math.max(cy, content.getHeight() - cy));
-            content.setVisibility(View.VISIBLE);
-            content.setAlpha(.88f);
-            content.setScaleX(.985f);
-            content.setScaleY(.985f);
-            android.animation.Animator reveal = android.view.ViewAnimationUtils.createCircularReveal(
-                    content, cx, cy, startRadius, endRadius);
-            reveal.setDuration(620L);
-            reveal.setInterpolator(new DecelerateInterpolator(1.18f));
-            reveal.start();
-            content.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                    .setDuration(520L).setInterpolator(SpringMotion.SOFT).start();
-        });
+            slot.addView(shelf, Ui.frame(-1, -1, Gravity.TOP));
+        }, 240L);
     }
 
     private void populateHomeImportedSection() {
@@ -5334,80 +5340,21 @@ public final class MainActivity extends Activity implements PlaybackService.List
             homeImportedSection.addView(playlistCard(playlists.get(i)), marginTop(8));
     }
 
-    private void hydrateStartupHomeSections() {
-        boolean home = tab == 0 && openPlaylist == null && openSmartCollection == null && !offlinePlaylistOpen;
-        if (!home) {
-            // The user may have selected a tab while local data was loading. Replace its loading
-            // content once, honoring the current destination rather than jumping back to Home.
-            suppressNextPageAnimation = true;
-            renderTab();
-            return;
-        }
-        if (homeRecentSection == null || !homeRecentSection.isAttachedToWindow()) return;
-
-        LifecycleStatusView status = homeRecentBootstrapStatus;
-        if (!homeRecentHydrationPending && status != null && status.isAttachedToWindow()
-                && !SpringMotion.isReducedMotion()) {
-            homeRecentHydrationPending = true;
-            status.setDone(true);
-            // FMV-STATUS-001 draws the terminal glyph after a short delay. Keep the mark on screen
-            // just long enough to read the completion, then hand the same center point to the
-            // existing circular reveal instead of popping from spinner -> content.
-            main.postDelayed(() -> {
-                homeRecentHydrationPending = false;
-                if (tab != 0 || openPlaylist != null || openSmartCollection != null || offlinePlaylistOpen
-                        || homeRecentSection == null || !homeRecentSection.isAttachedToWindow()) return;
-                commitHydratedHomeSections();
-            }, 300L);
-            return;
-        }
-        commitHydratedHomeSections();
-    }
-
-    private void commitHydratedHomeSections() {
-        populateHomeRecentSection();
-        homeRecentBootstrapStatus = null;
-        populateHomeImportedSection();
-        revealHydratedHomeRecentContent();
-        growHydratedHomeChildren(homeImportedSection);
-        TextView quote = homeLyricQuoteView;
-        stopHomeLyricQuoteTicker();
-        startHomeLyricQuoteTicker(quote);
-    }
-
-    private void growHydratedHomeChildren(ViewGroup section) {
-        if (section == null || SpringMotion.isReducedMotion()) return;
-        for (int i = 0; i < section.getChildCount(); i++) {
-            View child = section.getChildAt(i);
-            child.setAlpha(0f);
-            child.setScaleX(.96f); child.setScaleY(.96f);
-            child.setTranslationY(Ui.dp(this, 8));
-            child.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                    .setStartDelay(Math.min(i, 3) * 25L).setDuration(260L)
-                    .setInterpolator(SpringMotion.SOFT).start();
-        }
-    }
-
     private void refreshHomeRecentFromPlayback() {
-        if (homeRecentSection == null || !homeRecentSection.isAttachedToWindow()) return;
-        populateHomeRecentSection();
-        growHydratedHomeChildren(homeRecentSection);
+        if (homeRecentSection != null && homeRecentSection.isAttachedToWindow())
+            populateHomeRecentSection();
     }
 
     private void maybeStartOnboarding() {
-        if (isFinishing() || onboardingStarted || onboardingOverlay != null) return;
+        if (isFinishing() || onboardingStarted || onboardingOverlay != null || !showingHomePage()) return;
         SharedPreferences prefs = getSharedPreferences("lunaxy_onboarding", MODE_PRIVATE);
         if (prefs.getBoolean("first_run_guide_v1_done", false)) return;
         onboardingStarted = true;
-        if (tab != 0 || openPlaylist != null || openSmartCollection != null) {
-            tab = 0;
-            openPlaylist = null;
-            openSmartCollection = null;
-            refreshNav();
-            renderTab();
-        }
         onboardingStep = 0;
-        main.postDelayed(() -> showOnboardingStep(0), 180L);
+        main.postDelayed(() -> {
+            if (showingHomePage()) showOnboardingStep(0);
+            else onboardingStarted = false;
+        }, 180L);
     }
 
     private void showOnboardingStep(int step) {
@@ -5638,10 +5585,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private LinkedHashMap<String, Song> homeQuoteSongCandidates() {
         LinkedHashMap<String, Song> out = new LinkedHashMap<>();
-        for (Song song : favorites) if (song != null) out.put(song.key(), song);
+        for (Song song : history) if (song != null) out.put(song.key(), song);
+        for (Song song : favorites) {
+            if (song != null) out.put(song.key(), song);
+            if (out.size() >= 96) return out;
+        }
         for (ImportedPlaylist playlist : playlists) {
             if (playlist == null || playlist.songs == null) continue;
-            for (Song song : playlist.songs) if (song != null) out.put(song.key(), song);
+            for (Song song : playlist.songs) {
+                if (song != null) out.put(song.key(), song);
+                if (out.size() >= 96) return out;
+            }
         }
         return out;
     }
@@ -5788,6 +5742,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
         LinearLayout card = Ui.column(this);
         card.setPadding(Ui.dp(this, 16), Ui.dp(this, 15), Ui.dp(this, 14), Ui.dp(this, 13));
         applyRecommendationCardMaterial(card, tint, true);
+        if (Build.VERSION.SDK_INT >= 33 && !AppearanceSystem.reduceTransparency()) {
+            // These cards are inside the page's own recording. Sample the scene behind it.
+            card.setBackground(new LabLiquidGlassDrawable(card, 22f, stars, null, null,
+                    LabLiquidGlassDrawable.Surface.RECOMMENDATIONS));
+        }
         card.setClickable(true); card.setFocusable(true);
         Ui.applyRipple(card, Color.argb(34, 255, 255, 255));
         FrameLayout icon = Ui.iconButton(this, type, 38, tint, Color.argb(28, Color.red(tint), Color.green(tint), Color.blue(tint)));
@@ -5996,10 +5955,186 @@ public final class MainActivity extends Activity implements PlaybackService.List
                         redraw[0].run();
                     }), marginTop(8));
 
+            TextView glassEntry = Ui.text(this, "进入液态玻璃调控室", 14f, Ui.CYAN, true);
+            glassEntry.setGravity(Gravity.CENTER);
+            glassEntry.setBackground(Ui.tintedGlass(Ui.CYAN, 16, this));
+            glassEntry.setClickable(true);
+            glassEntry.setOnClickListener(v -> showLabGlassStudio());
+            body.addView(glassEntry, Ui.lp(-1,Ui.dp(this,46)));
             body.addView(starInfoCard("材质层级", "内容层保持稳定阅读；Navigation / Mini Player 属于功能悬浮层；Sheet 属于临时交互层。玻璃不再作为所有卡片的默认装饰。", Ui.PURPLE), marginTop(14));
         };
         redraw[0].run();
         presentFractionModal(card, .76f);
+    }
+
+    private void showLabGlassStudio() {
+        LinearLayout card=Ui.column(this);
+        card.setPadding(Ui.dp(this,18),Ui.dp(this,12),Ui.dp(this,18),Ui.dp(this,16));
+        card.setBackground(Ui.transientGlass(27,this));
+        LinearLayout header=Ui.row(this);
+        TextView title=Ui.text(this,"液态玻璃调控室",19f,Ui.TEXT,true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(title,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1f));
+        TextView done=Ui.text(this,"完成",13f,Ui.CYAN,true);
+        done.setGravity(Gravity.CENTER);done.setClickable(true);done.setOnClickListener(v->hideModal());
+        header.addView(done,Ui.lp(Ui.dp(this,58),Ui.dp(this,48)));
+        card.addView(header);
+        TextView sub=Ui.text(this,"折射 · 白边 · 雾化独立调节，前景文字保持清晰",11f,Ui.TEXT_2,false);
+        card.addView(sub,Ui.lp(-1,Ui.dp(this,28)));
+        LabLiquidGlassDrawable.Surface[] surfaces = LabLiquidGlassDrawable.Surface.values();
+        LabLiquidGlassDrawable.Surface[] target = {LabLiquidGlassDrawable.Surface.MINI_PLAYER};
+        LinearLayout targets = Ui.row(this);
+        card.addView(targets, Ui.lp(-1, Ui.dp(this, 42)));
+        // The preview renders the same captured star/page layers with the same shader.
+        FrameLayout preview=new FrameLayout(this);
+        preview.setBackground(Ui.round(Ui.BG,26,this));
+        FrameLayout lens=new FrameLayout(this);
+        FrameLayout.LayoutParams lp=Ui.frame(-1,Ui.dp(this,62),Gravity.CENTER);
+        lp.leftMargin=Ui.dp(this,9);lp.rightMargin=Ui.dp(this,9);
+        preview.addView(lens,lp);
+        TextView sample=Ui.text(this,"✦        Liquid Glass        ✧",14f,Ui.TEXT,true);
+        sample.setGravity(Gravity.CENTER);
+        lens.addView(sample,Ui.frame(-1,-1,Gravity.CENTER));
+        card.addView(preview,Ui.lp(-1,Ui.dp(this,84)));
+        HorizontalScrollView presetScroll=new HorizontalScrollView(this);
+        presetScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout presets=Ui.row(this);
+        presetScroll.addView(presets);
+        card.addView(presetScroll,Ui.lp(-1,Ui.dp(this,46)));
+        TextView presetNote=Ui.text(this,"自由调节或选择材质预设",10.8f,Ui.TEXT_2,false);
+        card.addView(presetNote,Ui.lp(-1,Ui.dp(this,24)));
+        ScrollView scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout body=Ui.column(this);scroll.addView(body);
+        card.addView(scroll,new LinearLayout.LayoutParams(-1,0,1f));
+        Runnable render=()->{
+            body.removeAllViews();
+            if(Build.VERSION.SDK_INT<33){body.addView(starInfoCard("设备不支持","Android 13+ 才支持原生光学着色器。",Ui.CYAN));return;}
+            if(AppearanceSystem.reduceTransparency())body.addView(starInfoCard("当前减少透明度已开启","在外观与动效关闭后可观察实时折射。",Ui.PURPLE));
+            for(int i=0;i<com.xingyu.music.ui.LabLiquidGlassDrawable.KEYS.length;i++){
+                if(i==0)body.addView(starStudioSection("折射","保留真实背景，改变镜片的光路。"),marginTop(8));
+                if(i==4)body.addView(starStudioSection("边缘与光照","白边宽度与折射厚度独立。"),marginTop(12));
+                if(i==9)body.addView(starStudioSection("色调与细节","染色、柔化、暗边与细反光。"),marginTop(12));
+                if(i==15)body.addView(starStudioSection("背景雾化","0 dp 为清透；增大后背景文字和图案逐渐雾化，前景文字不变。"),marginTop(12));
+                body.addView(labGlassSlider(target[0], i, lens),marginTop(3));
+            }
+        };
+        String[] surfaceLabels = {"底部导航", "迷你播放", "推荐卡片"};
+        Runnable selectSurface = () -> {
+            for (int i = 0; i < surfaces.length; i++) {
+                TextView button = (TextView) targets.getChildAt(i);
+                button.setSelected(surfaces[i] == target[0]);
+                button.setTextColor(button.isSelected() ? Ui.CYAN : Ui.TEXT_2);
+            }
+            float radius = target[0] == LabLiquidGlassDrawable.Surface.MINI_PLAYER ? 23f
+                    : target[0] == LabLiquidGlassDrawable.Surface.RECOMMENDATIONS ? 22f : 31f;
+            lens.setBackground(Build.VERSION.SDK_INT >= 33
+                    ? new LabLiquidGlassDrawable(lens, radius, stars, privateRadioDiscoveryBackdrop,
+                            (com.xingyu.music.ui.LabBackdropFrame) pageHost, target[0])
+                    : Ui.functionalGlass(radius, this));
+            sample.setText(surfaceLabels[target[0].ordinal()]);
+            presetNote.setText("自由调节或选择材质预设");
+            render.run();
+        };
+        for (int i = 0; i < surfaces.length; i++) {
+            LabLiquidGlassDrawable.Surface surface = surfaces[i];
+            TextView button = modalButton(surfaceLabels[i], false);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1f);
+            if (i > 0) p.leftMargin = Ui.dp(this, 5);
+            targets.addView(button, p);
+            button.setOnClickListener(v -> {
+                if (target[0] == surface) return;
+                target[0] = surface;
+                selectSurface.run();
+                animateStudioSelection(lens);
+            });
+        }
+        for(int i=0;i<com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NAMES.length;i++){
+            final int preset=i;
+            TextView chip=Ui.text(this,com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NAMES[i],12f,Ui.TEXT,true);
+            chip.setPadding(Ui.dp(this,12),0,Ui.dp(this,12),0);
+            chip.setGravity(Gravity.CENTER);
+            applyStudioLightFrost(chip, 15f, true);
+            chip.setClickable(true);chip.setFocusable(true);
+            LinearLayout.LayoutParams cp=Ui.lp(-2,Ui.dp(this,36));cp.rightMargin=Ui.dp(this,6);
+            presets.addView(chip,cp);
+            chip.setOnClickListener(v->{
+                LabLiquidGlassDrawable.applyPreset(this, target[0], preset);
+                presetNote.setText(com.xingyu.music.ui.LabLiquidGlassDrawable.PRESET_NOTES[preset]);
+                refreshGlassSurfaces(lens);
+                render.run();
+                animateStudioSelection(lens);
+            });
+        }
+        selectSurface.run();
+        TextView update = Ui.text(this, "检查更新", 14f, Ui.CYAN, true);
+        update.setGravity(Gravity.CENTER);
+        applyStudioLightFrost(update, 18f, true);
+        Ui.applyRipple(update, Color.TRANSPARENT);
+        update.setFocusable(true);
+        update.setOnClickListener(v -> {
+            dismissModalNow();
+            com.xingyu.music.update.LabUpdater.check(this);
+        });
+        card.addView(update, marginTop(10));
+        update.setMinHeight(Ui.dp(this, 46));
+        presentFractionModal(card,.88f);
+    }
+
+    public void applyStudioLightFrost(View view, float radius, boolean modal) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            view.setBackground(new LabLiquidGlassDrawable(view, radius, stars, privateRadioDiscoveryBackdrop,
+                    modal ? (com.xingyu.music.ui.LabBackdropFrame) pageHost : null,
+                    null, modal ? modalOverlay : null, LabLiquidGlassDrawable.presetValues(2)));
+        } else {
+            view.setBackground(Ui.labOpticalGlass(radius, Ui.CYAN, this));
+        }
+    }
+
+    private void animateStudioSelection(View view) {
+        if (SpringMotion.isReducedMotion()) return;
+        view.animate().cancel();
+        view.setTranslationY(Ui.dp(this, 4));
+        view.setAlpha(.72f);
+        view.animate().translationY(0f).alpha(1f).setDuration(170L)
+                .setInterpolator(SpringMotion.TAB_PAGE).start();
+    }
+
+    private void refreshGlassSurfaces(View preview) {
+        if (navHost != null) navHost.invalidate();
+        if (miniBar != null) miniBar.invalidate();
+        if (homeRecommendationCarousel != null
+                && homeRecommendationCarousel.getChildAt(0) instanceof ViewGroup) {
+            ViewGroup row = (ViewGroup) homeRecommendationCarousel.getChildAt(0);
+            for (int i = 0; i < row.getChildCount(); i++) row.getChildAt(i).invalidate();
+        }
+        preview.invalidate();
+    }
+
+    private View labGlassSlider(LabLiquidGlassDrawable.Surface surface, final int index, View preview) {
+        LinearLayout box=Ui.column(this);
+        float min=com.xingyu.music.ui.LabLiquidGlassDrawable.MIN[index],max=com.xingyu.music.ui.LabLiquidGlassDrawable.MAX[index];
+        float val=LabLiquidGlassDrawable.option(this,surface,index);
+        String name=com.xingyu.music.ui.LabLiquidGlassDrawable.LABELS[index];
+        String unit=com.xingyu.music.ui.LabLiquidGlassDrawable.UNIT[index];
+        TextView label=Ui.text(this,name+"  "+String.format(java.util.Locale.ROOT,"%.2f",val)+unit,12f,Ui.TEXT_2,true);
+        box.addView(label,Ui.lp(-1,Ui.dp(this,24)));
+        android.widget.SeekBar seek=new android.widget.SeekBar(this);
+        seek.setMax(200);seek.setProgress(Math.round(200*(val-min)/(max-min)));
+        seek.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.CYAN));
+        seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Ui.CYAN));
+        seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar b,int p,boolean user) {
+                if(!user)return;
+                float next=min+(max-min)*p/200f;
+                LabLiquidGlassDrawable.setOption(MainActivity.this,surface,index,next);
+                label.setText(name+"  "+String.format(java.util.Locale.ROOT,"%.2f",next)+unit);
+                refreshGlassSurfaces(preview);
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar b) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar b) {}
+        });
+        box.addView(seek,Ui.lp(-1,Ui.dp(this,38)));
+        return box;
     }
 
     private View appearanceHero() {
@@ -6360,6 +6495,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
             @Override public void onToggleFavorite(Song song) {
                 if (song == null || store == null) return;
+                if (store == null) { toast("收藏正在读取"); return; }
                 favorites = store.toggleFavorite(song);
                 if (privateRadioDeckView != null) privateRadioDeckView.setFavorite(isFavorite(song));
             }
@@ -6725,12 +6861,71 @@ public final class MainActivity extends Activity implements PlaybackService.List
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (requestCode == REQ_EXPORT_PLAYLIST) {
+        if (requestCode == REQ_PORTABLE_EXPORT || requestCode == REQ_PORTABLE_IMPORT) {
+            handlePortableData(uri, requestCode == REQ_PORTABLE_EXPORT);
+        } else if (requestCode == REQ_EXPORT_PLAYLIST) {
             ImportedPlaylist playlist = pendingPlaylistExport; pendingPlaylistExport = null;
             if (playlist != null) writePlaylistBundle(uri, playlist);
         } else if (requestCode == REQ_IMPORT_LUNAXY_PLAYLIST) {
             readPlaylistBundle(uri);
+        } else if (requestCode == REQ_PLAYER_WALLPAPER) {
+            importDetailWallpaper(uri);
         }
+    }
+
+    private void showPortableDataTools() {
+        showGlassMessage("应用数据", "迁移歌单、收藏、听歌学习、音源矩阵、对话和离线音乐。",
+                "导出备份", () -> pickPortableData(true), "导入备份", () -> pickPortableData(false));
+    }
+
+    private void pickPortableData(boolean exporting) {
+        if (portableBackupBusy) { toast("正在读取或写入备份"); return; }
+        Intent picker = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType(exporting ? "application/zip" : "*/*");
+        if (exporting) {
+            String day = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(new java.util.Date());
+            picker.putExtra(Intent.EXTRA_TITLE, "Lunaxy-" + day + ".lunaxybackup.zip");
+        }
+        try { startActivityForResult(picker, exporting ? REQ_PORTABLE_EXPORT : REQ_PORTABLE_IMPORT); }
+        catch (android.content.ActivityNotFoundException missing) { toast("系统文件选择器不可用"); }
+    }
+
+    private void handlePortableData(Uri uri, boolean exporting) {
+        if (portableBackupBusy) return;
+        if (!exporting) {
+            showGlassMessage("导入应用数据", "备份中包含的数据会替换此版本内对应的数据。请先导出本版本的备份，再继续。",
+                    "校验并恢复", () -> performPortableData(uri, false), "取消", null);
+        } else performPortableData(uri, true);
+    }
+
+    private void performPortableData(Uri uri, boolean exporting) {
+        if (portableBackupBusy) return;
+        portableBackupBusy = true;
+        toast(exporting ? "正在打包应用数据" : "正在校验备份");
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            try {
+                if (exporting) com.xingyu.music.data.PortableBackup.exportTo(app, uri);
+                else com.xingyu.music.data.PortableBackup.stage(app, uri);
+                main.post(() -> {
+                    portableBackupBusy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (exporting) toast("应用数据已导出");
+                    else showGlassMessage("备份校验通过", "关闭后重新打开 Lunaxy，导入将自动完成。",
+                            "立即关闭", () -> {
+                                finishAndRemoveTask();
+                                android.os.Process.killProcess(android.os.Process.myPid());
+                            }, "稍后关闭", null);
+                });
+            } catch (Exception failure) {
+                main.post(() -> {
+                    portableBackupBusy = false;
+                    if (!isFinishing() && !isDestroyed()) toast("备份操作失败 · " + (failure.getMessage() == null
+                            ? "请检查文件和剩余空间" : failure.getMessage()));
+                });
+            }
+        }, "Lunaxy-Portable-Backup").start();
     }
 
     @Override public List<Song> agentRecent() { return new ArrayList<>(history); }
@@ -7119,49 +7314,44 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     @Override public org.json.JSONObject agentPlaybackState() {
-        org.json.JSONObject out = new org.json.JSONObject();
-        try {
-            PlaybackSnapshot snap = playback == null ? null : playback.snapshot();
-            if (snap == null) return out.put("connected", false);
-            out.put("connected", true).put("playing", snap.playing).put("position_ms", snap.positionMs)
-                    .put("duration_ms", snap.durationMs).put("queue_index", snap.queueIndex).put("queue_size", snap.queueSize);
-            if (snap.song != null) out.put("song", new org.json.JSONObject().put("title", snap.song.title)
-                    .put("artist", snap.song.artist).put("album", snap.song.album).put("source", snap.song.sourceLabel()));
-            out.put("listening_mode", agentIsImmersiveMode() ? "immersive" : "normal");
-            out.put("sleep_timer_remaining_ms", agentSleepTimerRemainingMs());
-            if (snap.error != null && !snap.error.isEmpty()) out.put("error", snap.error);
-        } catch (Exception ignored) { }
-        return out;
+        java.util.concurrent.atomic.AtomicReference<org.json.JSONObject> result=new java.util.concurrent.atomic.AtomicReference<>();
+        runAgentPlayerAction(() -> {
+            org.json.JSONObject out=new org.json.JSONObject();
+            try {
+                PlaybackSnapshot snap=playback==null?null:playback.snapshot();
+                if(snap==null){result.set(out.put("connected",false));return;}
+                out.put("connected",true).put("playing",snap.playing).put("preparing",playback.isPreparing())
+                    .put("position_ms",snap.positionMs).put("duration_ms",snap.durationMs)
+                    .put("queue_index",snap.queueIndex).put("queue_size",snap.queueSize);
+                if(snap.song!=null)out.put("song",new org.json.JSONObject().put("title",snap.song.title)
+                    .put("artist",snap.song.artist).put("album",snap.song.album).put("source",snap.song.sourceLabel()).put("key",snap.song.key()));
+                out.put("listening_mode",agentIsImmersiveMode()).put("sleep_timer_remaining_ms",agentSleepTimerRemainingMs());
+                if(snap.error!=null&&!snap.error.isEmpty())out.put("error",snap.error);
+                result.set(out);
+            }catch(org.json.JSONException e){throw new IllegalStateException("无法读取播放器状态",e);}
+        });
+        return result.get();
     }
 
     @Override public List<Song> agentQueueSnapshot() {
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            return playback == null ? new ArrayList<>() : playback.queueSnapshot();
-        }
-        java.util.concurrent.atomic.AtomicReference<List<Song>> result =
-                new java.util.concurrent.atomic.AtomicReference<>(new ArrayList<>());
-        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        main.post(() -> {
-            try { result.set(playback == null ? new ArrayList<>() : playback.queueSnapshot()); }
-            finally { latch.countDown(); }
+        java.util.concurrent.atomic.AtomicReference<List<Song>> result=new java.util.concurrent.atomic.AtomicReference<>();
+        runAgentPlayerAction(() -> {
+            if(playback==null)throw new IllegalStateException("播放器尚未连接，无法核验队列");
+            result.set(new ArrayList<>(playback.queueSnapshot()));
         });
-        try { latch.await(1200L, TimeUnit.MILLISECONDS); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        return new ArrayList<>(result.get());
+        return result.get();
     }
 
     private void runAgentPlayerAction(Runnable action) {
-        if (action == null) return;
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            action.run();
-            return;
-        }
-        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-        main.post(() -> {
-            try { action.run(); } finally { latch.countDown(); }
-        });
-        try { latch.await(1500L, TimeUnit.MILLISECONDS); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        if(action==null)throw new IllegalArgumentException("缺少播放器操作");
+        if(Thread.currentThread().isInterrupted())throw new IllegalStateException("操作已取消");
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()){action.run();return;}
+        java.util.concurrent.FutureTask<Void> task=new java.util.concurrent.FutureTask<>(action,null);
+        if(!main.post(task))throw new IllegalStateException("播放器线程不可用");
+        try {task.get(1500L,TimeUnit.MILLISECONDS);}
+        catch(java.util.concurrent.TimeoutException e){task.cancel(false);throw new IllegalStateException("播放器响应超时，操作结果未确认；请检查当前状态");}
+        catch(InterruptedException e){task.cancel(false);Thread.currentThread().interrupt();throw new IllegalStateException("操作已取消，结果未确认");}
+        catch(java.util.concurrent.ExecutionException e){throw new IllegalStateException(e.getCause()==null?"播放器操作失败":e.getCause().getMessage(),e);}
     }
 
     @Override public void agentPlaySong(Song song) {
@@ -7220,15 +7410,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     @Override public void agentQueueRemove(int index) {
-        runAgentPlayerAction(() -> { if (playback != null) playback.removeAt(index); });
+        runAgentPlayerAction(() -> { if (playback == null) throw new IllegalStateException("播放器尚未连接"); playback.removeAt(index); });
     }
 
     @Override public void agentQueueMove(int from, int to) {
-        runAgentPlayerAction(() -> { if (playback != null) playback.moveQueueItem(from, to); });
+        runAgentPlayerAction(() -> { if (playback == null) throw new IllegalStateException("播放器尚未连接"); playback.moveQueueItem(from, to); });
     }
 
     @Override public void agentQueuePlayAt(int index) {
-        runAgentPlayerAction(() -> { if (playback != null) playback.playAt(index); });
+        runAgentPlayerAction(() -> { if (playback == null) throw new IllegalStateException("播放器尚未连接"); playback.playAt(index); });
     }
 
     @Override public void agentSetListeningMode(boolean immersive) {
@@ -7265,15 +7455,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     @Override public void agentPlaybackAction(String action) {
         String a = action == null ? "" : action.trim().toLowerCase(Locale.ROOT);
-        main.post(() -> {
-            if (playback == null) return;
+        runAgentPlayerAction(() -> {
+            if (playback == null) throw new IllegalStateException("播放器尚未连接");
             switch (a) {
                 case "play_pause": playback.toggle(); break;
                 case "next": playback.next(); break;
                 case "previous": playback.previous(); break;
                 case "pause": playback.pause(); break;
-                case "resume": if (!playback.snapshot().playing) playback.toggle(); break;
-                default: break;
+                case "resume": if (!playback.snapshot().playing) playback.resume(); break;
+                default: throw new IllegalArgumentException("未知播放控制");
             }
         });
     }
@@ -7343,15 +7533,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
             TextView title = Ui.text(this, song.title, 13, Ui.TEXT, true);
             title.setSingleLine(true);
             title.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams titleP = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 26));
-            titleP.topMargin = Ui.dp(this, 8);
+            LinearLayout.LayoutParams titleP = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 23));
+            titleP.topMargin = Ui.dp(this, 4);
             card.addView(title, titleP);
             TextView artist = Ui.text(this, song.artist, 11, Ui.DIM, false);
             artist.setSingleLine(true);
             artist.setEllipsize(TextUtils.TruncateAt.END);
-            card.addView(artist, Ui.lp(Ui.dp(this, 124), Ui.dp(this, 24)));
+            card.addView(artist, Ui.lp(Ui.dp(this, 124), Ui.dp(this, 16)));
 
-            LinearLayout.LayoutParams cp = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 182));
+            LinearLayout.LayoutParams cp = Ui.lp(Ui.dp(this, 124), Ui.dp(this, 168));
             if (i > 0) cp.leftMargin = Ui.dp(this, 12);
             row.addView(card, cp);
         }
@@ -7658,7 +7848,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
         TextView clear = Ui.text(this, "清空", 10.8f, Ui.DIM, false);
         clear.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         clear.setClickable(true); clear.setFocusable(true); Ui.applyRipple(clear, Color.TRANSPARENT);
-        clear.setOnClickListener(v -> { searchHistory = store.clearSearchHistory(); renderTab(); });
+        clear.setOnClickListener(v -> {
+            searchHistoryClearGeneration++;
+            pendingStartupSearches.clear();
+            searchHistory = new ArrayList<>();
+            LibraryStore current = store;
+            if (current != null) libraryQuickIo.submit(current::clearSearchHistory);
+            renderTab();
+        });
         head.addView(clear, Ui.lp(Ui.dp(this, 54), Ui.dp(this, 28)));
         wrap.addView(head, Ui.lp(-1, Ui.dp(this, 28)));
 
@@ -7727,6 +7924,23 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
     }
 
+    private void rememberSearchHistory(String keyword) {
+        List<String> updated = new ArrayList<>();
+        updated.add(keyword);
+        for (String old : searchHistory) {
+            if (updated.size() == 16) break;
+            if (!keyword.equalsIgnoreCase(old)) updated.add(old);
+        }
+        searchHistory = updated;
+        if (store == null) pendingStartupSearches.add(keyword);
+        else persistSearchHistory(keyword);
+    }
+
+    private void persistSearchHistory(String keyword) {
+        final LibraryStore current = store;
+        libraryQuickIo.submit(() -> current.addSearchHistory(keyword));
+    }
+
     private void performSearch(String q, LinearLayout holder) {
         final String keyword = q == null ? "" : q.trim();
         if (keyword.isEmpty()) { toast("输入歌曲、歌手或一句歌词"); return; }
@@ -7782,7 +7996,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         searchWyNextOffset = SEARCH_PAGE_SIZE; searchTxNextPage = 2; searchKwNextPage = 2; searchKgNextPage = 2;
         lastWyCount = lastTxCount = lastKwCount = lastKgCount = 0;
         lastWyError = lastTxError = lastKwError = lastKgError = "";
-        searchHistory = store.addSearchHistory(keyword);
+        rememberSearchHistory(keyword);
         searchStartedAtMs = SystemClock.elapsedRealtime();
         searchCachePaintMs = 0L; searchFirstNetworkMs = 0L; searchStableMs = 0L;
         searchCacheHit = false; currentSearchLatencyMs.clear();
@@ -8565,18 +8779,133 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void refreshSearchSourceFilters(LinearLayout holder) {
-        if (activeSearchSourceHost == null) return;
-        LinearLayout health = activeSearchSourceHost;
-        health.removeAllViews();
-        health.addView(allSourceChip(holder), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(health);
-        health.addView(sourceChip("网易", "wy", lastWyCount, lastWyError, Ui.PURPLE, holder), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(health);
-        health.addView(sourceChip("QQ", "tx", lastTxCount, lastTxError, Ui.CYAN, holder), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(health);
-        health.addView(sourceChip("酷我", "kw", lastKwCount, lastKwError, Ui.GREEN, holder), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(health);
-        health.addView(sourceChip("酷狗", "kg", lastKgCount, lastKgError, Color.rgb(232, 178, 75), holder), Ui.lp(-2, Ui.dp(this, 34)));
+        if (activeSearchSourceHost != null)
+            updateSourceFilterRow(activeSearchSourceHost, () -> renderSearchResults(holder));
+    }
+
+    private void updateSourceFilterRow(LinearLayout row, Runnable onFilterChanged) {
+        String[] sources = {"", "wy", "tx", "kw", "kg"};
+        String[] labels = {"全部", "网易", "QQ", "酷我", "酷狗"};
+        int[] counts = {0, lastWyCount, lastTxCount, lastKwCount, lastKgCount};
+        String[] errors = {"", lastWyError, lastTxError, lastKwError, lastKgError};
+        int[] colors = {Ui.CYAN, Ui.PURPLE, Ui.CYAN, Ui.GREEN, Ui.GOLD};
+        boolean initial = row.getChildCount() == 0;
+        for (int i = 0; i < sources.length; i++) {
+            String source = sources[i];
+            SourceFilterChip chip;
+            if (initial) {
+                if (i != 0) addChipGap(row);
+                chip = new SourceFilterChip();
+                row.addView(chip, Ui.lp(-2, Ui.dp(this, 36)));
+                chip.setOnClickListener(v -> {
+                    String target = source.equals(searchSourceFilter) ? "" : source;
+                    if (target.equals(searchSourceFilter)) return;
+                    searchSourceFilter = target;
+                    updateSourceFilterRow(row, onFilterChanged);
+                    onFilterChanged.run();
+                });
+            } else {
+                chip = (SourceFilterChip) row.getChildAt(i * 2);
+            }
+            boolean error = errors[i] != null && !errors[i].isEmpty();
+            String label = i == 0 ? labels[i] : labels[i] + "  " + (counts[i] == 0 && error ? "暂不可用" : counts[i]);
+            int tint = i == 0 || counts[i] > 0 ? colors[i] : (error ? Ui.RED : Ui.DIM);
+            chip.bind(label, tint, source.equals(searchSourceFilter == null ? "" : searchSourceFilter), !initial);
+            chip.setOnLongClickListener(error ? v -> { showSearchDebug(); return true; } : null);
+            chip.setLongClickable(error);
+        }
+    }
+
+    private final class SourceFilterChip extends FrameLayout {
+        private final TextView labelView;
+        private final View checkView;
+        private final Paint checkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int inset = Ui.dp(MainActivity.this, 10);
+        private final int checkSlot = Ui.dp(MainActivity.this, 19);
+        private float checkProgress;
+        private ValueAnimator selectionMotion;
+        private int tint = Color.TRANSPARENT;
+        private boolean initialized;
+
+        SourceFilterChip() {
+            super(MainActivity.this);
+            labelView = Ui.text(MainActivity.this, "", 10.2f, Ui.TEXT_2, true);
+            labelView.setGravity(Gravity.CENTER);
+            labelView.setSingleLine(true);
+            labelView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(labelView, Ui.frame(-2, -1, Gravity.CENTER));
+            checkView = new View(MainActivity.this) {
+                @Override protected void onDraw(Canvas canvas) {
+                    drawCheck(canvas);
+                }
+            };
+            checkView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(checkView, Ui.frame(inset + checkSlot, -1, Gravity.START));
+            setFocusable(true);
+            Ui.applyRipple(this, Color.TRANSPARENT);
+            checkPaint.setStrokeWidth(Ui.dp(MainActivity.this, 2));
+            checkPaint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        void bind(String label, int color, boolean selected, boolean animate) {
+            if (!TextUtils.equals(labelView.getText(), label)) {
+                labelView.setText(label);
+                setContentDescription(label);
+            }
+            if (initialized && isSelected() == selected && tint == color) return;
+            boolean selectionChanged = !initialized || isSelected() != selected;
+            initialized = true;
+            tint = color;
+            setSelected(selected);
+            labelView.setTextColor(Ui.mix(color, Color.WHITE, .10f));
+            checkPaint.setColor(labelView.getCurrentTextColor());
+            if (selected && Build.VERSION.SDK_INT >= 33) {
+                setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(this, 18f, stars, null,
+                        null, null, null, com.xingyu.music.ui.LabLiquidGlassDrawable.presetValues(3)));
+            } else {
+                setBackground(selected ? Ui.tintedGlass(color, 18f, MainActivity.this)
+                        : Ui.stroke((color & 0x00ffffff) | 0x0c000000, 14f,
+                                (color & 0x00ffffff) | 0x2a000000, MainActivity.this));
+            }
+            setAlpha(selected ? 1f : .84f);
+            if (!selectionChanged) {
+                applyCheckProgress(checkProgress);
+                return;
+            }
+            if (selectionMotion != null) selectionMotion.cancel();
+            float target = selected ? 1f : 0f;
+            if (!animate || SpringMotion.isReducedMotion()) {
+                applyCheckProgress(target);
+                return;
+            }
+            selectionMotion = ValueAnimator.ofFloat(checkProgress, target);
+            selectionMotion.setDuration(selected ? 340L : 220L);
+            selectionMotion.setInterpolator(new DecelerateInterpolator(1.35f));
+            selectionMotion.addUpdateListener(a -> applyCheckProgress((float) a.getAnimatedValue()));
+            selectionMotion.start();
+        }
+
+        private void applyCheckProgress(float progress) {
+            checkProgress = progress;
+            labelView.setPaddingRelative(inset + Math.round(checkSlot * progress), 0, inset, 0);
+            checkView.invalidate();
+        }
+
+        private void drawCheck(Canvas canvas) {
+            float draw = smoothstep01((checkProgress - .25f) / .75f);
+            if (draw <= 0f) return;
+            float d = getResources().getDisplayMetrics().density;
+            float x = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                    ? checkView.getWidth() - inset - 12f * d : inset + d;
+            float y = checkView.getHeight() * .5f;
+            float bend = Math.min(1f, draw / .37f);
+            canvas.drawLine(x, y, x + 3f * d * bend, y + 3f * d * bend, checkPaint);
+            if (draw > .37f) {
+                float tail = (draw - .37f) / .63f;
+                canvas.drawLine(x + 3f * d, y + 3f * d, x + (3f + 7f * tail) * d,
+                        y + (3f - 9f * tail) * d, checkPaint);
+            }
+        }
     }
 
     private void refreshSearchModeTabsVisual() {
@@ -8588,8 +8917,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
             tabView.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             tabView.setAlpha(selected ? 1f : .82f);
         }
-        if (activeSearchTabs != null && activeSearchTabs.getTag() instanceof View)
-            activeSearchTabs.post(() -> positionSearchTabIndicator(activeSearchTabs, (View) activeSearchTabs.getTag(), searchResultMode, false));
+        if (activeSearchTabs != null && activeSearchTabs.getTag() instanceof View) {
+            FrameLayout stableTabs = activeSearchTabs;
+            View ink = (View)stableTabs.getTag();
+            stableTabs.post(() -> {
+                if (stableTabs != activeSearchTabs) return;
+                if (!(ink.getTag() instanceof ValueAnimator) || !((ValueAnimator)ink.getTag()).isRunning())
+                    positionSearchTabIndicator(stableTabs, ink, searchResultMode, false);
+            });
+        }
     }
 
     private FrameLayout searchResultModeTabs(LinearLayout holder) {
@@ -8614,7 +8950,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             Ui.applyRipple(tab, Color.TRANSPARENT);
             tabViews[mode] = tab;
             labels.addView(tab, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1f));
-            tab.setOnClickListener(v -> animateSearchResultModeSwitch(tabs, tabViews, holder, targetMode));
+            tab.setOnClickListener(v -> animateSearchResultModeSwitch(tabs, holder, targetMode));
         }
         tabs.addView(labels, Ui.frame(-1, Ui.dp(this, 46), Gravity.TOP));
         activeSearchTabViews = tabViews;
@@ -8629,6 +8965,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(Ui.dp(this, 30), Ui.dp(this, 3), Gravity.START | Gravity.BOTTOM);
         tabs.addView(indicator, ip);
         tabs.setTag(indicator);
+        tabs.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (right - left != oldRight - oldLeft)
+                positionSearchTabIndicator(tabs, indicator, searchResultMode, false);
+        });
 
         // renderSearchResults() rebuilds this tab bar after a mode switch. Position the
         // new indicator before its first draw so it never flashes once at translationX=0.
@@ -8643,47 +8983,34 @@ public final class MainActivity extends Activity implements PlaybackService.List
         return tabs;
     }
 
-    private void animateSearchResultModeSwitch(FrameLayout tabs, TextView[] tabViews, LinearLayout holder, int targetMode) {
-        if (targetMode < 0 || targetMode > 2 || targetMode == searchResultMode || tabs == null) return;
-        if (targetMode == 2 && !lyricSearchStarted && lastQuery != null && !lastQuery.trim().isEmpty())
-            startLyricSearchOnDemand(lastQuery, searchRequestToken, holder);
+    private void animateSearchResultModeSwitch(FrameLayout tabs, LinearLayout holder, int targetMode) {
+        if (targetMode < 0 || targetMode > 2 || tabs == null) return;
+        View currentInk = tabs.getTag() instanceof View ? (View) tabs.getTag() : null;
+        boolean inFlight = currentInk != null && currentInk.getTag() instanceof ValueAnimator
+                && ((ValueAnimator)currentInk.getTag()).isRunning();
+        if (targetMode == searchResultMode && !inFlight) return;
         View indicator = tabs.getTag() instanceof View ? (View) tabs.getTag() : null;
         int fromMode = searchResultMode;
-        int token = ++searchModeAnimationToken;
-
         if (indicator != null) positionSearchTabIndicator(tabs, indicator, targetMode, true);
-        TextView from = tabViews != null && fromMode < tabViews.length ? tabViews[fromMode] : null;
-        TextView to = tabViews != null && targetMode < tabViews.length ? tabViews[targetMode] : null;
-        if (from != null && to != null) {
-            to.animate().cancel(); from.animate().cancel();
-            to.setScaleX(.97f); to.setScaleY(.97f);
-            to.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(210).setInterpolator(new DecelerateInterpolator(1.7f)).start();
-            from.animate().scaleX(.985f).scaleY(.985f).alpha(.78f).setDuration(170).setInterpolator(new DecelerateInterpolator()).start();
-            ValueAnimator tint = ValueAnimator.ofFloat(0f, 1f);
-            tint.setDuration(210);
-            tint.setInterpolator(new DecelerateInterpolator(1.6f));
-            tint.addUpdateListener(a -> {
-                float t = (float) a.getAnimatedValue();
-                from.setTextColor(Ui.mix(Ui.CYAN, Ui.TEXT_2, t));
-                to.setTextColor(Ui.mix(Ui.TEXT_2, Ui.CYAN, t));
-            });
-            tint.start();
-        }
-
-        final int direction = targetMode > fromMode ? 1 : -1;
-        main.postDelayed(() -> {
-            if (token != searchModeAnimationToken || isFinishing()) return;
-            searchResultMode = targetMode;
-            renderSearchResults(holder);
-            animateSearchResultContent(holder, direction);
-        }, 255L);
+        searchResultMode = targetMode;
+        if (targetMode == 2 && !lyricSearchStarted && lastQuery != null && !lastQuery.trim().isEmpty())
+            startLyricSearchOnDemand(lastQuery, searchRequestToken, holder);
+        renderSearchResults(holder);
+        if (!SpringMotion.isReducedMotion())
+            animateSearchResultContent(holder, targetMode > fromMode ? 1 : -1);
     }
 
     private void positionSearchTabIndicator(FrameLayout tabs, View indicator, int mode, boolean animate) {
+        positionElasticTabIndicator(tabs, indicator, mode, 3, animate);
+    }
+
+    private void positionElasticTabIndicator(FrameLayout tabs, View indicator, int mode, int count, boolean animate) {
         int width = tabs.getWidth();
         if (width <= 0 || indicator == null) return;
-        float segment = width / 3f;
-        float targetX = segment * mode + (segment - indicator.getLayoutParams().width) / 2f;
+        float segment = width / (float) count;
+        int visualMode = tabs.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? count - 1 - mode : mode;
+        float targetX = segment * visualMode + (segment - indicator.getLayoutParams().width) / 2f
+                - indicator.getLeft();
         if (indicator.getTag() instanceof ValueAnimator) ((ValueAnimator) indicator.getTag()).cancel();
         indicator.animate().cancel();
         if (!animate) {
@@ -8693,16 +9020,28 @@ public final class MainActivity extends Activity implements PlaybackService.List
             return;
         }
 
-        // One continuous motion: glide to the next third while the underline subtly stretches,
-        // then settles back to its compact width at the destination.
-        final float startX = indicator.getTranslationX();
+        if (SpringMotion.isReducedMotion()) {
+            indicator.setTranslationX(targetX); indicator.setScaleX(1f); indicator.setTag(null);
+            return;
+        }
+        // The leading edge moves first. The other edge follows to close the stretch.
+        // Retarget both edges from the visible geometry if the next tap arrives mid-flight.
+        final float w = Math.max(1f, indicator.getLayoutParams().width);
+        final float center = indicator.getTranslationX() + w * .5f;
+        final float half = w * indicator.getScaleX() * .5f;
+        final float left = center - half, right = center + half;
+        final boolean forward = targetX + w * .5f >= center;
         ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
-        motion.setDuration(245L);
-        motion.setInterpolator(new DecelerateInterpolator(1.45f));
+        motion.setDuration(500L);
+        motion.setInterpolator(new android.view.animation.LinearInterpolator());
         motion.addUpdateListener(a -> {
-            float t = (float) a.getAnimatedValue();
-            indicator.setTranslationX(startX + (targetX - startX) * t);
-            indicator.setScaleX(1f + .24f * (float) Math.sin(Math.PI * t));
+            float t = (float)a.getAnimatedValue();
+            float lead = SEARCH_INK_LEAD.getInterpolation(Math.min(1f, t * 500f / 320f));
+            float trail = SEARCH_INK_TRAIL.getInterpolation(t);
+            float l = left + (targetX - left) * (forward ? trail : lead);
+            float r = right + (targetX + w - right) * (forward ? lead : trail);
+            indicator.setScaleX(Math.max(.45f, (r - l) / w));
+            indicator.setTranslationX((l + r - w) * .5f);
         });
         indicator.setTag(motion);
         motion.start();
@@ -8861,17 +9200,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         filterScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout filters = Ui.row(this);
         filters.setGravity(Gravity.CENTER_VERTICAL);
-        filters.addView(searchAllAllSourceChip(), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(filters);
-        filters.addView(searchAllSourceChip("网易", "wy", lastWyCount, lastWyError), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(filters);
-        filters.addView(searchAllSourceChip("QQ", "tx", lastTxCount, lastTxError), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(filters);
-        filters.addView(searchAllSourceChip("酷我", "kw", lastKwCount, lastKwError), Ui.lp(-2, Ui.dp(this, 34)));
-        addChipGap(filters);
-        filters.addView(searchAllSourceChip("酷狗", "kg", lastKgCount, lastKgError), Ui.lp(-2, Ui.dp(this, 34)));
         filterScroll.addView(filters);
-        LinearLayout.LayoutParams fp = Ui.lp(-1, Ui.dp(this, 34)); fp.topMargin = Ui.dp(this, 12);
+        LinearLayout.LayoutParams fp = Ui.lp(-1, Ui.dp(this, 36)); fp.topMargin = Ui.dp(this, 12);
         root.addView(filterScroll, fp);
 
         TextView status = Ui.text(this, searchAllStatusText(), 10.6f, Ui.DIM, false);
@@ -8900,6 +9230,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         SearchAllAdapter adapter = new SearchAllAdapter(visibleSearchSongs());
         list.setAdapter(adapter);
+        updateSourceFilterRow(filters, () -> {
+            adapter.replace(visibleSearchSongs());
+            status.setText(searchAllStatusText());
+            list.setSelection(0);
+        });
         activeSearchAllList = list;
         if (searchAllSavedPosition > 0 || searchAllSavedTop != 0) {
             final int savedPosition = searchAllSavedPosition;
@@ -8928,37 +9263,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         lp.topMargin = Ui.dp(this, 2);
         root.addView(list, lp);
         return root;
-    }
-
-    private TextView searchAllAllSourceChip() {
-        boolean selected = searchSourceFilter == null || searchSourceFilter.isEmpty();
-        TextView chip = Ui.pill(this, selected ? "✓  全部" : "全部", Ui.TEXT_2);
-        chip.setClickable(true); chip.setFocusable(true); chip.setAlpha(selected ? 1f : .84f);
-        if (selected) chip.setBackground(Ui.tintedGlass(Ui.CYAN, 18, this));
-        Ui.applyRipple(chip, Color.TRANSPARENT);
-        chip.setOnClickListener(v -> { searchSourceFilter = ""; suppressNextPageAnimation = true; renderTab(); });
-        return chip;
-    }
-
-    private TextView searchAllSourceChip(String name, String source, int count, String error) {
-        boolean ok = count > 0;
-        boolean selected = source.equals(searchSourceFilter);
-        int accent = "wy".equals(source) ? Ui.PURPLE : ("tx".equals(source) ? Ui.CYAN : ("kw".equals(source) ? Ui.GREEN : Color.rgb(232, 178, 75)));
-        int tint = ok ? accent : (error == null || error.isEmpty() ? Ui.DIM : Ui.RED);
-        String label = (selected ? "✓  " : "") + (ok ? name + "  " + count
-                : (error == null || error.isEmpty() ? name + "  0" : name + "  暂不可用"));
-        TextView chip = Ui.pill(this, label, tint);
-        chip.setClickable(true); chip.setFocusable(true);
-        chip.setAlpha(selected ? 1f : .84f);
-        if (selected) chip.setBackground(Ui.tintedGlass(tint, 22, this));
-        Ui.applyRipple(chip, Color.TRANSPARENT);
-        chip.setOnClickListener(v -> {
-            searchSourceFilter = source.equals(searchSourceFilter) ? "" : source;
-            suppressNextPageAnimation = true;
-            renderTab();
-        });
-        if (error != null && !error.isEmpty()) chip.setOnLongClickListener(v -> { showSearchDebug(); return true; });
-        return chip;
     }
 
     private String searchAllStatusText() {
@@ -9223,6 +9527,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
             SearchAllHolder bound = holder;
             holder.favorite.setOnClickListener(v -> {
+                if (store == null) { toast("收藏正在读取"); return; }
                 favorites = store.toggleFavorite(song);
                 boolean nowFavorite = isFavorite(song);
                 bound.favoriteIcon.setIconColor(nowFavorite ? Ui.PINK : Ui.DIM);
@@ -9692,34 +9997,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         styled.setSpan(new ForegroundColorSpan(Ui.GREEN), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         styled.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return styled;
-    }
-
-    private TextView allSourceChip(LinearLayout holder) {
-        boolean selected = searchSourceFilter == null || searchSourceFilter.isEmpty();
-        TextView chip = Ui.pill(this, selected ? "✓  全部" : "全部", Ui.TEXT_2);
-        chip.setClickable(true); chip.setFocusable(true); chip.setAlpha(selected ? 1f : .82f);
-        if (selected) chip.setBackground(Ui.tintedGlass(Ui.CYAN, 18, this));
-        Ui.applyRipple(chip, Color.TRANSPARENT);
-        chip.setOnClickListener(v -> { searchSourceFilter = ""; renderSearchResults(holder); });
-        return chip;
-    }
-
-    private TextView sourceChip(String name, String source, int count, String error, int color, LinearLayout holder) {
-        boolean ok = count > 0;
-        boolean selected = source.equals(searchSourceFilter);
-        String label = (selected ? "✓  " : "") + (ok ? name + "  " + count : (error.isEmpty() ? name + "  0" : name + "  暂不可用"));
-        int tint = ok ? color : (error.isEmpty() ? Ui.DIM : Ui.RED);
-        TextView chip = Ui.pill(this, label, tint);
-        chip.setClickable(true); chip.setFocusable(true);
-        chip.setAlpha(selected ? 1f : .82f);
-        if (selected) chip.setBackground(Ui.tintedGlass(tint, 22, this));
-        Ui.applyRipple(chip, Color.TRANSPARENT);
-        chip.setOnClickListener(v -> {
-            searchSourceFilter = source.equals(searchSourceFilter) ? "" : source;
-            renderSearchResults(holder);
-        });
-        if (!error.isEmpty()) chip.setOnLongClickListener(v -> { showSearchDebug(); return true; });
-        return chip;
     }
 
     private void showSearchDebug() {
@@ -11372,7 +11649,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         hero.addView(top, Ui.lp(-1, Ui.dp(this, 78)));
 
-        TextView play = filledAction("从第一首播放", collection.accent, Color.rgb(12, 12, 18));
+        boolean isRecent = "recent".equals(collection.kind);
+        TextView play = filledAction("从第一首播放", collection.accent,
+                isRecent ? Ui.TEXT : Color.rgb(12, 12, 18));
+        if (isRecent) applyStudioLightFrost(play, 17f, false);
         play.setEnabled(!collection.songs.isEmpty());
         play.setAlpha(collection.songs.isEmpty() ? .42f : 1f);
         play.setOnClickListener(v -> { if (!collection.songs.isEmpty()) playQueue(collection.songs, 0); });
@@ -11847,6 +12127,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             holder.favoriteIcon.setFavoriteState(favorite, false);
             PlaylistDetailHolder bound = holder;
             holder.favorite.setOnClickListener(v -> {
+                if (store == null) { toast("收藏正在读取"); return; }
                 favorites = store.toggleFavorite(song);
                 boolean nowFavorite = isFavorite(song);
                 bound.favoriteIcon.setIconColor(nowFavorite ? Ui.PINK : Ui.DIM);
@@ -11934,6 +12215,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             holder.favoriteIcon.setFavoriteState(favorite, false);
             PlaylistDetailHolder bound = holder;
             holder.favorite.setOnClickListener(v -> {
+                if (store == null) { toast("收藏正在读取"); return; }
                 favorites = store.toggleFavorite(song);
                 boolean nowFavorite = isFavorite(song);
                 bound.favoriteIcon.setIconColor(nowFavorite ? Ui.PINK : Ui.DIM);
@@ -12302,6 +12584,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         IconView favIcon = (IconView) fav.getChildAt(0);
         favIcon.setFavoriteState(isFavorite(song), false);
         fav.setOnClickListener(v -> {
+            if (store == null) { toast("收藏正在读取"); return; }
             favorites = store.toggleFavorite(song);
             boolean favorite = isFavorite(song);
             favIcon.setIconColor(favorite ? Ui.PINK : Ui.DIM);
@@ -12379,6 +12662,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (which < 0 || which >= items.length) return;
             String action = items[which];
             if (favText.equals(action)) {
+                if (store == null) { toast("收藏正在读取"); return; }
                 favorites = store.toggleFavorite(song);
                 if (tab == 3) renderTab();
                 toast(isFavorite(song) ? "已收藏" : "已取消收藏");
@@ -13527,6 +13811,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
     }
 
+    private void setQueuePlayerCapture(boolean enabled) {
+        if(playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame)
+            ((com.xingyu.music.ui.LabBackdropFrame)playerOverlay).setRecordingEnabled(enabled);
+    }
+
     private void showPlaybackQueue() {
         if (playback == null) { toast("播放器正在连接"); return; }
         List<Song> initial = playback.queueSnapshot();
@@ -13534,7 +13823,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         LinearLayout card = Ui.column(this);
         card.setPadding(Ui.dp(this, 18), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 14));
-        card.setBackground(Ui.transientGlass(25, this));
+        if(Build.VERSION.SDK_INT>=33 && pageHost instanceof com.xingyu.music.ui.LabBackdropFrame) {
+            card.setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(card,25f,stars,
+                    privateRadioDiscoveryBackdrop,(com.xingyu.music.ui.LabBackdropFrame)pageHost,
+                    playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame
+                        ? (com.xingyu.music.ui.LabBackdropFrame)playerOverlay : null,
+                    modalOverlay,com.xingyu.music.ui.LabLiquidGlassDrawable.presetValues(2)));
+        } else card.setBackground(Ui.functionalGlass(25,this));
         card.setElevation(Ui.dp(this, 10));
 
         View handle = new View(this);
@@ -13616,6 +13911,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         card.addView(list, lp);
 
         presentFractionModal(card, .50f, true);
+        setQueuePlayerCapture(true);
         list.post(() -> {
             if (playback == null || adapter.getCount() == 0) return;
             int current = Math.max(0, Math.min(playback.currentQueueIndex(), adapter.getCount() - 1));
@@ -15173,7 +15469,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 miniBar.setVisibility(View.GONE);
                 if (playlistLocateButton != null) playlistLocateButton.setVisibility(View.GONE);
                 refreshActivePlaylistHighlights();
-                if (playerOverlay != null) closeNowPlaying();
+                if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) finishPlayerClose();
                 return;
             }
             String visualRoute = snapshot.song.source + "|" + (playback != null && playback.isUsingFallback());
@@ -15220,7 +15516,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
             if (lastHistorySong == null || !lastHistorySong.key().equals(snapshot.song.key())) {
                 lastHistorySong = snapshot.song;
-                history = store.addHistory(snapshot.song);
+                history = mergeStartupHistory(history, java.util.Collections.singletonList(snapshot.song));
+                final LibraryStore current = store;
+                if (current != null) libraryQuickIo.submit(() -> current.addHistory(snapshot.song));
                 loadLyrics(snapshot.song);
                 boolean modalOpen = modalOverlay != null && modalOverlay.getVisibility() == View.VISIBLE;
                 boolean playerOpen = playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE;
@@ -15270,13 +15568,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
      * the full page fades in behind it, so there is never a "cover disappears -> cover appears" cut.
      */
     private void openNowPlayingFrom(View sourceArtwork) {
-        if (playback == null || playback.currentSong() == null) return;
+        if (playback == null || playback.currentSong() == null || playerClosing) return;
         configureWindow();
         if (playerOverlay == null) buildNowPlaying();
         cancelPlayerOpenMotion();
         final int openGeneration = ++playerOpenGeneration;
         playerOverlay.setVisibility(View.VISIBLE);
         updateNowPlaying(playback.snapshot());
+        if (SpringMotion.isReducedMotion()) {
+            finalizePlayerOpen();
+            return;
+        }
 
         // V92.9.6: never scale the 50–60dp rendered Mini Player snapshot into a 300dp record
         // when the original artwork bitmap is already in ImageLoader's memory cache. The old
@@ -15345,10 +15647,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             // keeps the artwork's destination geometry exact.
             int[] mini = new int[2];
             miniBar.getLocationOnScreen(mini);
-            PlayerSurfaceMorphView surface = new PlayerSurfaceMorphView(this);
+            PlayerSurfaceMorphView surface = createPlayerSurfaceMorph();
             activePlayerSurfaceMorph = surface;
-            surface.setAccentColor(nowAccent);
-            surface.setStartRadiusDp(20f);
             surface.setStartRect(mini[0] - root[0], mini[1] - root[1],
                     mini[0] - root[0] + miniBar.getWidth(), mini[1] - root[1] + miniBar.getHeight());
             surface.setEndRect(0f, 0f, appRoot.getWidth(), appRoot.getHeight());
@@ -15371,7 +15671,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 float p = (Float) a.getAnimatedValue();
                 surface.setProgress(p);
 
-                float artP = smoothstep01(Math.min(1f, p / .94f));
+                float artP = p;
                 morph.setX(startX + (targetX - startX) * artP);
                 morph.setY(startY + (targetY - startY) * artP);
                 morph.setScaleX(startScaleX + (1f - startScaleX) * artP);
@@ -15533,12 +15833,131 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void closeNowPlaying() {
+        if (playerClosing) return;
+        Song song = playback == null ? null : playback.currentSong();
+        if (SpringMotion.isReducedMotion() || song == null || miniPlayerMorphProgress < .999f
+                || nowVinyl == null || miniCover == null || playerOverlay == null
+                || playerOverlay.getVisibility() != View.VISIBLE || privateRadioFullScreen()) {
+            finishPlayerClose();
+            return;
+        }
+        Bitmap cached = ImageLoader.peek(song.coverUrl);
+        Bitmap artwork = cached != null ? cached : captureViewBitmap(miniCover);
+        if (artwork == null) {
+            finishPlayerClose();
+            return;
+        }
+
+        cancelPlayerOpenMotion();
+        int generation = ++playerOpenGeneration;
+        playerClosing = true;
+        stars.setVisibility(View.VISIBLE);
+        pageHost.setVisibility(View.VISIBLE);
+        navHost.setVisibility(View.VISIBLE);
+        miniBar.setVisibility(View.VISIBLE);
+        miniBar.setAlpha(0f);
+        appRoot.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                appRoot.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (generation == playerOpenGeneration) animatePlayerClose(artwork);
+                return true;
+            }
+        });
+    }
+
+    private void animatePlayerClose(Bitmap artwork) {
+        if (miniCover.getWidth() <= 0 || nowVinyl.getWidth() <= 0) {
+            finishPlayerClose();
+            return;
+        }
+        int[] root = new int[2], player = new int[2], mini = new int[2], bar = new int[2];
+        appRoot.getLocationOnScreen(root);
+        nowVinyl.getLocationOnScreen(player);
+        miniCover.getLocationOnScreen(mini);
+        miniBar.getLocationOnScreen(bar);
+        int size = Math.max(1, Math.round(nowVinyl.artworkDiameterPx()));
+        float startX = player[0] - root[0] + (nowVinyl.getWidth() - size) * .5f;
+        float startY = player[1] - root[1] + (nowVinyl.getHeight() - size) * .5f;
+        float endX = mini[0] - root[0], endY = mini[1] - root[1];
+        float endScaleX = miniCover.getWidth() / (float) size;
+        float endScaleY = miniCover.getHeight() / (float) size;
+
+        ArtworkMorphView morph = new ArtworkMorphView(this);
+        activeArtworkMorph = morph;
+        morph.setBitmap(artwork);
+        morph.setStartRadiusDp(12f / Math.min(endScaleX, endScaleY));
+        morph.setPivotX(0f);
+        morph.setPivotY(0f);
+        morph.setElevation(Ui.dp(this, 28));
+        appRoot.addView(morph, Ui.frame(size, size, Gravity.TOP | Gravity.LEFT));
+        int measure = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
+        morph.measure(measure, measure);
+        morph.layout(0, 0, size, size);
+        morph.setX(startX);
+        morph.setY(startY);
+        morph.setMorphProgress(1f);
+        morph.bringToFront();
+        if (nowVinylStack != null) nowVinylStack.setCenterRevealSuppressed(true);
+        nowVinyl.beginHeroTransition();
+        nowVinyl.setAlpha(0f);
+        activePlayerHeroSource = miniCover;
+        miniCover.setAlpha(0f);
+
+        PlayerSurfaceMorphView surface = createPlayerSurfaceMorph();
+        activePlayerSurfaceMorph = surface;
+        surface.holdGlassThroughLanding();
+        surface.setStartRect(bar[0] - root[0], bar[1] - root[1],
+                bar[0] - root[0] + miniBar.getWidth(), bar[1] - root[1] + miniBar.getHeight());
+        surface.setEndRect(0f, 0f, appRoot.getWidth(), appRoot.getHeight());
+        appRoot.addView(surface, appRoot.indexOfChild(playerOverlay), Ui.frame(-1, -1, Gravity.FILL));
+
+        ValueAnimator hero = ValueAnimator.ofFloat(0f, 1f);
+        activePlayerHeroAnimator = hero;
+        hero.setDuration(playerOpenMorphDurationMs - PLAYER_GLASS_LANDING_BLEND_MS);
+        hero.setInterpolator(SpringMotion.PLAYER_OPEN);
+        hero.addUpdateListener(a -> {
+            float p = (float) a.getAnimatedValue();
+            surface.setProgress(1f - p);
+            morph.setX(startX + (endX - startX) * p);
+            morph.setY(startY + (endY - startY) * p);
+            morph.setScaleX(1f + (endScaleX - 1f) * p);
+            morph.setScaleY(1f + (endScaleY - 1f) * p);
+            morph.setMorphProgress(1f - p);
+            playerOverlay.setAlpha(1f - smoothstep01(p / .65f));
+            miniBar.setAlpha(smoothstep01((p - .82f) / .18f));
+            if (nowVinylStack != null) nowVinylStack.setSidesReveal(1f - smoothstep01(p / .55f));
+        });
+        hero.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                activePlayerHeroAnimator = null;
+                surface.setProgress(0f);
+                miniBar.setAlpha(1f);
+                int generation = playerOpenGeneration;
+                surface.postOnAnimation(() -> {
+                    if (generation != playerOpenGeneration || activePlayerSurfaceMorph != surface) return;
+                    surface.animate().alpha(0f).setDuration(PLAYER_GLASS_LANDING_BLEND_MS)
+                            .withEndAction(() -> {
+                                if (generation == playerOpenGeneration) finishPlayerClose();
+                            }).start();
+                });
+            }
+        });
+        hero.start();
+    }
+
+    private PlayerSurfaceMorphView createPlayerSurfaceMorph() {
+        return new PlayerSurfaceMorphView(this, stars, privateRadioDiscoveryBackdrop,
+                (com.xingyu.music.ui.LabBackdropFrame) pageHost);
+    }
+
+    private void finishPlayerClose() {
+        playerClosing = false;
         if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
         if (nowActionDock != null) nowActionDock.collapse(false);
         if (artworkFlip != null) artworkFlip.reset();
         playerOpenGeneration++;
         cancelPlayerOpenMotion();
-        miniMorphGeometryReady = false;
+        miniMorphGeometryReady = false; labTitleGeometryReady = false;
         trackSwipeGeneration++;
         trackSwipeAnimating = false;
         trackSwipeAdoptionStarted = false;
@@ -15567,7 +15986,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         stars.setVisibility(View.VISIBLE); stars.setAlpha(1f);
         pageHost.setVisibility(View.VISIBLE); pageHost.setAlpha(1f);
         if (navHost != null) { navHost.setVisibility(View.VISIBLE); navHost.setAlpha(1f); }
-        if (playback != null && playback.currentSong() != null) miniBar.setVisibility(View.VISIBLE);
+        boolean showMini = playback != null && playback.currentSong() != null && !privateRadioFullScreen();
+        miniBar.setVisibility(showMini ? View.VISIBLE : View.GONE);
         miniBar.setAlpha(1f); miniBar.setTranslationY(0f); miniBar.setScaleX(1f); miniBar.setScaleY(1f);
         miniPlayerMorphProgress = 0f;
         updatePlaylistLocateButtonVisibility();
@@ -15615,7 +16035,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             int action = e.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 miniPlayerDownX = e.getRawX(); miniPlayerDownY = e.getRawY();
-                miniMorphGeometryReady = false;
+                miniMorphGeometryReady = false; labTitleGeometryReady = false;
                 miniPlayerMorphDragging = false;
                 if (miniPlayerVelocity != null) miniPlayerVelocity.recycle();
                 miniPlayerVelocity = VelocityTracker.obtain(); miniPlayerVelocity.addMovement(e);
@@ -15673,6 +16093,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
             miniMorphGeometryReady = true;
             miniBar.animate().cancel();
         }
+        // Measure the untransformed title anchors once, before moving the mini bar.
+        // The old per-frame getLocationOnScreen(nowTitle) fed its own translation back.
+        if (!labTitleGeometryReady && nowTitle != null && miniTitle != null
+                && nowTitle.getWidth() > 0 && miniTitle.getWidth() > 0
+                && nowTitle.getParent() instanceof View) {
+            int[] srcTitle = new int[2], parentTitle = new int[2];
+            View titleParent = (View) nowTitle.getParent();
+            miniTitle.getLocationOnScreen(srcTitle);
+            titleParent.getLocationOnScreen(parentTitle);
+            labTitleDx = srcTitle[0] - (parentTitle[0] + nowTitle.getLeft() - titleParent.getScrollX());
+            labTitleDy = srcTitle[1] - (parentTitle[1] + nowTitle.getTop() - titleParent.getScrollY());
+            labTitleGeometryReady = true;
+        }
         playerOverlay.setVisibility(View.VISIBLE);
         playerOverlay.setAlpha(Math.min(1f, p * 1.10f));
         miniBar.setTranslationY(-Ui.dp(this, 28f) * p);
@@ -15689,10 +16122,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
             nowVinyl.setTranslationY(miniMorphDy * (1f - p));
             nowVinyl.setAlpha(Math.min(1f, .16f + p * 1.05f));
         }
-        if (nowTitle != null && miniTitle != null && nowTitle.getWidth() > 0) {
-            int[] src = new int[2], dst = new int[2]; miniTitle.getLocationOnScreen(src); nowTitle.getLocationOnScreen(dst);
-            nowTitle.setTranslationX((src[0] - dst[0]) * (1f - p));
-            nowTitle.setTranslationY((src[1] - dst[1]) * (1f - p));
+        if (nowTitle != null && labTitleGeometryReady) {
+            nowTitle.setTranslationX(labTitleDx * (1f - p));
+            nowTitle.setTranslationY(labTitleDy * (1f - p));
             nowTitle.setScaleX(.72f + .28f * p); nowTitle.setScaleY(.72f + .28f * p);
             nowTitle.setAlpha(p);
         }
@@ -16192,7 +16624,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void buildNowPlaying() {
-        playerOverlay = new FrameLayout(this);
+        playerOverlay = new com.xingyu.music.ui.LabBackdropFrame(this);
+        ((com.xingyu.music.ui.LabBackdropFrame)playerOverlay).setRecordingEnabled(false);
         playerOverlay.setBackgroundColor(Ui.BG);
         appRoot.addView(playerOverlay, Ui.frame(-1, -1, Gravity.FILL));
 
@@ -16205,6 +16638,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
         playerOverlay.addView(playerStars, Ui.frame(-1, -1, Gravity.FILL));
         playerStarBackdrop = new StarfieldBackdropView(this);
         playerOverlay.addView(playerStarBackdrop, Ui.frame(-1, -1, Gravity.FILL));
+        detailWallpaperView = new ImageView(this);
+        detailWallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        detailWallpaperScrim = new View(this);
+        playerOverlay.addView(detailWallpaperView, Ui.frame(-1, -1, Gravity.FILL));
+        playerOverlay.addView(detailWallpaperScrim, Ui.frame(-1, -1, Gravity.FILL));
 
         // Native Media3 PCM envelopes drive both the star field and cover ripple rings.
         // No RECORD_AUDIO permission/microphone capture is involved.
@@ -16433,6 +16871,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
             Song song = playback == null ? null : playback.currentSong();
             if (song != null) {
+                if (store == null) { toast("收藏正在读取"); return; }
                 favorites = store.toggleFavorite(song);
                 boolean favorite = isFavorite(song);
                 nowFavoriteIcon.setIconColor(favorite ? Ui.PINK : Ui.playerControlIconColor(Ui.PINK));
@@ -16810,6 +17249,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         String artworkKey = s.song.key() + "|" + s.song.coverUrl;
         if (!artworkKey.equals(nowArtworkKey)) {
+            if (detailBackgroundMode == DETAIL_COVER) setDetailWallpaperBitmap(null);
             stackArtworkKeys[2] = artworkKey;
             nowArtworkKey = artworkKey;
             prepareTrackSwipeIncoming();
@@ -16844,6 +17284,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
             ImageLoader.load(s.song.coverUrl, nowCoverLoader, (bmp, color) -> {
                 if (!artworkKey.equals(nowArtworkKey)) return;
+                if (detailBackgroundMode == DETAIL_COVER)
+                    setDetailWallpaperBitmap(com.xingyu.music.ui.PlayerWallpaper.fromCover(bmp));
                 if (trackBrowseGestureActive && !trackBrowseCommitInFlight) {
                     applyStackArtwork(artworkKey, bmp, color);
                     return;
@@ -17287,7 +17729,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
             for (int i = 0; i < names.length; i++) {
                 final int idx = i;
                 TextView t = starStudioTab(names[i], starfieldStudioTab == i);
-                t.setOnClickListener(v -> { starfieldStudioTab = idx; redraw[0].run(); });
+                t.setOnClickListener(v -> {
+                    if (starfieldStudioTab == idx) return;
+                    starfieldStudioTab = idx;
+                    redraw[0].run();
+                    animateStudioSelection(body);
+                });
                 LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, -1, 1f);
                 if (i > 0) p2.leftMargin = Ui.dp(this, 3);
                 tabs.addView(t, p2);
@@ -17301,6 +17748,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
             toast("星空设置已恢复默认");
         });
         done.setOnClickListener(v -> hideModal());
+        refreshWallpaperPicker = () -> {
+            if (card.isAttachedToWindow() && card.isShown()) redraw[0].run();
+        };
         redraw[0].run();
         presentFractionModal(card, .82f);
     }
@@ -17476,6 +17926,34 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void renderStarfieldBackgroundTab(LinearLayout body, Runnable redraw) {
+        body.addView(starStudioSection("播放详情背景", "图片与封面会柔焦并覆盖蒙版，歌词和控制按钮保持清晰。"), marginTop(4));
+        String[] sources = {"动态星空", "静态星空", "自选图片", "歌曲封面"};
+        for (int row = 0; row < 2; row++) {
+            LinearLayout line = Ui.row(this);
+            for (int col = 0; col < 2; col++) {
+                int source = row * 2 + col;
+                View choice = starAmbientChoice(sources[source], Ui.CYAN, detailBackgroundMode == source, v -> {
+                    if (source == DETAIL_WALLPAPER && !detailWallpaperFile().getBaseFile().isFile()) {
+                        pickDetailWallpaper();
+                        return;
+                    }
+                    wallpaperImportGeneration++;
+                    detailBackgroundMode = source;
+                    saveStarfieldPreferences();
+                    applyStarfieldPreferences();
+                    redraw.run();
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1f);
+                if (col > 0) lp.leftMargin = Ui.dp(this, 8);
+                line.addView(choice, lp);
+            }
+            body.addView(line, marginTop(7));
+        }
+        TextView pick = starStudioTab("选择壁纸图片…", false);
+        pick.setOnClickListener(v -> pickDetailWallpaper());
+        body.addView(pick, Ui.lp(-1, Ui.dp(this, 42)));
+
+        if (detailBackgroundMode == DETAIL_WALLPAPER || detailBackgroundMode == DETAIL_COVER) return;
         body.addView(starStudioSection("背景氛围", "保持黑色宇宙底色，仅叠加克制的环境微光。"), marginTop(4));
         String[] names = {"纯黑", "封面微光", "深空蓝", "星云紫", "暖琥珀", "暮光玫瑰"};
         int[] colors = {Color.BLACK, nowAccent, Color.rgb(62,113,182), Color.rgb(126,92,201), Color.rgb(198,133,72), Color.rgb(180,81,132)};
@@ -17502,6 +17980,95 @@ public final class MainActivity extends Activity implements PlaybackService.List
         glow.setAlpha(starfieldBackgroundMode == 0 ? .42f : 1f);
         glow.setEnabled(starfieldBackgroundMode != 0);
         body.addView(glow, marginTop(14));
+    }
+
+    private android.util.AtomicFile detailWallpaperFile() {
+        return new android.util.AtomicFile(new File(getFilesDir(), "player-wallpaper.png"));
+    }
+
+    private void pickDetailWallpaper() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.setType("image/*");
+        try {
+            startActivityForResult(picker, REQ_PLAYER_WALLPAPER);
+        } catch (android.content.ActivityNotFoundException ignored) {
+            toast("找不到可用的图片选择器");
+        }
+    }
+
+    private void importDetailWallpaper(Uri uri) {
+        int generation = ++wallpaperImportGeneration;
+        io.submit(() -> {
+            Bitmap bitmap;
+            try {
+                bitmap = com.xingyu.music.ui.PlayerWallpaper.fromDocument(getContentResolver(), uri);
+            } catch (java.io.IOException | RuntimeException e) {
+                main.post(() -> {
+                    if (generation == wallpaperImportGeneration && !isDestroyed()) toast("无法打开这张图片");
+                });
+                return;
+            }
+            main.post(() -> {
+                if (generation != wallpaperImportGeneration || isDestroyed()) return;
+                android.util.AtomicFile file = detailWallpaperFile();
+                java.io.FileOutputStream stream = null;
+                try {
+                    stream = file.startWrite();
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+                        throw new java.io.IOException("Wallpaper encoding failed");
+                    file.finishWrite(stream);
+                } catch (java.io.IOException e) {
+                    file.failWrite(stream);
+                    toast("壁纸保存失败");
+                    return;
+                }
+                customDetailWallpaper = bitmap;
+                detailBackgroundMode = DETAIL_WALLPAPER;
+                saveStarfieldPreferences();
+                applyStarfieldPreferences();
+                if (refreshWallpaperPicker != null) refreshWallpaperPicker.run();
+            });
+        });
+    }
+
+    private void refreshDetailWallpaper() {
+        if (detailWallpaperView == null) return;
+        boolean image = detailBackgroundMode == DETAIL_WALLPAPER || detailBackgroundMode == DETAIL_COVER;
+        detailWallpaperView.setVisibility(image ? View.VISIBLE : View.GONE);
+        detailWallpaperScrim.setVisibility(image ? View.VISIBLE : View.GONE);
+        playerStarBackdrop.setVisibility(image ? View.GONE : View.VISIBLE);
+        if (!image) {
+            detailWallpaperView.setImageDrawable(null);
+            return;
+        }
+        detailWallpaperScrim.setBackgroundColor((Ui.BG & 0x00ffffff) | 0xb8000000);
+        if (detailBackgroundMode == DETAIL_COVER) {
+            Song song = playback == null ? null : playback.currentSong();
+            Bitmap cover = song == null ? null : ImageLoader.peek(song.coverUrl);
+            setDetailWallpaperBitmap(com.xingyu.music.ui.PlayerWallpaper.fromCover(cover));
+            return;
+        }
+        if (!wallpaperLoadStarted && customDetailWallpaper == null) {
+            wallpaperLoadStarted = true;
+            io.submit(() -> {
+                try (java.io.InputStream input = detailWallpaperFile().openRead()) {
+                    Bitmap loaded = android.graphics.BitmapFactory.decodeStream(input);
+                    main.post(() -> {
+                        if (isDestroyed() || customDetailWallpaper != null) return;
+                        customDetailWallpaper = loaded;
+                        if (detailBackgroundMode == DETAIL_WALLPAPER) setDetailWallpaperBitmap(loaded);
+                    });
+                } catch (java.io.IOException ignored) {
+                    // The theme's base color remains visible if the wallpaper is unavailable.
+                }
+            });
+        }
+        setDetailWallpaperBitmap(customDetailWallpaper);
+    }
+
+    private void setDetailWallpaperBitmap(Bitmap bitmap) {
+        if (detailWallpaperView != null) detailWallpaperView.setImageBitmap(bitmap);
     }
 
     private View starStudioHero(String title, String subtitle, int accent) {
@@ -17965,7 +18532,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         stopGlobalWakeCommand();
         if (activeVoiceHost.get() == this) activeVoiceHost.clear();
         libraryBootstrapGeneration++;
-        if (startupRevealAnimator != null) { startupRevealAnimator.cancel(); startupRevealAnimator = null; }
         if (activePlaylistSharedAnimator != null) { activePlaylistSharedAnimator.cancel(); activePlaylistSharedAnimator = null; }
         clearPlaylistSharedOverlay(false);
         playerOpenGeneration++;
@@ -18003,12 +18569,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
         try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) { }
         destroyAgentRecognizer();
         if (agentRuntime != null) agentRuntime.shutdown();
-        if (bound) try { unbindService(connection); } catch (Exception ignored) { }
+        if (playbackBindingRequested) try { unbindService(connection); } catch (Exception ignored) { }
         variantPrefetch.shutdownNow();
         searchMergeExecutor.shutdownNow();
         playlistFilterExecutor.shutdownNow();
         lyricIndexExecutor.shutdownNow();
         lyricSearchExecutor.shutdownNow();
+        libraryQuickIo.shutdown();
         if (backgroundVariantEnricher != null) backgroundVariantEnricher.destroy();
         io.shutdownNow();
         super.onDestroy();

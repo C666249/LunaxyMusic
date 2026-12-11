@@ -55,8 +55,10 @@ public final class AgentToolTimelineRow extends LinearLayout {
         LinearLayout head = Ui.row(context);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setPadding(Ui.dp(context, 2), Ui.dp(context, 4), 0, Ui.dp(context, 4));
+        AgentSemanticGlyph semantic=new AgentSemanticGlyph(context,name);
+        head.addView(semantic,Ui.lp(Ui.dp(context,16),Ui.dp(context,23)));
         statusIcon = new AgentStatusMorphView(context);
-        head.addView(statusIcon, Ui.lp(Ui.dp(context, 16), Ui.dp(context, 23)));
+        head.addView(statusIcon, Ui.lp(Ui.dp(context, 14), Ui.dp(context, 23)));
         statusLabel = Ui.text(context, friendlyName == null ? name : friendlyName, 11.4f, Ui.TEXT, false);
         statusLabel.setSingleLine(true);
         statusLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);

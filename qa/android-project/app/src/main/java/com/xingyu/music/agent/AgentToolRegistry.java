@@ -157,19 +157,36 @@ public final class AgentToolRegistry {
                     if (q.isEmpty()) return fail("query 不能为空");
                     List<Song> found = env.agentSearchCatalog(q, 6);
                     if (found == null || found.isEmpty()) return fail("没有找到可播放歌曲");
-                    Song song = found.get(0);
+                    Song song = exactPlaybackCandidate(q,found);
+                    if(song==null)return fail("没有核对到唯一准确的歌名与歌手，请补充歌手或选择歌曲");
                     env.agentPlaySong(song);
-                    return ok().put("playing", songWithRef(song));
+                    JSONObject state=awaitPlayback(song.key(),true,null,"play");
+                    if(!state.optBoolean("verified",false))return state;
+                    return ok().put("verified",true).put("playing",songWithRef(song)).put("playback",state.optJSONObject("playback"));
                 });
 
         add("get_now_playing", "读取当前播放歌曲、进度与播放状态。",
-                schema(new String[][]{}, new String[]{}), args -> ok().put("playback", env.agentPlaybackState()));
+                schema(new String[][]{}, new String[]{}), args -> {
+                    JSONObject state=env.agentPlaybackState();
+                    return state.optBoolean("connected",false)?ok().put("playback",state):fail("播放器尚未连接，不能读取播放状态");
+                });
 
         add("playback_control", "控制 Lunaxy 播放器。action 仅支持 play_pause、next、previous、pause、resume。",
                 schema(new String[][]{{"action","string","play_pause / next / previous / pause / resume"}}, new String[]{"action"}), args -> {
                     String action = args.optString("action", "").trim();
+                    if(!java.util.Set.of("play_pause","next","previous","pause","resume").contains(action))return fail("无效的播放器控制指令");
+                    JSONObject before=env.agentPlaybackState();
+                    if(!before.optBoolean("connected",false))return fail("播放器尚未连接");
+                    boolean wantPlaying=!("pause".equals(action)||"play_pause".equals(action)&&before.optBoolean("playing",false));
+                    String target=stateKey(before);
+                    if(target.isEmpty())return fail("当前没有可控制的歌曲");
+                    if("next".equals(action)||"previous".equals(action))target="";
                     env.agentPlaybackAction(action);
-                    return ok().put("action", action);
+                    JSONObject state=awaitPlayback(target,wantPlaying,before,action);
+                    if(!state.optBoolean("verified",false))return state;
+                    JSONObject result=ok().put("verified",true).put("action",action).put("playback",state.optJSONObject("playback"));
+                    if(wantPlaying)result.put("playing",state.optJSONObject("playback").optJSONObject("song"));
+                    return result;
                 });
 
         add("set_listening_mode", "切换常规/沉浸听歌。normal保持原有多线路耐心检索；immersive加载超过用户设定的5/10/15/20秒（默认10秒）则中性跳过，非音源故障，不影响常规模式。只有用户明确要求时更改。",
@@ -177,7 +194,8 @@ public final class AgentToolRegistry {
                     String mode = args.optString("mode", "").trim().toLowerCase(Locale.ROOT);
                     if (!"normal".equals(mode) && !"immersive".equals(mode)) return fail("mode 必须为 normal 或 immersive");
                     env.agentSetListeningMode("immersive".equals(mode));
-                    return ok().put("mode", mode).put("timeout_ms", "immersive".equals(mode)
+                    if(env.agentIsImmersiveMode()!="immersive".equals(mode))return fail("听歌模式未核验");
+                    return ok().put("verified",true).put("mode", mode).put("timeout_ms", "immersive".equals(mode)
                                     ? PlaybackService.storedImmersiveTimeoutSeconds(context) * 1000 : 0)
                             .put("active", env.agentIsImmersiveMode());
                 });
@@ -188,8 +206,11 @@ public final class AgentToolRegistry {
                         return fail("minutes 需要在 0-720 之间（0=取消）");
                     int minutes = args.optInt("minutes");
                     env.agentSetSleepTimerMinutes(minutes);
-                    return ok().put("minutes", minutes).put("cancelled", minutes == 0)
-                            .put("remaining_ms", env.agentSleepTimerRemainingMs());
+                    JSONObject state=env.agentPlaybackState();
+                    long remaining=env.agentSleepTimerRemainingMs();
+                    if(!state.optBoolean("connected",false)|| (minutes==0?remaining!=0:remaining<=0||Math.abs(remaining-minutes*60_000L)>3000L))return fail("定时器尚未核验，请检查播放器");
+                    return ok().put("verified",true).put("minutes", minutes).put("cancelled", minutes == 0)
+                            .put("remaining_ms", remaining);
                 });
 
         add("list_playlists", "列出 Lunaxy 已保存歌单。需要编辑、播放或向歌单添加歌曲前，可先用它确认歌单名称与 ID。",
@@ -208,7 +229,8 @@ public final class AgentToolRegistry {
                     if (name.isEmpty()) return fail("name 不能为空");
                     List<ImportedPlaylist> updated = env.agentCreatePlaylist(name);
                     ImportedPlaylist created = findPlaylistIn(updated, name);
-                    return ok().put("playlist", created == null ? new JSONObject().put("name", name) : playlistSummary(created));
+                    if(created==null||!name.equals(created.name)||created.id==null||created.id.isEmpty())return fail("未回读到新歌单");
+                    return ok().put("verified",true).put("playlist",playlistSummary(created));
                 });
 
         add("rename_playlist", "重命名一个已保存歌单。仅在用户明确要求改名时调用。",
@@ -219,15 +241,17 @@ public final class AgentToolRegistry {
                     if (newName.isEmpty()) return fail("new_name 不能为空");
                     List<ImportedPlaylist> updated = env.agentRenamePlaylist(playlist.id, newName);
                     ImportedPlaylist renamed = findPlaylistIn(updated, playlist.id);
-                    return ok().put("playlist", renamed == null ? new JSONObject().put("id", playlist.id).put("name", newName) : playlistSummary(renamed));
+                    if(renamed==null||!newName.equals(renamed.name))return fail("歌单改名未核验");
+                    return ok().put("verified",true).put("playlist",playlistSummary(renamed));
                 });
 
         add("delete_playlist", "删除一个 Lunaxy 已保存歌单。仅在用户明确要求删除歌单时调用。",
                 schema(new String[][]{{"playlist","string","歌单名称或 playlist_id"}}, new String[]{"playlist"}), args -> {
                     ImportedPlaylist playlist = findPlaylist(args.optString("playlist", ""));
                     if (playlist == null) return fail("没有找到这个歌单");
-                    env.agentDeletePlaylist(playlist.id);
-                    return ok().put("deleted", playlistSummary(playlist));
+                    List<ImportedPlaylist> updated=env.agentDeletePlaylist(playlist.id);
+                    if(updated==null||findPlaylistIn(updated,playlist.id)!=null)return fail("歌单删除未核验");
+                    return ok().put("verified",true).put("deleted", playlistSummary(playlist));
                 });
 
         add("add_songs_to_playlist", "一次将真实歌曲写入已保存的 Lunaxy 本地歌单。最短路径：直接传 playlist 与 song_queries（例如 [\"林俊杰 - 冻结\",\"郑润泽 - 如果呢\"]）；工具自动跨平台搜索并严格核对歌手/歌名后写入，不必先 list/search/get。也支持之前工具返回的 song_refs。用户明确要求才执行；禁止猜测歌曲或歌单。",
@@ -316,8 +340,10 @@ public final class AgentToolRegistry {
                     for (Song song : selected) keys.add(song.key());
                     List<ImportedPlaylist> updated = env.agentRemoveSongsFromPlaylist(playlist.id, keys);
                     ImportedPlaylist after = findPlaylistIn(updated, playlist.id);
-                    return ok().put("removed_count", selected.size()).put("removed", songsWithRefs(selected, selected.size()))
-                            .put("playlist", after == null ? playlistSummary(playlist) : playlistSummary(after));
+                    if(after==null||after.songs==null)return fail("歌单移除结果未核验");
+                    for(Song song:after.songs)if(keys.contains(song.key()))return fail("仍存在待移除歌曲，未确认完成");
+                    return ok().put("verified",true).put("removed_count", selected.size()).put("removed", songsWithRefs(selected, selected.size()))
+                            .put("playlist",playlistSummary(after));
                 });
 
         add("reorder_playlist", "重排已保存歌单。ordered_song_refs 给出希望排在最前面的完整顺序；未列出的歌曲会保持原相对顺序追加在后面。",
@@ -329,7 +355,8 @@ public final class AgentToolRegistry {
                     List<Song> ordered = mergePlaylistOrder(playlist.songs, requested);
                     List<ImportedPlaylist> updated = env.agentSetPlaylistOrder(playlist.id, ordered);
                     ImportedPlaylist after = findPlaylistIn(updated, playlist.id);
-                    return ok().put("playlist", after == null ? playlistSummary(playlist) : playlistDetail(after));
+                    if(after==null||!sameQueue(ordered,after.songs))return fail("未核验歌单顺序");
+                    return ok().put("verified",true).put("playlist",playlistDetail(after));
                 });
 
         add("get_play_queue", "读取当前播放队列/接下来播放列表，并给每首歌返回 song_ref。",
@@ -363,8 +390,9 @@ public final class AgentToolRegistry {
                         env.agentQueueInsertAt(selected, placement);
                     } else env.agentQueueAdd(selected, placement == -1 ? "next" : "end");
                     List<Song> after = env.agentQueueSnapshot();
+                    if(!queueContains(after,selected))return fail("未核验到目标歌曲全部进入队列");
                     noteQueueMutation("add_to_queue",queueBefore,after);
-                    return ok().put("position", placement == -1 ? "next" : placement == -2 ? "end" : "index")
+                    return ok().put("verified",true).put("position", placement == -1 ? "next" : placement == -2 ? "end" : "index")
                             .put("insert_index", placement >= 0 ? placement : JSONObject.NULL)
                             .put("requested", selected.size()).put("added", songsWithRefs(selected, selected.size()))
                             .put("queue", songsWithRefs(after, 100));
@@ -387,8 +415,17 @@ public final class AgentToolRegistry {
                         if (index < 0 || index >= before.size()) return fail("index 超出队列范围");
                         env.agentQueuePlayAt(index);
                     } else return fail("action 仅支持 remove / move / play_at");
-                    return ok().put("action", action).put("queue", songsWithRefs(env.agentQueueSnapshot(), 100))
-                            .put("playback", env.agentPlaybackState());
+                    List<Song> after=env.agentQueueSnapshot();
+                    if("play_at".equals(action)){
+                        JSONObject state=awaitPlayback(before.get(args.optInt("index",-1)).key(),true,null,"play");
+                        if(!state.optBoolean("verified",false))return state;
+                        return ok().put("verified",true).put("action",action).put("playing",state.optJSONObject("playback").optJSONObject("song")).put("playback",state.optJSONObject("playback"));
+                    }
+                    List<Song> expected=new ArrayList<>(before);
+                    if("remove".equals(action))expected.remove(args.optInt("index",-1));
+                    else expected.add(args.optInt("to",-1),expected.remove(args.optInt("from",-1)));
+                    if(!sameQueue(expected,after))return fail("队列编辑结果未核验");
+                    return ok().put("verified",true).put("action",action).put("queue",songsWithRefs(after,100)).put("playback",env.agentPlaybackState());
                 });
 
         add("play_playlist", "用某个已保存歌单直接替换当前播放队列并开始播放。仅在用户明确要求播放/切换到该歌单时调用。",
@@ -398,8 +435,11 @@ public final class AgentToolRegistry {
                     if (playlist.songs == null || playlist.songs.isEmpty()) return fail("这个歌单没有歌曲");
                     int start = bounded(args.optInt("start_index", 0), 0, playlist.songs.size() - 1);
                     env.agentPlayQueue(playlist.songs, start);
-                    return ok().put("playlist", playlistSummary(playlist)).put("start_index", start)
-                            .put("queue", songsWithRefs(env.agentQueueSnapshot(), 100));
+                    JSONObject state=awaitPlayback(playlist.songs.get(start).key(),true,null,"play");
+                    if(!state.optBoolean("verified",false))return state;
+                    if(!sameQueue(playlist.songs,env.agentQueueSnapshot()))return fail("播放已启动但队列与目标歌单不一致");
+                    return ok().put("verified",true).put("playlist", playlistSummary(playlist)).put("start_index", start)
+                            .put("playing",state.optJSONObject("playback").optJSONObject("song")).put("playback",state.optJSONObject("playback"));
                 });
 
         add("build_smart_queue", "一次性发现新歌、按风格筛选、去掉当前队列重复歌曲，可预览或加入接下来播放；apply=true才修改队列。",
@@ -434,9 +474,11 @@ public final class AgentToolRegistry {
                     if(apply) {
                         if (placement >= 0) env.agentQueueInsertAt(selected, placement);
                         else env.agentQueueAdd(selected,position);
-                        noteQueueMutation("build_smart_queue",before,env.agentQueueSnapshot());
+                        List<Song> after=env.agentQueueSnapshot();
+                        if(!queueContains(after,selected))return fail("未核验到推荐歌曲全部加入队列");
+                        noteQueueMutation("build_smart_queue",before,after);
                     }
-                    return ok().put("applied",apply).put("requested",limit).put("matched",selected.size())
+                    return ok().put("verified",apply).put("applied",apply).put("requested",limit).put("matched",selected.size())
                             .put("style",style).put("tracks",songsWithRefs(selected,selected.size()))
                             .put("note",apply?"已请求播放器更新队列":"仅预览；队列未修改");
                 });
@@ -472,7 +514,8 @@ public final class AgentToolRegistry {
                     String value=args.optString("value","").trim();
                     if(value.length()>48)return fail("偏好太长，请缩短至48字以内");
                     tastePrefs.edit().putString(key,value).apply();
-                    return ok().put("field",field).put("value",value).put("saved",true);
+                    if(!value.equals(tastePrefs.getString(key,"")))return fail("偏好保存未核验");
+                    return ok().put("verified",true).put("field",field).put("value",value).put("saved",true);
                 });
 
         add("get_recent_actions", "只读查看本会话最近一次可撤销队列添加操作。",
@@ -499,8 +542,10 @@ public final class AgentToolRegistry {
                     int currentIndex=env.agentPlaybackState().optInt("queue_index",-1);
                     if(remove.contains(currentIndex))return fail("待撤销歌曲已经成为正在播放歌曲，请手动调整");
                     for(int i=remove.size()-1;i>=0;i--)env.agentQueueRemove(remove.get(i));
+                    List<Song> after=env.agentQueueSnapshot();
+                    if(!sameQueue(after,pendingQueueBefore))return fail("撤销结果未核验，保留操作记录");
                     pendingQueueBefore=null;pendingQueueAfter=null;lastQueueAction="";lastQueueActionAt=0L;
-                    return ok().put("removed_count",remove.size()).put("queue",songsWithRefs(env.agentQueueSnapshot(),100));
+                    return ok().put("verified",true).put("removed_count",remove.size()).put("queue",songsWithRefs(after,100));
                 });
 
         add("web_search", "联网搜索公开网页并返回标题、链接和摘要。适合查近期音乐趋势、歌单文章、歌手资料；不需要搜索时不要调用。",
@@ -516,8 +561,61 @@ public final class AgentToolRegistry {
                     String target = args.optString("target", "").trim();
                     if (target.isEmpty()) return fail("target 不能为空");
                     env.agentOpenExternalBrowser(target);
-                    return ok().put("opened", target);
+                    return fail("已发送浏览器打开请求，无法核验外部应用是否成功打开").put("status","dispatched");
                 });
+    }
+
+    private static boolean queueContains(List<Song> queue,List<Song> selected) {
+        if(queue==null)return false;
+        java.util.HashSet<String> keys=new java.util.HashSet<>();
+        for(Song song:queue)if(song!=null)keys.add(song.key());
+        for(Song song:selected)if(song==null||!keys.contains(song.key()))return false;
+        return true;
+    }
+
+    private static Song exactPlaybackCandidate(String query,List<Song> found) {
+        for(Song song:found)if(song!=null&&AgentTrackMatcher.matches(query,song.title,song.artist))return song;
+        String title=query.trim();
+        if(title.startsWith("《")&&title.endsWith("》"))title=title.substring(1,title.length()-1);
+        Song match=null;
+        for(Song song:found)if(song!=null&&title.equalsIgnoreCase(song.title)){
+            if(match!=null&&!match.artist.equalsIgnoreCase(song.artist))return null;
+            if(match==null)match=song;
+        }
+        return match;
+    }
+
+    private static String stateKey(JSONObject state) {
+        JSONObject song=state.optJSONObject("song");
+        return song==null?"":song.optString("key","");
+    }
+
+    /** Only an observed target and actual playback progress can yield a positive receipt.
+     * A timeout is unknown, not a failed source, and never triggers another play request. */
+    private JSONObject awaitPlayback(String target,boolean wantPlaying,JSONObject before,String action) throws Exception {
+        long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(12);
+        String lastKey="";long lastPosition=-1;
+        while(System.nanoTime()<deadline){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            JSONObject state=env.agentPlaybackState();
+            String key=stateKey(state);
+            boolean ready=state.optBoolean("connected",false)&&!state.optBoolean("preparing",true)&&!key.isEmpty()&&state.optString("error","").isEmpty();
+            long pos=state.optLong("position_ms",-1);
+            boolean matches=target.isEmpty()||target.equals(key);
+            if(before!=null&&("next".equals(action)||"previous".equals(action))){
+                boolean restart="previous".equals(action)&&before.optLong("position_ms",0)>5000 || before.optInt("queue_size",0)==1;
+                matches=restart?key.equals(stateKey(before))&&pos<before.optLong("position_ms",0):!key.equals(stateKey(before))&&state.optInt("queue_index",-1)!=before.optInt("queue_index",-1);
+            }
+            if(ready&&matches&&state.optBoolean("playing",false)==wantPlaying){
+                if(!wantPlaying || key.equals(lastKey)&&pos>lastPosition&&lastPosition>=0)
+                    return ok().put("verified",true).put("playback",state);
+                lastKey=key;lastPosition=pos;
+            }else{lastKey="";lastPosition=-1;}
+            if(!state.optString("error","").isEmpty()&&matches&&!state.optBoolean("preparing",true))
+                return fail("播放器报告："+state.optString("error","")).put("playback",state);
+            Thread.sleep(200);
+        }
+        return fail("播放指令已发送，但尚未核验目标歌曲实际状态；可能仍在加载，请查看播放器").put("status","unconfirmed");
     }
 
     private List<Song> excludeAvoidedArtist(List<Song> songs) {
@@ -568,8 +666,75 @@ public final class AgentToolRegistry {
     public String execute(String name, JSONObject args) {
         Tool tool = tools.get(name);
         if (tool == null) return fail("未知工具: " + name).toString();
-        try { return tool.runner.run(args == null ? new JSONObject() : args).toString(); }
-        catch (Throwable e) { return fail(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()).toString(); }
+        JSONObject input = args == null ? new JSONObject() : args;
+        try {
+            String problem = validateArguments(tool.parameters, input);
+            if (problem != null) return fail(problem).toString();
+            if (Thread.currentThread().isInterrupted()) return fail("本轮已取消").toString();
+            JSONObject result=tool.runner.run(input);
+            if(isMutation(name,input)&&result.optBoolean("success",false)&&!result.optBoolean("verified",false))
+                return fail(result.optString("reason","操作未取得真实状态核验")).put("status","unconfirmed").toString();
+            return result.toString();
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            return fail("本轮已取消").toString();
+        } catch (Exception error) {
+            return fail(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()).toString();
+        }
+    }
+
+    private static String validateArguments(JSONObject schema, JSONObject input) {
+        JSONArray required = schema.optJSONArray("required");
+        JSONObject properties = schema.optJSONObject("properties");
+        if (required == null || properties == null) return "工具参数定义不完整";
+        for (int i = 0; i < required.length(); i++) {
+            String name = required.optString(i, "");
+            if (input.isNull(name)) return "缺少必要参数：" + name;
+        }
+        java.util.Iterator<String> names = input.keys();
+        while (names.hasNext()) {
+            String name = names.next();
+            JSONObject property = properties.optJSONObject(name);
+            if (property == null) return "未知参数：" + name;
+            Object value = input.opt(name);
+            String type = property.optString("type", "");
+            if (!matchesType(value, type)) return "参数类型不符：" + name;
+            JSONObject items = property.optJSONObject("items");
+            if (value instanceof JSONArray array && items != null) {
+                for (int i = 0; i < array.length(); i++)
+                    if (!matchesType(array.opt(i), items.optString("type", ""))) return "列表项类型不符：" + name;
+            }
+        }
+        return null;
+    }
+
+    private static boolean matchesType(Object value, String type) {
+        return switch (type) {
+            case "string" -> value instanceof String;
+            case "boolean" -> value instanceof Boolean;
+            case "array" -> value instanceof JSONArray;
+            case "number" -> value instanceof Number;
+            case "integer" -> value instanceof Number number && number.doubleValue() == number.intValue();
+            default -> false;
+        };
+    }
+
+    static boolean isMutation(String name, JSONObject args) {
+        return switch (name) {
+            case "build_smart_queue" -> args.optBoolean("apply", false);
+            case "play_music", "playback_control", "set_listening_mode", "set_sleep_timer",
+                 "create_playlist", "rename_playlist", "delete_playlist", "add_songs_to_playlist",
+                 "remove_songs_from_playlist", "reorder_playlist", "add_to_queue", "edit_play_queue",
+                 "play_playlist", "update_taste_preference", "undo_last_music_action", "open_external_browser" -> true;
+            default -> false;
+        };
+    }
+
+    // Tool parameter schemas accept only scalars and arrays of scalars.
+    static String canonicalArguments(JSONObject args) {
+        java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+        args.keys().forEachRemaining(name -> sorted.put(name, args.opt(name)));
+        return new JSONObject(sorted).toString();
     }
 
     private JSONArray webSearch(String query, int limit) throws Exception {

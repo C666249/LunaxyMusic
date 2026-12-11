@@ -42,6 +42,7 @@ jobs:
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
           python3 tests/Lab15DownloadProgressTest.py
           python3 tests/PlaybackChainLockTest.py
+          python3 tests/V144AgentEvidenceTest.py
       - name: Build unsigned APK
         run: |
           set -euo pipefail
