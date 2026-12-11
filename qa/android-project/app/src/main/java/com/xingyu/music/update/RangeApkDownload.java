@@ -109,7 +109,7 @@ final class RangeApkDownload {
         }
         // stopped only prevents further network transfers. Explicit user cancellation remains checked.
         if(cancelled.getAsBoolean())throw new IOException("已暂停，已下载分段保留");
-        emit("正在合并并校验 SHA-256",false);
+        emit("正在合并并校验 SHA-256",true);
         File apk=new File(dir,"verified.apk");MessageDigest digest=MessageDigest.getInstance("SHA-256");
         long total=0;
         try(OutputStream out=new BufferedOutputStream(new FileOutputStream(apk))){

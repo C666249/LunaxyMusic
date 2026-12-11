@@ -62,7 +62,7 @@ public final class LabUpdater {
         if(!busy.compareAndSet(false,true)){
             LabUpdatePanel running=activePanel;
             if(running!=null&&running.belongsTo(a)&&!running.isShowing())running.show();
-            else if(running==null)say(a,"正在检查更新，请稍后再次打开");
+            else if(running==null||!running.belongsTo(a))say(a,"上一轮更新正在检查或结束连接，请稍后重新打开");
             return;
         }
         LabUpdatePanel p = new LabUpdatePanel(a, "检查更新", "正在检查 " + selected.label + " 发布渠道…");
@@ -109,6 +109,7 @@ public final class LabUpdater {
         if(!busy.compareAndSet(false,true))return;
         AtomicBoolean cancel=new AtomicBoolean();
         LabUpdatePanel p=new LabUpdatePanel(a,"下载 "+name,"正在连接发布服务器");
+        recordOutcome(a,"下载已启动，尚未收到结束回执；如果应用被系统终止，可重新检查并续传支持的分段。");
         activePanel=p;p.addProgress(false);p.addLanes();
         p.actions("暂停并保留",()->cancel.set(true),null,null);
         // Detaching the glass panel is NOT cancellation (navigation/theme/rotation may replace it).
@@ -143,9 +144,9 @@ public final class LabUpdater {
                     if(cancel.get()||!alive(a))throw new IOException("已暂停，分段缓存保留");
                     Intent result=new Intent(a,LabInstallReceiver.class).setAction(action(selected.packageName));
                     int flags=PendingIntent.FLAG_UPDATE_CURRENT;if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
+                    recordOutcome(a,"安装包已校验，等待系统安装确认");
                     session.commit(PendingIntent.getBroadcast(a,sid,result,flags).getIntentSender());committed=true;
                 }
-                recordOutcome(a,"");
                 RangeApkDownload.clear(dir);
             }catch(Exception e){
                 failure=(cancel.get()||!alive(a))?"已暂停，已下载分段保留":stage+"未完成："+RangeApkDownload.describe(e);

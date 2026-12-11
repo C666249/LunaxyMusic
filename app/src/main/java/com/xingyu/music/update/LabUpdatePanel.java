@@ -78,10 +78,13 @@ final class LabUpdatePanel {
         for(int i=0;i<4;i++){
             LinearLayout lane=Ui.column(host);laneCards[i]=lane;
             lane.setPadding(Ui.dp(host,7),Ui.dp(host,8),Ui.dp(host,7),Ui.dp(host,8));
-            host.applyStudioLightFrost(lane,12f,true);
+            // One live glass surface on the parent; the four tracks are lightweight translucent insets.
+            android.graphics.drawable.GradientDrawable inset=new android.graphics.drawable.GradientDrawable();
+            inset.setCornerRadius(Ui.dp(host,12));inset.setColor(0x18888888);
+            inset.setStroke(Ui.dp(host,1),0x26888888);lane.setBackground(inset);
             LinearLayout.LayoutParams cl=new LinearLayout.LayoutParams(0,-2,1f);if(i>0)cl.leftMargin=Ui.dp(host,5);laneRow.addView(lane,cl);
             laneLabels[i]=Ui.text(host,String.format(java.util.Locale.ROOT,"%02d",i+1),10.8f,Ui.TEXT,true);
-            laneLabels[i].setGravity(Gravity.CENTER);lane.addView(laneLabels[i],Ui.lp(-1,-2));
+            laneLabels[i].setGravity(Gravity.CENTER);laneLabels[i].setSingleLine(true);laneLabels[i].setFontFeatureSettings("tnum");lane.addView(laneLabels[i],Ui.lp(-1,-2));
             ProgressBar bar=new ProgressBar(host,null,android.R.attr.progressBarStyleHorizontal);
             bar.setMax(1000);bar.setProgressTintList(ColorStateList.valueOf(Ui.CYAN));bar.setIndeterminate(false);laneBars[i]=bar;
             LinearLayout.LayoutParams bp=Ui.lp(-1,Ui.dp(host,10));bp.topMargin=Ui.dp(host,4);lane.addView(bar,bp);
@@ -108,8 +111,8 @@ final class LabUpdatePanel {
             if(i>=s.lanes)continue;
             int value=UpdateDownloadProgress.inTenths(s.got[i],s.length[i]);
             laneBars[i].setProgress(value);
-            laneLabels[i].setText(String.format(java.util.Locale.ROOT,"%02d · %s",i+1,UpdateDownloadProgress.label(value)));
-            laneStates[i].setText(s.status[i].startsWith("重试")?"重连中":s.status[i].startsWith("失败")?"失败":s.status[i]);
+            laneLabels[i].setText(String.format(java.util.Locale.ROOT,"%02d",i+1));
+            laneStates[i].setText(s.status[i].startsWith("重试")||s.status[i].startsWith("重连")?"重连中":s.status[i].startsWith("失败")?"失败":UpdateDownloadProgress.label(value));
             laneCards[i].setContentDescription("线路 "+(i+1)+"，"+UpdateDownloadProgress.label(value)+"，"+s.status[i]);
             if(s.status[i].startsWith("重试")||s.status[i].startsWith("失败"))message.setText("线路 "+(i+1)+"："+s.status[i]);
         }
@@ -119,13 +122,6 @@ final class LabUpdatePanel {
         if(progress!=null)progress.setIndeterminate(false);
         if(actionRow!=null)card.removeView(actionRow);
         actions("关闭",null,"重新连接",retry);
-    }
-
-    void cancelOnDismiss(Runnable cancel) {
-        card.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override public void onViewAttachedToWindow(View view) {}
-            @Override public void onViewDetachedFromWindow(View view) { cancel.run(); }
-        });
     }
 
     void actions(String secondary, Runnable cancel, String primary, Runnable accept) {

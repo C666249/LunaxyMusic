@@ -43,6 +43,7 @@ jobs:
           python3 tests/Lab15DownloadProgressTest.py
           python3 tests/PlaybackChainLockTest.py
           python3 tests/V144AgentEvidenceTest.py
+          python3 tests/V145RangeApkDownloadTest.py
       - name: Build unsigned APK
         run: |
           set -euo pipefail
