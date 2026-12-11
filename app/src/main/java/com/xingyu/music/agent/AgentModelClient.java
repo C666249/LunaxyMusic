@@ -43,7 +43,12 @@ final class AgentModelClient {
                 code = connection.getResponseCode();
                 if (code >= 200 && code < 300) {
                     try (InputStream input = connection.getInputStream()) {
-                        try {return new JSONObject(readBounded(input));}
+                        try {
+                            org.json.JSONTokener parser=new org.json.JSONTokener(readBounded(input));
+                            Object response=parser.nextValue();
+                            if(!(response instanceof JSONObject)||parser.nextClean()!=0)throw new org.json.JSONException("incomplete envelope");
+                            return (JSONObject)response;
+                        }
                         catch(org.json.JSONException invalid){throw new IllegalStateException("服务商响应格式无效，请重试");}
                     }
                 }

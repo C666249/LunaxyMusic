@@ -25,6 +25,9 @@ final class AgentEvidence {
     static Set<String> required(String raw){
         String s=raw==null?"":raw.toLowerCase(Locale.ROOT).trim();
         Set<String> out=new LinkedHashSet<>();
+        if(s.contains("只允许编辑当前播放队列")){out.add("queue");return out;}
+        if(s.contains("只允许向上一条指定的那一个本地歌单写入")||s.contains("只允许处理上一条已经明确列出的那几首")){out.add("playlist");return out;}
+        if(any(s,"继续","接着放","恢复","下一曲","上一曲")&&s.length()<=4){out.add("control");return out;}
         if(any(s,"怎么","如何","为什么","是否已经","有没有播放","正在播放什么","正在放什么","什么歌","推荐一下","推荐几首")
             &&!any(s,"并播放","然后播放","并加入","然后加入","帮我播放","给我播放"))return out;
         if(!any(s,"不要播放","别播放","不播放","不要放","别放","不用播放","不要切","别切") &&
@@ -33,11 +36,12 @@ final class AgentEvidence {
                 &&!any(s,"下一首后","下一首前","下一首播放","下一首之后"))out.add("control");
             else if(!any(s,"播放队列","待播队列","接下来播放","稍后播放")||any(s,"并播放","然后播放","立即播放","直接播放","播放第一首"))out.add("play");
         }
-        if(any(s,"加入","添加","加进","插入","移到","移动","调整","删除","移除","去掉","撤销")&&any(s,"队列","接下来播放","待播","下一首后","下一首前"))out.add("queue");
+        if(any(s,"加入","添加","加进","插入","移到","移动","调整","编辑","删除","移除","去掉","撤销")&&any(s,"队列","接下来播放","待播","下一首后","下一首前"))out.add("queue");
         if(s.contains("歌单")&&any(s,"创建","新建","加入","添加","加进","写进","移除","去掉","删除","改名","重命名","重排","排序"))out.add("playlist");
         if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后")){out.add("timer");if(!any(s,"现在播放","先播放","并播放"))out.remove("control");}
         if(any(s,"沉浸模式","常规模式","沉浸听歌")&&any(s,"切换","开启","打开","关闭","设为","改为"))out.add("mode");
         if(any(s,"记住","保存偏好","清除偏好")&&any(s,"风格","歌手","偏好","喜欢","不喜欢"))out.add("taste");
+        if((s.startsWith("放")||s.startsWith("播")||s.startsWith("帮我放"))&&!any(s,"队列","不要","别放")&&out.isEmpty())out.add("play");
         if(s.startsWith("不要")||s.startsWith("别")||s.startsWith("不用")||s.startsWith("不需要"))out.clear();
         return out;
     }
@@ -53,7 +57,42 @@ final class AgentEvidence {
         };
     }
     static boolean claimsAction(String s){
-        return s!=null&&(s.matches("(?s).*(?:已经|已为你|已成功|成功|已开始|已完成|已添加|已创建|已设置|已切换|已暂停|已播放|正在播放)[^。！？\\n]{0,36}(?:播放|放歌|切歌|暂停|歌单|队列|定时|歌曲|提醒|模式).*")
-                ||s.matches("(?s).*(?:播放|切歌|暂停|创建歌单|添加歌曲|设置定时)[^。！？\\n]{0,18}(?:成功|完成|好了).*"));
+        if(s==null)return false;
+        return s.matches("(?s).*(?:已经|已为你|已帮你|已成功|成功|已开始|已完成)[^。！？\\n]{0,12}(?:播放|放歌|放上|切换|切歌|暂停|创建|新建|添加|加入|删除|移除|设置|调整|保存|撤销).*")
+                ||s.matches("(?s).*(?:已播放|已暂停|已切换|已创建|已添加|已设置|已删除|已加入|已移除|正在为你播放|正在播放)[^。！？\\n]*")
+                ||s.matches("(?s).*(?:播放|切歌|暂停|创建歌单|添加歌曲|设置定时)[^。！？\\n]{0,12}(?:成功|完成|好了).*");
+    }
+    static boolean permits(String tool,String action,String input){
+        String c=category(tool,action);
+        if(c.isEmpty())return true;
+        if(!required(input).contains(c))return false;
+        if("playback_control".equals(tool)){
+            String q=input==null?"":input.toLowerCase(Locale.ROOT);
+            if(any(q,"暂停","停止播放","pause")&&!any(q,"继续","恢复","resume"))return "pause".equals(action);
+            if(any(q,"下一首","下一曲","next track"))return "next".equals(action);
+            if(any(q,"上一首","上一曲"))return "previous".equals(action);
+            if(any(q,"继续","恢复","resume","接着放"))return "resume".equals(action);
+        }
+        return true;
+    }
+    static boolean playbackReady(boolean connected,boolean preparing,String key,String error,boolean playing,boolean wantPlaying,String target,long position,String previousKey,long previousPosition){
+        return connected&&!preparing&&key!=null&&!key.isEmpty()&&(error==null||error.isEmpty())
+            &&(target==null||target.isEmpty()||target.equals(key))&&playing==wantPlaying
+            &&(!wantPlaying||key.equals(previousKey)&&previousPosition>=0&&position>previousPosition);
+    }
+    static java.util.List<String> expectedQueue(java.util.List<String> before,java.util.List<String> selected,int index,int placement){
+        java.util.List<String> out=new java.util.ArrayList<>(before);
+        String current=index>=0&&index<before.size()?before.get(index):null;
+        if(current!=null&&selected.contains(current))throw new IllegalArgumentException("目标包含正在播放的歌曲");
+        if(placement>=0){
+            int at=placement;for(String key:new LinkedHashSet<>(selected)){
+                int old=out.indexOf(key);if(old>=0){out.remove(old);if(old<at)at--;}
+                at=Math.max(0,Math.min(at,out.size()));out.add(at++,key);
+            }
+        }else if(placement==-1){
+            java.util.List<String> reverse=new java.util.ArrayList<>(new LinkedHashSet<>(selected));java.util.Collections.reverse(reverse);
+            for(String key:reverse){out.remove(key);int at=current==null?0:out.indexOf(current)+1;out.add(Math.min(at,out.size()),key);if(current==null)current=key;}
+        }else{for(String key:new LinkedHashSet<>(selected)){out.remove(key);out.add(key);}}
+        return out;
     }
 }

@@ -119,7 +119,7 @@ public final class AgentRuntime {
     }
 
     private void runTurn(String input, Listener listener, AgentConfigStore.Provider provider) {
-        String fallbackAnswer = null;
+        String fallbackAnswer = null, observedPlayback=null;
         java.util.List<String> receipts=new java.util.ArrayList<>();
         java.util.Set<String> required=AgentEvidence.required(input),verified=new java.util.LinkedHashSet<>();
         boolean correctionUsed=false, uncertainWrite=false;
@@ -140,7 +140,8 @@ public final class AgentRuntime {
                 if(calls==null||calls.length()==0){
                     boolean missing=!verified.containsAll(required);
                     String readable=readableReply(content);
-                    boolean unsupported=receipts.isEmpty()&&AgentEvidence.claimsAction(readable)&&(!required.isEmpty()||fallbackAnswer==null);
+                    boolean unsupported=receipts.isEmpty()&&AgentEvidence.claimsAction(readable);
+                    if(unsupported&&required.isEmpty()&&observedPlayback!=null){finishAnswer(input,observedPlayback,listener);return;}
                     if(!finalRound&&!correctionUsed&&!uncertainWrite&&(missing||unsupported||readable==null&&receipts.isEmpty())){
                         correctionUsed=true;
                         if(listener!=null)listener.onStatus("正在核验并修正回复");
@@ -181,6 +182,10 @@ public final class AgentRuntime {
                     }
                     if(listener!=null)listener.onToolResult(name,success,preview(result,900));
                     if (success) {
+                        if("get_now_playing".equals(name)){
+                            JSONObject s=resultJson.optJSONObject("playback"),song=s==null?null:s.optJSONObject("song");
+                            if(s!=null&&song!=null)observedPlayback=(s.optBoolean("preparing",true)?"正在加载：":s.optBoolean("playing",false)?"当前正在播放：":"当前未播放，选中歌曲：")+song.optString("title","")+" — "+song.optString("artist","");
+                        }
                         String candidate = fallbackFromTool(name, resultJson);
                         if (candidate != null && !candidate.isEmpty()) fallbackAnswer = candidate;
                     }
@@ -214,12 +219,12 @@ public final class AgentRuntime {
         JSONObject args;
         try { args = new JSONObject(rawArgs); }
         catch (org.json.JSONException invalid) { return toolError("工具参数不是有效的 JSON"); }
-        if (!sideEffectAllowed(name, input)) return toolError("本轮未明确要求该操作");
+        if(!sideEffectAllowed(name,input)||AgentToolRegistry.isMutation(name,args)&&!AgentEvidence.permits(name,args.optString("action",""),input))return toolError("本轮未明确授权对应操作，请明确目标后再执行");
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         if (!AgentToolRegistry.isMutation(name, args)) return tools.execute(name, args);
         String action = name + ":" + AgentToolRegistry.canonicalArguments(args);
         String previous = completedActions.get(action);
-        if (previous != null) return previous;
+        if(previous!=null)return new JSONObject(previous).put("reused_receipt",true).toString();
         String result = tools.execute(name, args);
         completedActions.put(action, result);
         return result;
@@ -249,6 +254,7 @@ public final class AgentRuntime {
         JSONObject choice = choices.optJSONObject(0);
         JSONObject message = choice == null ? null : choice.optJSONObject("message");
         if(message==null)throw new Exception("模型响应格式不完整");
+        if(!message.isNull("content")&&!(message.opt("content") instanceof String))throw new IllegalStateException("模型正文格式无效");
         JSONArray calls=message.optJSONArray("tool_calls");
         if(!message.isNull("tool_calls")&&calls==null)throw new IllegalStateException("工具调用格式无效");
         AgentEvidence.checkFinish(choice.optString("finish_reason",""),calls!=null&&calls.length()>0);
@@ -284,7 +290,14 @@ public final class AgentRuntime {
             JSONObject original=new JSONObject(result);
             JSONObject compact=new JSONObject().put("success",original.optBoolean("success",false)).put("verified",original.optBoolean("verified",false)).put("truncated",true);
             for(String key:new String[]{"error","status","action","playing","playback","playlist","added_count","removed_count","remaining_ms","reason"})if(original.has(key))compact.put(key,original.opt(key));
-            if(compact.toString().length()<=9000)return compact.toString();
+            if(compact.toString().length()<=9000){
+                for(String key:new String[]{"tracks","queue","playlists","results","added","removed"}){
+                    JSONArray source=original.optJSONArray(key);if(source==null)continue;
+                    JSONArray slice=new JSONArray();compact.put(key,slice);
+                    for(int i=0;i<source.length();i++){slice.put(source.opt(i));if(compact.toString().length()>9000){slice.remove(slice.length()-1);break;}}
+                }
+                return compact.toString();
+            }
             return new JSONObject().put("success",original.optBoolean("success",false)).put("verified",original.optBoolean("verified",false)).put("truncated",true).toString();
         }catch(Exception invalid){return "{\"success\":false,\"error\":\"工具回执格式异常\"}";}
     }
