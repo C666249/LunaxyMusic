@@ -18,7 +18,7 @@ import android.view.animation.LinearInterpolator;
  * Uses Canvas/PathMeasure rather than translating React SVG/CSS into a WebView.
  */
 public final class AgentStatusMorphView extends View {
-    private enum State { RUNNING, SUCCESS, FAILURE }
+    private enum State { RUNNING, SUCCESS, FAILURE, NEUTRAL }
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF ring = new RectF();
     private final Path glyph = new Path();
@@ -70,10 +70,15 @@ public final class AgentStatusMorphView extends View {
 
     /** Completion is one-way: duplicate callbacks cannot replay or regress the check. */
     public void finish(boolean success) {
+        finish(success ? AgentToolOutcome.SUCCESS : AgentToolOutcome.FAILED);
+    }
+
+    void finish(AgentToolOutcome outcome) {
         if (state != State.RUNNING) return;
         stopMotion();
-        state = success ? State.SUCCESS : State.FAILURE;
-        setContentDescription(success ? "工具执行成功" : "工具执行失败");
+        state = (outcome == AgentToolOutcome.SUCCESS || outcome == AgentToolOutcome.READ) ? State.SUCCESS :
+                outcome == AgentToolOutcome.FAILED ? State.FAILURE : State.NEUTRAL;
+        setContentDescription(outcome.label);
         if (SpringMotion.isReducedMotion() || !isAttachedToWindow()) {
             morphFraction = 1f;
             invalidate();
@@ -116,7 +121,8 @@ public final class AgentStatusMorphView extends View {
             stroke.setAlpha(255);
         } else {
             float vanish = smooth(morphFraction / .52f);
-            stroke.setColor(state == State.SUCCESS ? Color.rgb(111, 225, 165) : Color.rgb(255, 160, 161));
+            stroke.setColor(state == State.SUCCESS ? Color.rgb(111, 225, 165) :
+                    state == State.FAILURE ? Color.rgb(255, 160, 161) : Color.rgb(238, 198, 120));
             stroke.setAlpha(Math.round(170f * (1f - vanish)));
             if (vanish < 1f) canvas.drawArc(ring, -90f, 360f - vanish * 120f, false, stroke);
 
@@ -128,6 +134,9 @@ public final class AgentStatusMorphView extends View {
                     glyph.moveTo(-7f, .2f);
                     glyph.lineTo(-1.7f, 5.3f);
                     glyph.lineTo(7.5f, -5.8f);
+                } else if (state == State.NEUTRAL) {
+                    glyph.moveTo(-5f, 0f);
+                    glyph.lineTo(5f, 0f);
                 } else {
                     glyph.moveTo(-5.2f, -5.2f); glyph.lineTo(5.2f, 5.2f);
                     glyph.moveTo(5.2f, -5.2f); glyph.lineTo(-5.2f, 5.2f);
@@ -135,7 +144,7 @@ public final class AgentStatusMorphView extends View {
                 visibleGlyph.reset();
                 length.setPath(glyph, false);
                 float total = length.getLength();
-                if (state == State.SUCCESS) {
+                if (state != State.FAILURE) {
                     length.getSegment(0f, total * reveal, visibleGlyph, true);
                 } else {
                     // Independently reveal both strokes for a balanced failure X.

@@ -15,26 +15,73 @@ final class AgentLocalState {
     void clear(String key){if(!prefs.edit().remove(key).commit())throw new IllegalStateException("Agent本地记录清除失败");}
     synchronized void recordAction(String tool,JSONObject result) throws Exception {
         JSONArray rows=array("actions"); JSONObject row=new JSONObject().put("tool",tool).put("at",System.currentTimeMillis()).put("success",result.optBoolean("success",false)).put("verified",result.optBoolean("verified",false));
-        for(String k:new String[]{"action","position","requested","added_count","removed_count","field","value","status","error"})if(result.has(k))row.put(k,result.opt(k));
+        for(String k:new String[]{"edit_id","object_id","undo_of","undone_tool","changed","action","position","requested","added_count","removed_count","field","value","status","error"})if(result.has(k))row.put(k,result.opt(k));
         rows.put(row);while(rows.length()>60)rows.remove(0);save("actions",rows);
     }
+    private JSONArray musicRows() throws Exception {
+        // Never silently overwrite malformed older data with a blank array.
+        return new JSONArray(prefs.getString("memory","[]"));
+    }
+    synchronized JSONObject replace(String id,String note,String previous) throws Exception {
+        String clean=AgentMusicMemory.clean(note);
+        JSONArray rows=musicRows();
+        for(int i=0;i<rows.length();i++){
+            JSONObject item=rows.getJSONObject(i);
+            if(!item.getString("id").equals(id))continue;
+            if(!"user_explicit".equals(item.optString("source")) || !item.optString("text").equals(previous))
+                throw new IllegalStateException("记忆内容已变化，请重新核对");
+            item.put("text",clean).put("topics",new JSONArray(AgentMusicMemory.facets(clean))).put("edited_at",System.currentTimeMillis());
+            save("memory",rows);
+            return verifyNote(id,clean);
+        }
+        throw new IllegalArgumentException("找不到这条音乐记忆");
+    }
+    private JSONObject verifyNote(String id,String text)throws Exception{
+        JSONArray rows=musicRows();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row!=null&&id.equals(row.optString("id"))&&text.equals(row.optString("text")))return row;
+        }
+        throw new IllegalStateException("音乐记忆未通过回读核验");
+    }
     synchronized JSONObject remember(String note) throws Exception{
-        String clean=note==null?"":note.trim();
+        String clean=AgentMusicMemory.clean(note);
         if(clean.isEmpty()||clean.length()>240)throw new IllegalArgumentException("请提供1到240字的明确音乐偏好");
-        JSONArray rows=array("memory");
+        JSONArray rows=musicRows();
         for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null&&clean.equals(item.optString("text")))return item;}
         if(rows.length()>=80)throw new IllegalStateException("音乐记忆已满，请先删除不需要的条目");
-        JSONObject item=new JSONObject().put("id",java.util.UUID.randomUUID().toString()).put("text",clean).put("at",System.currentTimeMillis()).put("source","user_explicit");
-        rows.put(item);save("memory",rows);return item;
+        JSONObject item=new JSONObject().put("id",java.util.UUID.randomUUID().toString()).put("text",clean).put("at",System.currentTimeMillis()).put("source","user_explicit").put("topics",new JSONArray(AgentMusicMemory.facets(clean)));
+        rows.put(item);save("memory",rows);return verifyNote(item.getString("id"),clean);
     }
-    synchronized boolean forget(String id){JSONArray rows=array("memory");for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null&&id.equals(item.optString("id"))){rows.remove(i);save("memory",rows);return true;}}return false;}
-    synchronized JSONArray search(String query,int limit){
-        JSONArray rows=array("memory");java.util.List<JSONObject> hits=new java.util.ArrayList<>();
-        for(int i=0;i<rows.length();i++){JSONObject item=rows.optJSONObject(i);if(item!=null)hits.add(item);}
-        String q=query==null?"":query.trim().toLowerCase(java.util.Locale.ROOT);
-        hits.sort((a,b)->Integer.compare(score(q,b.optString("text")),score(q,a.optString("text"))));
-        JSONArray out=new JSONArray();for(JSONObject item:hits){if(!q.isEmpty()&&score(q,item.optString("text"))==0)continue;out.put(item);if(out.length()>=limit)break;}return out;
+    synchronized boolean forget(String id,String previous) throws Exception {
+        JSONArray rows=musicRows();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null || !id.equals(row.optString("id"))) continue;
+            if(!previous.equals(row.optString("text")) || !"user_explicit".equals(row.optString("source")))return false;
+            rows.remove(i);save("memory",rows);
+            JSONArray after=musicRows();
+            for(int j=0;j<after.length();j++)if(id.equals(after.getJSONObject(j).optString("id")))return false;
+            return true;
+        }
+        return false;
     }
-    // Offline lexical recall, not an embedding or audio-feature classifier.
-    static int score(String q,String text){String s=text.toLowerCase(java.util.Locale.ROOT);if(q.isEmpty())return 1;if(s.contains(q))return 100;int n=0;for(int i=0;i+1<q.length();i++){String term=q.substring(i,i+2);if(s.contains(term))n++;}for(String term:q.split("\\s+"))if(term.length()>1&&s.contains(term))n+=3;return n;}
+    synchronized JSONArray search(String query,int limit)throws Exception {
+        return AgentMusicMemory.search(musicRows(),query,limit);
+    }
+    /** A completed independent turn must not overwrite an earlier interrupted job. */
+    synchronized void checkpoint(JSONObject job)throws Exception {
+        String id=job.getString("id");
+        JSONArray pending=new JSONArray(prefs.getString("pending_v152","[]"));
+        for(int i=pending.length()-1;i>=0;i--)if(id.equals(pending.getJSONObject(i).optString("id")))pending.remove(i);
+        if(!"done".equals(job.optString("phase"))&&job.optBoolean("resumable"))pending.put(job);
+        while(pending.length()>4)pending.remove(0);
+        if(!prefs.edit().putString("task",job.toString()).putString("pending_v152",pending.toString()).commit())
+            throw new IllegalStateException("无法保存任务断点，已停止新操作");
+    }
+    synchronized JSONObject pending() {
+        JSONArray rows=array("pending_v152");
+        if(rows.length()>0)return rows.optJSONObject(rows.length()-1);
+        return null;
+    }
 }

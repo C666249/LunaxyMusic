@@ -27,9 +27,23 @@ final class AgentEvidence {
             && any(s,"播放列表","播放队列","待播","队列","接下来","下一首","下几首","后面","之前","之后","前面","下第","下两首","下三首","下四首","下五首","第几首","待播位置","队尾")
             && !any(s,"不要添加","别添加","不要加入","别加入","不要插入","别插入","不要删除","别删除");
     }
+    static boolean memoryQuery(String q){
+        return any(q,"记住了","你记住","还记得","记得我","记下了","之前说","我说过","之前告诉","过去说","曾经说","偏好","记忆","长期口味","保存了")
+                &&any(q,"什么","哪些","啥","哪种","有没","还记得","吗","列出","查看","看下","看看","读一下","查询","告诉我","回顾","记得我","之前说","保存的","记住的","记住了")
+                && !any(q,"然后记住","请记住：","记住我喜欢","请记住我","帮我记住","改成","改为","换成","修改为","替换为","忘记我","忘掉我");
+    }
+    static boolean memoryEdit(String q){
+        return any(q,"偏好","记忆","习惯","音乐规则","听歌规则")&&any(q,"改成","改为","换成","换为","修改为","更新为","替换为");
+    }
+    static boolean blocked(String q){
+        return any(q,"不要操作","不许操作","不做任何操作","只解释","仅解释","假如","假设","举例说明","怎么使用","怎么操作","如何使用","为什么","不要执行","不用执行","不用修改","禁止修改","别修改");
+    }
     static Set<String> required(String raw){
         String s=raw==null?"":raw.toLowerCase(Locale.ROOT).trim();
         Set<String> out=new LinkedHashSet<>();
+        if(blocked(s))return out;
+        if(memoryQuery(s)&&!any(s,"然后","再帮我","并播放","并加入","并设置","同时","之后再"))return out;
+        if(memoryEdit(s)&&!any(s,"不要","怎么","如何","别改")){out.add("taste");return out;}
         if(s.contains("只允许编辑当前播放队列")){out.add("queue");return out;}
         if(s.contains("只允许向上一条指定的那一个本地歌单写入")||s.contains("只允许处理上一条已经明确列出的那几首")){out.add("playlist");return out;}
         if(s.startsWith("不要")||s.startsWith("别")||s.startsWith("不用")||s.startsWith("不需要"))return out;
@@ -56,7 +70,8 @@ final class AgentEvidence {
         if(s.contains("歌单")&&any(s,"创建","新建","加入","添加","加进","写进","移除","去掉","删除","改名","重命名","重排","排序"))out.add("playlist");
         if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后")){out.add("timer");if(!any(s,"现在播放","先播放","并播放"))out.remove("control");}
         if(any(s,"沉浸模式","常规模式","沉浸听歌")&&any(s,"切换","开启","打开","关闭","设为","改为"))out.add("mode");
-        if(any(s,"记住","保存偏好","清除偏好","忘记","删除记忆","删除音乐记忆")&&any(s,"音乐","听歌","风格","歌手","偏好","喜欢","不喜欢","习惯","记忆"))out.add("taste");
+        if(!memoryQuery(s)&&!any(s,"不要记住","别记住","不用记住","不要忘记","别忘记","不要删除","别删除","别忘掉","不要保存","不要清除")
+                && (any(s,"记住","记下","保存偏好","清除偏好","忘记","忘掉","删除记忆","删除音乐记忆")&&any(s,"音乐","听歌","风格","歌手","偏好","喜欢","不喜欢","习惯","记忆","听","推荐","规则")))out.add("taste");
         if((s.startsWith("放")||s.startsWith("播")||s.startsWith("帮我放"))&&!any(s,"队列","不要","别放")&&out.isEmpty())out.add("play");
         if(s.startsWith("不要")||s.startsWith("别")||s.startsWith("不用")||s.startsWith("不需要"))out.clear();
         return out;
@@ -84,11 +99,24 @@ final class AgentEvidence {
         if(!required(input).contains(c))return false;
         String q=input==null?"":input.toLowerCase(Locale.ROOT);
         if("undo_last_music_action".equals(tool))return any(q,"撤销","回退")&&!any(q,"不要撤销","别撤销");
+        if("playlist".equals(c)){
+            if("delete_playlist".equals(tool))return any(q,"删除歌单","删除这个歌单","删除名为","删掉歌单")&&!any(q,"歌曲","这首","那首","歌单里","从","不要删","别删");
+            if("rename_playlist".equals(tool))return any(q,"改名","重命名")&&!any(q,"别改名","不要改名");
+            if("create_playlist".equals(tool))return any(q,"创建","新建")&&!any(q,"不要创建","不要新建");
+            if("reorder_playlist".equals(tool))return any(q,"重排","排序","调整顺序")&&!any(q,"不要排","不要调整");
+            if("remove_songs_from_playlist".equals(tool))return any(q,"移除","去掉","删掉","删除")&&!any(q,"不要删","别删","不要移除","别移除");
+            if("add_songs_to_playlist".equals(tool))return any(q,"添加","加入","加进","写进")&&!any(q,"不要添加","不要加入","别加入");
+            return false;
+        }
+        if("edit_play_queue".equals(tool)&&!"remove".equals(action)&&!"move".equals(action)&&!"play_at".equals(action))return false;
         if("edit_play_queue".equals(tool)&&"remove".equals(action))return any(q,"删除","移除","去掉")&&!any(q,"不要删除","别删除","不要移除");
         if("edit_play_queue".equals(tool)&&"move".equals(action))return any(q,"移动","移到","挪到","调整","排序")&&!any(q,"不要移动","别移动");
         if("add_to_queue".equals(tool)||"build_smart_queue".equals(tool))return !any(q,"撤销","回退","不要添加","不要加入","别加入")&&any(q,"加","插","放到","放在","排到","安排到","加入队列");
-        if("remember_music_preference".equals(tool))return any(q,"记住","保存偏好")&&!any(q,"不要记住","别记住");
-        if("forget_music_memory".equals(tool))return any(q,"忘记","清除偏好","删除记忆","删除音乐记忆");
+        if("remember_music_preference".equals(tool))return (any(q,"记住","记下","保存偏好")||memoryEdit(q))&&!memoryQuery(q)&&!any(q,"不要记住","别记住","不要保存");
+        if("forget_music_memory".equals(tool))return any(q,"忘记","忘掉","清除偏好","删除记忆","删除音乐记忆")&&!memoryQuery(q);
+        if("update_taste_preference".equals(tool))return any(q,"保存偏好","清除偏好","默认曲风","避开歌手")&&!memoryQuery(q);
+        if("play_playlist".equals(tool))return q.contains("歌单");
+        if("edit_play_queue".equals(tool)&&"play_at".equals(action))return any(q,"队列","第","列表");
         if("playback_control".equals(tool)){
             if(any(q,"暂停","停止播放","pause")&&!any(q,"继续","恢复","resume"))return "pause".equals(action);
             if(any(q,"下一首","下一曲","next track"))return "next".equals(action);

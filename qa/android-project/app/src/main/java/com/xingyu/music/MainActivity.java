@@ -129,6 +129,8 @@ import com.xingyu.music.model.LyricWord;
 import com.xingyu.music.model.PlaybackSnapshot;
 import com.xingyu.music.model.Song;
 import com.xingyu.music.playback.PlaybackService;
+import com.xingyu.music.agent.AgentTwoFingerWake;
+import com.xingyu.music.ui.AgentPullTransition;
 import com.xingyu.music.ui.AgentPanel;
 import com.xingyu.music.ui.PrivateRadioDeckView;
 import com.xingyu.music.ui.AgentOrbView;
@@ -285,6 +287,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if (!valid()) return;
                 if (agentPanel != null && agentSessionLoaded) agentPanel.finishTool(name, ok, value);
                 if (observer != null) observer.onToolResult(name, ok, value);
+            }); }
+            @Override public void onTaskOutcome(String status) { main.post(() -> {
+                if (!valid()) return;
+                if (agentPanel != null && agentSessionLoaded) agentPanel.setTaskOutcome(status);
+                if (observer != null) observer.onTaskOutcome(status);
             }); }
             @Override public void onAssistant(String value) { finish(true, value); }
             @Override public void onError(String value) { finish(false, value); }
@@ -1151,10 +1158,77 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     @Override protected void onPause() {
+        finishAgentPull();
         playerVisualsResumed = false;
         if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
         if (miniProgress != null) miniProgress.setRendering(false);
         super.onPause();
+    }
+
+    private final AgentTwoFingerWake agentTwoFingerWake = new AgentTwoFingerWake();
+    private final AgentPullTransition agentPull = new AgentPullTransition();
+    private boolean agentWakeConsumesGesture;
+
+    private void finishAgentPull() {
+        agentTwoFingerWake.reset();
+        agentWakeConsumesGesture = false;
+        agentPull.finish();
+    }
+
+    private boolean dispatchAgentPull(MotionEvent event, boolean reordering) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (agentPull.isDragging()) finishAgentPull();
+            // Don't pass a partial sequence to a child if the panel vanishes before UP.
+            agentWakeConsumesGesture = agentPull.isSettling();
+        }
+        boolean allowed = !reordering && agentPanel != null
+                && (agentPanel.getVisibility() != View.VISIBLE || agentPull.isDragging() || agentPull.isClosing())
+                && (modalOverlay == null || modalOverlay.getVisibility() != View.VISIBLE)
+                && (onboardingOverlay == null || onboardingOverlay.getVisibility() != View.VISIBLE)
+                && (contextCoachOverlay == null || contextCoachOverlay.getVisibility() != View.VISIBLE)
+                && !playerClosing && !miniPlayerMorphDragging
+                && activePlayerHeroAnimator == null && activePlaylistSharedAnimator == null;
+        float density = getResources().getDisplayMetrics().density;
+        switch (agentTwoFingerWake.observe(event, density, allowed)) {
+            case CLAIM:
+                if (!agentWakeConsumesGesture) {
+                    MotionEvent cancel = MotionEvent.obtain(event);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+                }
+                agentWakeConsumesGesture = true;
+                prepareAgentPanel();
+                View source = playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE
+                        ? playerOverlay : safeLayer;
+                agentPull.begin(agentPanel, source, density);
+                agentPull.drag(agentTwoFingerWake.travelDp());
+                break;
+            case TRACK:
+                agentPull.drag(agentTwoFingerWake.travelDp());
+                break;
+            case OPEN:
+                // Focus the surface, never its editor; a cancelled peek leaves the old IME alone.
+                agentPanel.setFocusableInTouchMode(true);
+                agentPanel.requestFocus();
+                dismissPullKeyboard();
+                agentPull.settle(true, agentTwoFingerWake.velocityDpPerMs());
+                break;
+            case RETRACT:
+                agentPull.settle(false, 0f);
+                break;
+            default:
+                break;
+        }
+        boolean consumed = agentWakeConsumesGesture;
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+            agentWakeConsumesGesture = false;
+        return consumed;
+    }
+
+    private void dismissPullKeyboard() {
+        InputMethodManager ime = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (ime != null) ime.hideSoftInputFromWindow(agentPanel.getWindowToken(), 0);
     }
 
     /**
@@ -1162,25 +1236,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
      * detach the original drag handle during a long edge-scroll; routing the active gesture here
      * prevents that detach from cancelling the interaction or leaking ACTION_UP to the sheet.
      */
-    private final com.xingyu.music.agent.AgentTwoFingerWake agentTwoFingerWake = new com.xingyu.music.agent.AgentTwoFingerWake();
-    private boolean agentWakeConsumesGesture;
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        int wakeAction=event.getActionMasked();
-        if(wakeAction==MotionEvent.ACTION_DOWN)agentWakeConsumesGesture=false;
-        if(agentWakeConsumesGesture){
-            if(wakeAction==MotionEvent.ACTION_UP||wakeAction==MotionEvent.ACTION_CANCEL)agentWakeConsumesGesture=false;
-            return true;
-        }
         ReorderGestureController controller = activeReorderController;
-        if(controller!=null&&controller.isActive())agentTwoFingerWake.invalidate();
-        else if(agentPanel!=null&&agentPanel.getVisibility()!=View.VISIBLE&&agentTwoFingerWake.observe(event,getResources().getDisplayMetrics().density)){
-            MotionEvent cancel=MotionEvent.obtain(event);
-            cancel.setAction(MotionEvent.ACTION_CANCEL);
-            try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
-            agentWakeConsumesGesture=true;
-            showAgentPanel();
-            return true;
-        }
+        if (dispatchAgentPull(event, controller != null && controller.isActive())) return true;
         if (controller != null && controller.isActive()) {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP
@@ -1525,6 +1583,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) main.postDelayed(this::applyImmersiveStatusBar, 80L);
+        else finishAgentPull();
     }
 
     private void buildShell() {
@@ -2125,14 +2184,23 @@ public final class MainActivity extends Activity implements PlaybackService.List
         } else updateAgentConversationList();
     }
 
-    private void showAgentPanel() {
-        if (agentPanel == null) return;
+    private void prepareAgentPanel() {
         agentPanel.matchHomeStarfield(playlistPlaybackAccent, stars == null ? 1f : stars.motionSpeedMultiplier());
         if (!agentSessionLoaded) {
             agentSessionLoaded = true;
             restoreAgentConversation(activeAgentConversationId);
         }
         agentPanel.bringToFront();
+    }
+
+    private void showAgentPanel() {
+        if (agentPanel == null) return;
+        prepareAgentPanel();
+        if (agentPull.ownsPanel()) {
+            agentTwoFingerWake.reset();
+            agentPull.settle(true, 0f);
+            return;
+        }
         final boolean reduced = SpringMotion.isReducedMotion();
         if (agentNavItem != null && appRoot != null) {
             int[] source = new int[2];
@@ -2165,6 +2233,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void hideAgentPanel() {
         stopAgentVoiceInput();
         if (agentPanel == null || agentPanel.getVisibility() != View.VISIBLE) return;
+        if (agentPull.ownsPanel()) {
+            agentTwoFingerWake.reset();
+            if (agentPanel.hasFocus()) {
+                agentPanel.clearFocus();
+                dismissPullKeyboard();
+            }
+            if (!agentPull.isClosing()) agentPull.settle(false, 0f);
+            return;
+        }
         final boolean reduced = SpringMotion.isReducedMotion();
         agentPanel.animate().cancel();
         agentPanel.animate().alpha(0f).scaleX(reduced ? 1f : .965f).scaleY(reduced ? 1f : .965f)
@@ -2248,6 +2325,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
             @Override public void onTrace(String title, String summary, String detail, boolean done) {
                 main.post(() -> { if (agentPanel != null) agentPanel.appendTrace(title, summary, detail, done); });
             }
+            @Override public void onTaskOutcome(String status) { main.post(() -> {
+                if (agentPanel != null && turnConversationId.equals(activeAgentConversationId)) {
+                    agentPanel.setTaskOutcome(status);
+                }
+            }); }
             @Override public void onAssistant(String text) { main.post(() -> {
                 if (agentConversations != null) agentConversations.addTurn(turnConversationId, "assistant", text);
                 agentPendingTurns = Math.max(0, agentPendingTurns - 1);
@@ -2437,7 +2519,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         try {
             JSONObject result = new JSONObject(preview);
             return !result.optBoolean("success", false)
-                    && result.optString("error", "").contains("用户本轮没有明确要求执行");
+                    && "waiting_confirmation".equals(result.optString("status"))
+                    && result.optBoolean("native_retry_scope_verified", false);
         } catch (Exception ignored) { return false; }
     }
 
@@ -7381,6 +7464,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
         List<Song> copy = new ArrayList<>(songs);
         int safe = Math.max(0, Math.min(startIndex, copy.size() - 1));
         runAgentPlayerAction(() -> playQueue(copy, safe));
+    }
+
+    @Override public void agentRunMusicEdit(Runnable edit) {
+        runAgentPlayerAction(() -> {
+            LibraryStore current = store;
+            if (current == null) throw new IllegalStateException("本地曲库仍在启动");
+            synchronized (current) { edit.run(); }
+        });
     }
 
     @Override public void agentQueueAdd(List<Song> songs, String position) {
@@ -13197,7 +13288,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 sourceRow.animate().alpha(.36f).translationX(-Ui.dp(this, 14)).setDuration(110L).start();
             }
             io.submit(() -> {
-                List<ImportedPlaylist> updated = store.removeSongsFromPlaylist(playlistId, keys);
+                List<ImportedPlaylist> updated;
+                synchronized (store) { updated = store.removeSongsFromPlaylist(playlistId, keys); }
                 ImportedPlaylist latest = null;
                 for (ImportedPlaylist candidate : updated)
                     if (candidate != null && playlistId.equals(candidate.id)) { latest = candidate; break; }
@@ -18482,7 +18574,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             finishOnboarding();
             return;
         }
-        if (activeSearchSuggestions != null && activeSearchSuggestions.getVisibility() == View.VISIBLE) {
+        if (activeSearchSuggestions != null && activeSearchSuggestions.getVisibility() == View.VISIBLE
+                && (agentPanel == null || agentPanel.getVisibility() != View.VISIBLE)) {
             hideSearchSuggestions();
             return;
         }

@@ -1,3 +1,10 @@
+# Lunaxy Stable V152 candidate
+
+- Stable source baseline: `3586d0df697a66366301dda91c5265b999a0dfd8` (1512); candidate package `com.xingyu.music`, version `152-stable` / `1522`.
+- Actual tool events and typed task outcome drive the work trace. A denied out-of-scope call is not equivalent to a dispatched but unverified write; the lattice no longer reads model output prose to decide success.
+- Four-lane updater and playback-chain files remain unchanged. Do not advertise over-install compatibility until CI verifies the prior signing certificate and the new Stable manifest.
+- Integration, release, and handset acceptance are separate gates. Reproduction and acceptance steps are in [RELEASE_NOTES_V152.md](RELEASE_NOTES_V152.md); detailed development progress is in [dev-logs/V152-agent-stable.md](dev-logs/V152-agent-stable.md).
+
 # Lunaxy Stable V151 candidate — Agent queue and native two-finger wake
 
 Based on the verified Stable V1452 source (not an unverified local V150). Stable package and existing certificate pin retained; no playback-core modifications or data migration. Agent: 12 tool rounds / 40 calls; read/write intent and rejection corrections; batch insertion at relative upcoming slot or exact song reference; native two-finger down swipe in Activity; private task checkpoint with explicit restart only when no mutation dispatched, and no replay if a write was attempted; explicit local music notes with lexical retrieval; durable action receipts and conservative queue-add undo. No claim of full semantic embeddings, arbitrary task resume, or full playlist rollback. APK and device acceptance are gated by CI and manual tests.

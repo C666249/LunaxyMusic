@@ -61,6 +61,8 @@ public interface AgentEnvironment {
             if (from >= 0) agentQueueMove(from, Math.max(0, Math.min(insertIndex++, after.size()-1)));
         }
     }
+    /** Production serializes the final compare, native edits and readback with manual UI actions. */
+    default void agentRunMusicEdit(Runnable edit) { edit.run(); }
     void agentQueueRemove(int index);
     void agentQueueMove(int from, int to);
     void agentQueuePlayAt(int index);

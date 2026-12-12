@@ -68,7 +68,7 @@ public final class AgentToolTimelineRow extends LinearLayout {
         head.addView(statusLabel, labelLp);
         durationLabel = Ui.text(context, "运行中", 9.5f, Ui.TEXT_2, false);
         durationLabel.setGravity(Gravity.CENTER);
-        head.addView(durationLabel, Ui.lp(Ui.dp(context, 70), Ui.dp(context, 23)));
+        head.addView(durationLabel, Ui.lp(Ui.dp(context, 92), Ui.dp(context, 23)));
         addView(head, Ui.lp(-1, Ui.dp(context, 31)));
 
         details = Ui.column(context);
@@ -105,13 +105,14 @@ public final class AgentToolTimelineRow extends LinearLayout {
     public void finish(boolean success, String resultPreview) {
         if (finished) return;
         finished = true;
-        statusIcon.finish(success);
+        AgentToolOutcome state = AgentToolOutcome.fromReceipt(success, resultPreview);
+        statusIcon.finish(state);
         long duration = Math.max(0L, SystemClock.elapsedRealtime() - startedAt);
-        durationLabel.setText(String.format(Locale.ROOT, "%s · %.1fs", success ? "成功" : "失败", duration / 1000f));
+        durationLabel.setText(String.format(Locale.ROOT, "%s · %.1fs", state.label, duration / 1000f));
         result = scrub(resultPreview, 950);
-        if (result.isEmpty()) result = success ? "执行成功（无附加输出）" : "工具返回失败（无附加输出）";
+        if (result.isEmpty()) result = state.label + "（无附加输出）";
         codeRows.get(3).setText("返回结果\n" + result);
-        setContentDescription((success ? "成功" : "失败") + " · " + statusLabel.getText());
+        setContentDescription(state.label + " · " + statusLabel.getText());
         if (expanded) details.requestLayout();
     }
 

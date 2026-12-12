@@ -96,7 +96,7 @@ public final class AgentPanel extends FrameLayout {
     private AgentTraceCard activeTrace;
     private final StringBuilder activeTraceDetail = new StringBuilder();
     private int activeTraceTools;
-    private boolean activeTraceHadFailure;
+    private String taskOutcome = "";
     private long activeTraceStartedAt;
     private int lastKeyboardInset = -1;
     private View pendingPermissionCard;
@@ -439,7 +439,7 @@ public final class AgentPanel extends FrameLayout {
         orb.setPhase(AgentOrbView.Phase.THINKING);
         subtitle.setText("Thinking · Tools stay observable");
         activeTraceTools = 0;
-        activeTraceHadFailure = false;
+        taskOutcome = "";
         activeTraceStartedAt = android.os.SystemClock.elapsedRealtime();
         activeTraceDetail.setLength(0);
         activeTraceDetail.append("• 已收到请求\n• 正在判断需要读取的数据或执行的能力");
@@ -455,8 +455,7 @@ public final class AgentPanel extends FrameLayout {
     }
 
     public void appendAssistant(String text) {
-        boolean verified=!activeTraceHadFailure && (text==null||!text.contains("未确认")&&!text.contains("尚未全部确认")&&!text.contains("后续模型处理未完成"));
-        completeExecution(verified, verified?"回复完成":"存在未核验步骤 · 查看实际回执");
+        finishTaskTrace(false, null);
         revealAssistantAnswer(text);
         subtitle.setText("Listen · Discover · Act");
         orb.setPhase(AgentOrbView.Phase.SPEAKING);
@@ -536,8 +535,7 @@ public final class AgentPanel extends FrameLayout {
     public void appendTrace(String title, String summary, String detail, boolean done) {
         ensureTrace();
         if (detail != null && !detail.trim().isEmpty()) appendTraceLine("• " + detail.trim());
-        if (done) completeExecution(true, summary == null || summary.trim().isEmpty() ? "完成" : summary.trim());
-        else activeTrace.update(AgentTraceCard.State.RUNNING, "处理过程", safeSummary(summary, "正在处理"), activeTraceDetail.toString());
+        activeTrace.update(AgentTraceCard.State.RUNNING, "处理过程", safeSummary(summary, "正在处理"), activeTraceDetail.toString());
     }
 
     public void setStatus(String text) {
@@ -558,7 +556,7 @@ public final class AgentPanel extends FrameLayout {
         ensureTrace();
         String friendly = friendlyTool(name);
         orb.setPhase(AgentOrbView.Phase.TOOL);
-        appendTraceLine("↻ " + friendly + (args == null || args.trim().isEmpty() ? "" : "\n  参数 " + compact(args, 360)));
+        appendTraceLine("↻ " + friendly);
         activeTrace.startToolStep(name, friendly, args);
         activeTrace.update(AgentTraceCard.State.RUNNING, "处理过程", "正在执行 · " + friendly, activeTraceDetail.toString());
     }
@@ -567,29 +565,34 @@ public final class AgentPanel extends FrameLayout {
         ensureTrace();
         String friendly = friendlyTool(name);
         activeTraceTools++;
-        if(!success){
-            boolean rejected=false;
-            try{rejected="not_executed".equals(new JSONObject(preview).optString("status"));}catch(Exception ignored){}
-            if(!rejected)activeTraceHadFailure=true;
-        }
-        String detail = compact(preview, 520);
-        if ("add_songs_to_playlist".equals(name) && preview != null) {
-            try {
-                JSONObject result = new JSONObject(preview);
-                if (success && result.optBoolean("verified", false)) {
-                    JSONObject playlist = result.optJSONObject("playlist");
-                    String playlistName = playlist == null ? "" : playlist.optString("name", "");
-                    detail = "已核对写入 " + result.optInt("added_count", 0) + " 首"
-                            + " · 已存在 " + result.optInt("already_present_count", 0) + " 首"
-                            + (playlistName.isEmpty() ? "" : " · " + playlistName);
-                } else if (!success) detail = result.optString("error", detail);
-            } catch (Exception ignored) { /* keep raw redacted tool preview */ }
-        }
-        appendTraceLine((success ? "✓ " : "× ") + friendly + (detail.isEmpty() ? "" : "\n  结果 " + detail));
+        AgentToolOutcome state = AgentToolOutcome.fromReceipt(success, preview);
+        appendTraceLine("• " + friendly + " · " + state.label);
         activeTrace.finishToolStep(name, success, preview);
-        String label = success ? "已完成 " + activeTraceTools + " 项能力 · 正在继续" : friendly + "未完成 · 查看实际结果";
-        orb.setPhase(success ? AgentOrbView.Phase.THINKING : AgentOrbView.Phase.ERROR);
-        activeTrace.update(success ? AgentTraceCard.State.RUNNING : AgentTraceCard.State.FAILED, "处理过程", label, activeTraceDetail.toString());
+        String label = friendly + " · " + state.label;
+        orb.setPhase(AgentOrbView.Phase.THINKING);
+        activeTrace.update(AgentTraceCard.State.RUNNING, "处理过程", label, activeTraceDetail.toString());
+    }
+
+    public void setTaskOutcome(String status) {
+        taskOutcome = status == null ? "" : status;
+    }
+
+    private void finishTaskTrace(boolean error, String errorMessage) {
+        AgentTraceCard.State state = AgentTraceCard.State.INFO;
+        String summary;
+        switch (taskOutcome) {
+            case "completed": summary = "任务完成"; state = AgentTraceCard.State.DONE; break;
+            case "partial": summary = "部分完成 · 查看回执"; break;
+            case "unverified": summary = "已发出操作 · 待核验"; break;
+            case "rejected": summary = "操作未执行"; break;
+            case "waiting_confirmation": summary = "等待确认"; break;
+            case "cancelled": summary = "已取消"; break;
+            case "failed": summary = "任务失败 · 查看回执"; state = AgentTraceCard.State.FAILED; break;
+            default:
+                summary = error ? safeSummary(errorMessage, "任务失败") : "回复结束";
+                if (error) state = AgentTraceCard.State.FAILED;
+        }
+        completeExecution(state, summary);
     }
 
     public void showError(String message) {
@@ -597,7 +600,7 @@ public final class AgentPanel extends FrameLayout {
         agentRunning = false;
         latestJump.setRunning(false);
         orb.setPhase(AgentOrbView.Phase.ERROR);
-        completeExecution(false, message == null ? "执行失败" : message);
+        finishTaskTrace(true, message);
         addBubble("⚠ " + (message == null ? "未知错误" : message), false);
         subtitle.setText("Listen · Discover · Act");
     }
@@ -610,16 +613,16 @@ public final class AgentPanel extends FrameLayout {
         activeTraceDetail.append(line.trim());
     }
 
-    private void completeExecution(boolean success, String summary) {
+    private void completeExecution(AgentTraceCard.State state, String summary) {
         if (activeTrace == null) return;
         long elapsed = Math.max(0L, android.os.SystemClock.elapsedRealtime() - activeTraceStartedAt);
-        String finalSummary = safeSummary(summary, success ? "完成" : "执行失败")
+        String finalSummary = safeSummary(summary, "处理结束")
                 + " · " + activeTraceTools + " 项工具 · " + String.format(Locale.ROOT, "%.1fs", elapsed / 1000f);
-        activeTrace.update(success ? AgentTraceCard.State.DONE : AgentTraceCard.State.FAILED, "处理过程", finalSummary, activeTraceDetail.toString());
+        activeTrace.update(state, "处理过程", finalSummary, activeTraceDetail.toString());
         activeTrace = null;
         activeTraceDetail.setLength(0);
         activeTraceTools = 0;
-        activeTraceHadFailure = false;
+        taskOutcome = "";
     }
 
     private void observeTranscriptGesture(MotionEvent event) {
@@ -1085,8 +1088,16 @@ public final class AgentPanel extends FrameLayout {
         if ("audit_playlist".equals(name)) return "检查歌单重复曲目";
         if ("get_taste_memory".equals(name)) return "读取长期偏好";
         if ("update_taste_preference".equals(name)) return "保存音乐偏好";
-        if ("get_recent_actions".equals(name)) return "查看最近操作";
-        if ("undo_last_music_action".equals(name)) return "撤销队列操作";
+        if ("search_music_memory".equals(name)) return "检索音乐记忆";
+        if ("remember_music_preference".equals(name)) return "保存音乐偏好";
+        if ("update_music_memory".equals(name)) return "修改音乐记忆";
+        if ("forget_music_memory".equals(name)) return "删除音乐记忆";
+        if ("get_recent_actions".equals(name)) return "读取操作历史";
+        if ("undo_last_music_action".equals(name)) return "撤销音乐操作";
+        if ("get_sleep_timer".equals(name)) return "读取睡眠定时";
+        if ("set_sleep_timer".equals(name)) return "设置睡眠定时";
+        if ("get_listening_mode".equals(name)) return "读取听歌模式";
+        if ("set_listening_mode".equals(name)) return "切换听歌模式";
         if ("play_music".equals(name)) return "寻找并播放";
         if ("get_now_playing".equals(name)) return "读取正在播放";
         if ("playback_control".equals(name)) return "控制播放器";
@@ -1104,6 +1115,6 @@ public final class AgentPanel extends FrameLayout {
         if ("add_to_queue".equals(name)) return "加入接下来播放";
         if ("edit_play_queue".equals(name)) return "编辑播放队列";
         if ("play_playlist".equals(name)) return "切换并播放歌单";
-        return name == null || name.isEmpty() ? "工具" : name;
+        return "音乐工具";
     }
 }
