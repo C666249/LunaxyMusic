@@ -506,7 +506,7 @@ public final class AgentToolRegistry {
         prepared.remove();
     }
 
-    enum ChoiceKind { TRACK, ANCHOR, POSITION, PLAYLIST }
+    enum ChoiceKind { TRACK, ANCHOR, POSITION, SHORT_POSITION, PLAYLIST }
 
     /** Binds a target before any write-ahead record is made. Options never come from a
      * provider message; only their captions leave this layer. The same snapshots are
@@ -524,6 +524,10 @@ public final class AgentToolRegistry {
         private final AnchorChoice anchor;
         Destination(String tool,JSONObject args,ChoiceKind kind,String title,boolean dependsOnQueue,
                     String selector,List<ImportedPlaylist> lists,AnchorChoice anchor)throws Exception{
+            this(tool,args,kind,title,dependsOnQueue,selector,lists,anchor,-1);
+        }
+        Destination(String tool,JSONObject args,ChoiceKind kind,String title,boolean dependsOnQueue,
+                    String selector,List<ImportedPlaylist> lists,AnchorChoice anchor,int pending)throws Exception{
             this.tool=tool; this.original=new JSONObject(args.toString()); this.kind=kind; this.title=title;
             this.queue=dependsOnQueue&&lastQueueRecordings!=null?new ArrayList<>(lastQueueRecordings):null;
             this.cursor=lastReadCursor;this.mode=lastReadMode;
@@ -533,6 +537,9 @@ public final class AgentToolRegistry {
                 if(cursor<0||cursor>=queue.size())throw new IllegalArgumentException("没有可核对的播放位置，未改变播放状态");
                 if(mode==0)options.put(new JSONObject().put("value","next").put("label","下一首 · 紧接当前曲目"));
                 options.put(new JSONObject().put("value","end").put("label",mode==0?"队尾 · 放在列表最后":"队尾 · 保持现有播放模式"));
+            }else if(kind==ChoiceKind.SHORT_POSITION){
+                options.put(new JSONObject().put("value","next").put("label",pending==0?"下一首 · 也是队尾":"下一首 · 紧接当前曲目"));
+                if(pending>0)options.put(new JSONObject().put("value","end").put("label","队尾 · 成为待播第 "+(pending+1)+" 首"));
             }else if(kind==ChoiceKind.PLAYLIST){
                 for(int i=0;i<lists.size();i++){
                     ImportedPlaylist p=lists.get(i);
@@ -569,7 +576,7 @@ public final class AgentToolRegistry {
         }
         JSONObject resolve(int row)throws Exception{
             if(kind!=null&&(row<0||row>=options.length()))throw new IllegalArgumentException("选择不在本轮候选范围内");
-            if(kind==ChoiceKind.POSITION){
+            if(kind==ChoiceKind.POSITION||kind==ChoiceKind.SHORT_POSITION){
                 // Drop ALL provider positional defaults. A chosen tail must not be
                 // silently overridden by a provider's guessed index or anchor.
                 return new JSONObject().put("song_refs",original.getJSONArray("song_refs"))
@@ -578,6 +585,14 @@ public final class AgentToolRegistry {
             JSONObject resolved=new JSONObject(original.toString());
             if(lists!=null)resolved.put("playlist",lists.get(kind==null?0:row).id);
             return resolved;
+        }
+        JSONObject expectedShortPosition(JSONObject args,int row)throws Exception{
+            if(kind!=ChoiceKind.SHORT_POSITION||!current())
+                throw new IllegalArgumentException("队列或播放位置已变化，旧选项未执行");
+            String position=options.getJSONObject(row).getString("value");
+            if(!canonicalArguments(args).equals(canonicalArguments(resolve(row))))
+                throw new IllegalArgumentException("确认选项与计划不一致");
+            return expectedWrite(tool,args,position);
         }
         JSONObject expectedAnchor(int row)throws Exception{
             return expectedConfirmedQueueAnchor(original,options.getJSONObject(row),musicGoal,anchor.snapshot);
@@ -660,6 +675,13 @@ public final class AgentToolRegistry {
         for(Song song:selected)if(before.get(lastReadCursor).key().equals(song.key()))
             throw new IllegalArgumentException("不能把当前曲目加到待播位置");
         AgentQueuePlacement.Intent want=AgentQueuePlacement.interpret(musicGoal,titles(before));
+        if(want.kind==AgentQueuePlacement.Kind.UPCOMING&&lastReadMode==0){
+            int pending=unselectedUpcoming(before,selected,lastReadCursor);
+            if(want.number>pending+1){
+                String where="待播第 "+want.number+" 首放不下：当前曲目后仅有 "+pending+" 首其他待播，选择新的位置";
+                return new Destination(tool,args,ChoiceKind.SHORT_POSITION,where,true,null,null,null,pending);
+            }
+        }
         if(want.kind==AgentQueuePlacement.Kind.UNSPECIFIED)
             return new Destination(tool,args,ChoiceKind.POSITION,"选择加入队列的位置",true,null,null,null);
         if(want.kind==AgentQueuePlacement.Kind.NAMED_AFTER||want.kind==AgentQueuePlacement.Kind.NAMED_BEFORE){
@@ -671,6 +693,12 @@ public final class AgentToolRegistry {
             }
         }
         return new Destination(tool,args,null,"",true,null,null,null);
+    }
+    private static int unselectedUpcoming(List<Song> queue,List<Song> selected,int cursor){
+        java.util.Set<String> selectedKeys=new java.util.HashSet<>(queueKeys(selected));
+        int pending=0;
+        for(int i=cursor+1;i<queue.size();i++)if(!selectedKeys.contains(queue.get(i).key()))pending++;
+        return pending;
     }
     private static List<Integer> matchingAnchors(List<Song> before,AgentQueuePlacement.Intent want){
         List<Integer> matches=new ArrayList<>(),qualified=new ArrayList<>();
@@ -709,14 +737,16 @@ public final class AgentToolRegistry {
     }
 
     /** Prepare once: a subsequent execute uses precisely the selected recordings and target. */
-    JSONObject expectedWrite(String name,JSONObject args) throws Exception {
+    JSONObject expectedWrite(String name,JSONObject args) throws Exception {return expectedWrite(name,args,null);}
+    private JSONObject expectedWrite(String name,JSONObject args,String approvedShortPosition) throws Exception {
         prepared.remove();
         if(!managedEdit(name,args))return new JSONObject();
         String signature=name+":"+canonicalArguments(args);
         try{
             String error=validateArguments(tools.get(name).parameters,args);
             if(error!=null)throw new IllegalArgumentException(error);
-            AgentUndoJournal.Plan p=prepare(name,args);
+            AgentUndoJournal.Plan p=approvedShortPosition==null?prepare(name,args):
+                    prepareQueue(name,args,null,approvedShortPosition);
             JSONObject expected=p.expected();
             prepared.set(new Prepared(signature,p,null));
             return expected;
@@ -911,6 +941,9 @@ public final class AgentToolRegistry {
 
     private AgentUndoJournal.Plan prepareQueue(String tool,JSONObject args) throws Exception {return prepareQueue(tool,args,null);}
     private AgentUndoJournal.Plan prepareQueue(String tool,JSONObject args,Integer choiceIndex) throws Exception {
+        return prepareQueue(tool,args,choiceIndex,null);
+    }
+    private AgentUndoJournal.Plan prepareQueue(String tool,JSONObject args,Integer choiceIndex,String approvedShortPosition) throws Exception {
         List<Song> before=env.agentQueueSnapshot();
         JSONObject playback=env.agentPlaybackState();int cursor=playback.optInt("queue_index",-1);
         AgentUndoJournal.Plan p=new AgentUndoJournal.Plan(tool,before,cursor,null);
@@ -965,6 +998,20 @@ public final class AgentToolRegistry {
             throw new IllegalArgumentException("来源曲目与用户指定的队列序号不一致，未修改");
         int slot=-1,upcoming=0,finalNumber=0;
         String position=args.optString("position","next").toLowerCase(Locale.ROOT);
+        if(approvedShortPosition!=null){
+            // Only a consumed native choice can reach this branch. A model argument never
+            // authorizes replacing an explicit ordinal, even if the queue is too short.
+            if(!"add_to_queue".equals(tool)||cursor<0||cursor>=before.size()||cursor!=lastReadCursor||
+                    playback.optInt("play_mode",0)!=0||want.kind!=AgentQueuePlacement.Kind.UPCOMING||
+                    want.number<=unselectedUpcoming(before,selected,cursor)+1||
+                    !approvedShortPosition.equals(position)||(!"next".equals(position)&&!"end".equals(position)))
+                throw new IllegalArgumentException("待播条件已变化，未执行旧选项");
+            p.receipt.put("original_upcoming_number",want.number).put("changed_by_choice",true);
+            // Tail is also a relative location here: preserve both playhead and order.
+            want=new AgentQueuePlacement.Intent("next".equals(position)?AgentQueuePlacement.Kind.NEXT:
+                    AgentQueuePlacement.Kind.UPCOMING,"next".equals(position)?1:
+                    unselectedUpcoming(before,selected,cursor)+1,"","");
+        }
         // Only use model placement when no destination was independently identified. A default
         // "next"/"end" never overrides an explicit destination in the current user's turn.
         switch(want.kind){

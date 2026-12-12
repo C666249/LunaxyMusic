@@ -29,11 +29,11 @@ import org.json.JSONObject;
 /** Test APK only. Launch on newly provisioned emulator with -e isolated_emulator 1;
  * no provider credentials, no live catalog, no edits to user data or release code. */
 public final class V154ChoiceInstrumentation extends Instrumentation {
-    MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices,verifyReportedLanguage;
+    MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices,verifyReportedLanguage,verifyShortQueue;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -198,6 +198,34 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 waitUntil(()->read(panel,"choicePanel") instanceof View view&&view.getHeight()>0&&options(view).getCount()==2);
                 check(playlistWrites==oldPlaylistWrites,"exact two-song phrasing reaches the native target picker before any write");
                 click("取消");waitForDone();
+            }
+            if(verifyShortQueue){
+                Song requested=new Song("wy","short-target","别问很可怕","J. Sheon","演示","",110000);
+                Song current=new Song("wy","short-current","正在播放","甲","演示","",110000);
+                Song remaining=new Song("wy","short-pending","唯一待播","乙","演示","",110000);
+                ui(()->{queue.clear();queue.addAll(List.of(requested,current,remaining));cursor=1;return null;});
+                int unchanged=queueWrites;
+                ask("把《别问很可怕》排在接下来要播的第三个位置，当前这首别动。");
+                waitForChoice();
+                ui(()->{
+                    View card=(View)read(panel,"choicePanel");
+                    check(options(card).getCount()==2&&optionByPrefix(card,"下一首")>=0&&optionByPrefix(card,"队尾")>=0,
+                            "short queue renders two actual placement alternatives");
+                    check(queueWrites==unchanged&&queue.equals(List.of(requested,current,remaining))&&queue.get(cursor)==current&&!imeOpen(),
+                            "out-of-range ordinal changes neither queue nor playhead before consent");
+                    return null;
+                });
+                screenshot("v157-short-queue.png");
+                click("取消");waitForDone();check(queueWrites==unchanged,"cancelling short queue choice leaves it unchanged");
+                ask("把《别问很可怕》排在接下来要播的第三个位置，当前这首别动。");
+                waitForChoice();
+                int tail=ui(()->optionByPrefix((View)read(panel,"choicePanel"),"队尾"));
+                pickOption(tail);click("确认选择");waitForDone();
+                ui(()->{
+                    check(queueWrites==unchanged+1&&queue.equals(List.of(current,remaining,requested))&&queue.get(cursor)==current,
+                        "short queue selection writes exact approved tail once, current song unchanged");
+                    return null;
+                });
             }
             result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);
         }catch(Throwable error){result.putString("failure",android.util.Log.getStackTraceString(error));result.putString("checks",report.toString());finish(Activity.RESULT_CANCELED,result);}

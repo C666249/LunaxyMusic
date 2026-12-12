@@ -889,7 +889,9 @@ public final class AgentRuntime {
             tools.choiceGuard(()->ticket==generation.get()&&(stamp==null||stamp.current()));
             try{
                 if(mutation){
-                    JSONObject expected=anchor?target.expectedAnchor(row):expected(name,args);
+                    JSONObject expected=anchor?target.expectedAnchor(row):
+                            target!=null&&target.kind==AgentToolRegistry.ChoiceKind.SHORT_POSITION?
+                            target.expectedShortPosition(args,row):expected(name,args);
                     if(AgentSelection.SAVE.equals(name)&&task.selection!=null)
                         expected.put("favorite_keys",task.selection.keys());
                     checkActive();
@@ -1037,6 +1039,7 @@ public final class AgentRuntime {
             detail+=" · 队列第 "+start+(start==end?"":" 至 "+end)+" 首";
             if(r.has("first_upcoming_number"))detail+="（距当前曲目 "+r.optInt("first_upcoming_number")+" 首）";
         }
+        if(r.optBoolean("changed_by_choice"))detail+=" · 按你的重新选择（原待播第 "+r.optInt("original_upcoming_number")+" 首不可用）";
         if(r.has("added_count"))detail+=" · 新增 "+r.optInt("added_count",0)+" 首";
         if(r.has("removed_count"))detail+=" · 移除 "+r.optInt("removed_count",0)+" 首";
         if(r.has("action"))detail+=" · "+r.optString("action","");
