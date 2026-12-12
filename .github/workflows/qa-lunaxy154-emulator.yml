@@ -27,6 +27,8 @@ jobs:
           sudo chmod a+rw /dev/kvm
           sdkmanager 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'system-images;android-36;default;x86_64'
           echo no | avdmanager create avd --name LunaxyQa --package 'system-images;android-36;default;x86_64'
+          # Maven Central canonical host returned 429 on a clean runner. Same Central artifacts via its Google mirror.
+          sed -i 's#mavenCentral()#maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }#' settings.gradle.kts
           gradle --no-daemon :app:assembleDebug
       - name: Real UI and playback instrumentation
         run: |
