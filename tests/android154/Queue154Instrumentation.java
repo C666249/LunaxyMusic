@@ -39,6 +39,7 @@ public final class Queue154Instrumentation extends Instrumentation {
             initial.add(track("D",ART+" 2"));
             ck(disk.save(initial,2,1200,180000,true),"fixture queue not persisted");
             library.setFavoriteOrder(List.of(track("X",ART),track("Y",ART)));
+            ctx.getSharedPreferences("lunaxy_onboarding",Context.MODE_PRIVATE).edit().putBoolean("first_run_guide_v1_done",true).commit();
             Intent intent=new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity=(MainActivity)startActivitySync(intent);
             long deadline=SystemClock.elapsedRealtime()+45000;
