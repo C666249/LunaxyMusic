@@ -68,6 +68,39 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         pick(4,3);check("completed".equals(status)&&env.playlistWrites==1,"corrected pick not committed");
         System.out.println("PASS 156 catalog collision → explicit recording; count mismatch is inert and offers fresh correction");
     }
+    void shortOrdinal()throws Exception{
+        String goal="把《别问很可怕》排在接下来要播的第三个位置，当前这首别动。";
+        env.playing=env.queue.get(3);
+        Song primary=new Song("wy","primary",TITLE,"J. Sheon","","",190000L);
+        env.discoveries.add(primary);
+        env.discoveries.add(new Song("qq","other",TITLE,"乙","","",190000L));
+        List<Song> original=new ArrayList<>(env.queue);
+        turn(goal);
+        check(choice!=null&&choice.labels.size()==2&&env.writes==0,"choose exact recording first");
+        pick(0);
+        check("waiting_confirmation".equals(status)&&choice!=null&&choice.title.contains("仅有 1 首")
+            &&choice.labels.get(1).contains("待播第 2 首")&&env.queue.equals(original)&&env.writes==0,
+            "short queue silently substituted or lacked honest alternatives");
+        pick((int[])null);
+        check("cancelled".equals(status)&&env.queue.equals(original)&&env.writes==0,"cancel wrote");
+        turn(goal);pick(0);
+        AgentRuntime.ChoiceForm old=choice;
+        pick(1);
+        check("completed".equals(status)&&env.queue.get(5).key().equals(primary.key())&&env.playing==original.get(3)
+            &&env.queue.subList(0,5).equals(original)&&env.writes==1&&env.playbackChanges==0
+            &&answer.contains("距当前曲目 2 首")&&answer.contains("重新选择"),"approved tail differs from genuine readback");
+        rt.choose(old,new int[]{0},this).get(10,TimeUnit.SECONDS);
+        check("rejected".equals(status)&&env.writes==1,"replayed shorter choice wrote again");
+        env.playing=env.queue.get(env.queue.size()-1);
+        env.discoveries.clear();env.discoveries.add(FakeMusicEnv.song("晴天"));
+        turn("把《晴天》排在接下来要播的第三个位置，当前这首别动。");
+        check(choice!=null&&choice.labels.size()==1&&choice.title.contains("仅有 0 首")&&env.writes==1,"duplicated coincident next/tail");
+        AgentRuntime.ChoiceForm stale=choice;
+        env.playing=env.queue.get(3);
+        pick(0);
+        check(env.writes==1&&!rt.ownsChoice(stale)&&!"completed".equals(status),"stale alternative wrote after playhead move");
+        System.out.println("PASS 157 exact short-queue phone phrase → song choice → explicit position or cancel; readback, stale and repeated selections");
+    }
     void guard()throws Exception{
         for(String claim:new String[]{"已删除‘夜晚 R&B’歌单。","已删除。还有别的吗？","**已删除**","✅ 已帮你全部删除。","删除成功。",PROMISE,"我已完成设置","DONE"}){
             turn("刚才怎么样",text(claim));
@@ -116,12 +149,12 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         turn(multi,text("{}"),call(AgentTask.QUEUE,new JSONObject()),call("edit_play_queue",new JSONObject().put("action","move").put("from",1).put("to",2)),text("已经全部处理好了"));
         check("completed".equals(status)&&env.writes==3&&env.timer==1_800_000L&&trace.equals(List.of(AgentTask.QUEUE,"edit_play_queue",AgentTask.TIMER)),"remaining timer not verified");
         turn("帮我把一首歌加入播放队列",text(PROMISE),text(PROMISE),text(PROMISE));
-        check(AgentModelClient.requests.size()==3&&trace.isEmpty()&&!"completed".equals(status)&&env.writes==3,"no progress budget");
+        check(AgentModelClient.requests.size()==2&&trace.isEmpty()&&!"completed".equals(status)&&env.writes==3,"no progress budget");
         System.out.println("PASS 156 deterministic missing-step recovery, provider timeout before mutation, remaining timer only, bounded unbound requests");
     }
     interface Replay{void run(AgentPlanner156 t)throws Exception;}
     public static void main(String[] args)throws Exception {
-        for(Replay scenario:List.<Replay>of(AgentPlanner156::catalog,AgentPlanner156::disambiguate,AgentPlanner156::guard,AgentPlanner156::consent,AgentPlanner156::recovery)){
+        for(Replay scenario:List.<Replay>of(AgentPlanner156::catalog,AgentPlanner156::disambiguate,AgentPlanner156::shortOrdinal,AgentPlanner156::guard,AgentPlanner156::consent,AgentPlanner156::recovery)){
             AgentPlanner156 t=new AgentPlanner156();try{scenario.run(t);}finally{t.rt.shutdown();}
         }
     }

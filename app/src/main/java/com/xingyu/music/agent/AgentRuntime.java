@@ -87,7 +87,15 @@ public final class AgentRuntime {
     private static final class ModelFrame {
         final JSONArray turn;
         JSONArray calls;
-        int round,repairs,stalls,total,index,progress,networkRetries;
+        final java.util.Map<String,JSONObject> offered=new java.util.HashMap<>();
+        int round,repairs,stalls,total,index,progress,networkRetries,requestBase;
+        void offer(JSONArray definitions)throws Exception{
+            offered.clear();
+            for(int i=0;i<definitions.length();i++){
+                JSONObject tool=definitions.getJSONObject(i).getJSONObject("function");
+                offered.put(tool.getString("name"),tool.getJSONObject("parameters"));
+            }
+        }
         final java.util.Set<String> seenReads=new java.util.HashSet<>();
         boolean summarize,usefulRead;
         String fallback,previousStall;
@@ -381,12 +389,7 @@ public final class AgentRuntime {
             try {
                 requireKey(provider);
                 if (listener != null) listener.onStatus("正在测试 " + provider.name() + " 连接");
-                JSONArray probe = new JSONArray();
-                probe.put(new JSONObject().put("role", "system").put("content", "这是连接测试。只回复：连接成功。不要调用工具。"));
-                probe.put(new JSONObject().put("role", "user").put("content", "ping"));
-                JSONObject response = requestFinal(probe, provider);
-                JSONArray choices = response.optJSONArray("choices");
-                if (choices == null || choices.length() == 0) throw new Exception("模型没有返回 choices");
+                new AgentModelClient().probe(provider, FINAL_READ_MS);
                 if (listener != null) listener.onAssistant("连接成功");
             } catch (Throwable e) {
                 if (listener != null) listener.onError(errorText(e));
@@ -404,6 +407,7 @@ public final class AgentRuntime {
                 while(history.length()>1)history.remove(1);
             }
             workingProvider=new ProviderStamp(provider);
+            client.beginTurn(this::checkActive);
             task=new AgentTask(input,previous==null?displayed:null,previous!=null&&previous.getJSONObject("in_flight").has("favorites"));
             if(task.selection==null){displayed=null;lastFavoriteKeys=null;}
             tools.beginMusicTurn(input);
@@ -444,6 +448,7 @@ public final class AgentRuntime {
             }
             turn.put(new JSONObject().put("role","user").put("content",input));
             frame=new ModelFrame(turn);
+            frame.requestBase=client.requests();
             runModel(task,listener,provider,frame);
         } catch(Exception error) {
             if(error instanceof InterruptedException || Thread.currentThread().isInterrupted()){
@@ -481,6 +486,11 @@ public final class AgentRuntime {
                 JSONArray defs=task.definitions(tools.openAiDefinitions());
                 f.turn.put(0,new JSONObject().put("role","system").put("content",
                         task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
+                // Freeze the capability snapshot *before* sending. A prior read in
+                // this same response cannot retroactively advertise a write tool.
+                f.offer(f.summarize?new JSONArray():defs);
+                client.allowRetry(!f.summarize && task.receipts.isEmpty() && !task.hasUncertain()
+                        && f.networkRetries==0 && f.repairs==0);
                 JSONObject reply;
                 try{reply=firstMessage(f.summarize||defs.length()==0?requestFinal(f.turn,provider):requestWithTools(f.turn,provider,defs));}
                 catch(SocketTimeoutException timeout){
@@ -517,7 +527,10 @@ public final class AgentRuntime {
                         task.state.put("answered",true);
                         end(task,listener,readable);return;
                     }
-                    if(!f.summarize&&f.repairs<2&&defs.length()>0&&!task.hasUncertain()
+                    // Zero calls cannot advance an unfinished write, whatever wording
+                    // the provider chose. Do not depend on a list of success phrases.
+                    boolean emptyClaim=task.hasWrites()&&!task.complete();
+                    if(!f.summarize&&f.repairs<(emptyClaim?1:2)&&defs.length()>0&&!task.hasUncertain()
                             &&(!task.complete()||falseClaim||readable==null)){
                         if(task.boundQueueMove()&&f.total+2<=MAX_TOTAL_TOOL_CALLS){
                             // A promise is not progress. When the complete goal is
@@ -539,8 +552,11 @@ public final class AgentRuntime {
                             // argument. Do not wait for a third promise.
                             finishSelection(task,listener);return;
                         }
+                        // B1: no new evidence and only claims: two physical requests
+                        // including a transport retry. Real progress renews this window.
+                        if(emptyClaim&&client.requests()-f.requestBase>=2){end(task,listener,nativeAnswer(task));return;}
                         f.repairs++;f.round++;
-                        if(listener!=null)listener.onStatus("未收到执行回执，重新核对待办步骤 · "+f.repairs+"/2");
+                        if(listener!=null)listener.onStatus("未收到执行回执，重新核对待办步骤 · "+f.repairs+(emptyClaim?"/1":"/2"));
                         f.turn.put(new JSONObject().put("role","assistant").put("content",content));
                         f.turn.put(new JSONObject().put("role","user").put("content",
                                 "根据当前任务检查剩余目标。只对仍有权限、从未派发的步骤调用工具。缺少对象就说明，不可扩大要求。"+task.brief()));
@@ -555,8 +571,12 @@ public final class AgentRuntime {
                 }
                 validateCallEnvelope(calls);
                 if((f.total+=calls.length())>MAX_TOTAL_TOOL_CALLS)throw new IllegalStateException("已达到本轮工具执行上限");
-                f.turn.put(new JSONObject().put("role","assistant").put("content",content.isEmpty()?JSONObject.NULL:content)
-                        .put("tool_calls",calls));
+                JSONObject assistant=new JSONObject().put("role","assistant").put("content",
+                        reply.isNull("content")?JSONObject.NULL:reply.getString("content")).put("tool_calls",calls);
+                // Only the pinned DeepSeek wire retains this field. ModelFrame is
+                // transient and never part of the history, progress or checkpoint.
+                if(!reply.isNull("reasoning_content"))assistant.put("reasoning_content",reply.getString("reasoning_content"));
+                f.turn.put(assistant);
                 f.calls=calls;f.index=0;f.progress=task.verified.size();f.usefulRead=false;
             }
             while(f.index<f.calls.length()){
@@ -574,7 +594,8 @@ public final class AgentRuntime {
             }
             if(task.awaiting){end(task,listener,nativeAnswer(task));return;}
             boolean advanced=f.progress<task.verified.size();
-            if(advanced)f.repairs=0; // renewed only by a genuinely new verified stage
+            if(advanced)f.repairs=0;
+            if(advanced||f.usefulRead)f.requestBase=client.requests();
             f.stalls=!advanced&&!f.usefulRead?f.stalls+1:0;
             String stalled=f.stalls==0?null:f.batchKey();
             boolean repeated=stalled!=null&&stalled.equals(f.previousStall);
@@ -739,13 +760,19 @@ public final class AgentRuntime {
             JSONArray messages=new JSONArray().put(new JSONObject().put("role","system").put("content",
                     systemPrompt()+"仅从本次真实列表按用户指定顺序选择歌曲，不扩充数量："+rows))
                     .put(new JSONObject().put("role","user").put("content",task.goal));
-            JSONObject reply=firstMessage(requestWithTools(messages,provider,task.definitions(tools.openAiDefinitions())));
+            JSONArray scope=task.definitions(tools.openAiDefinitions());
+            JSONObject reply=firstMessage(requestWithTools(messages,provider,scope));
             checkActive();
             JSONArray calls=reply.optJSONArray("tool_calls");
             if(calls!=null&&calls.length()>0){
                 validateCallEnvelope(calls);
                 if(calls.length()!=1){task.awaiting=true;end(task,listener,"工具请求与选曲数量不符，没有写入。");return;}
                 JSONObject fn=calls.getJSONObject(0).getJSONObject("function");
+                // This one-shot selector also receives only its advertised tools.
+                boolean exposed=false;
+                for(int i=0;i<scope.length();i++)if(fn.getString("name").equals(
+                        scope.getJSONObject(i).getJSONObject("function").getString("name"))){exposed=true;break;}
+                if(!exposed){task.awaiting=true;end(task,listener,"选曲工具超出本轮范围，没有写入。");return;}
                 dispatch(task,fn.getString("name"),fn.optString("arguments",""),listener,false);
                 finishSelection(task,listener);return;
             }
@@ -864,8 +891,11 @@ public final class AgentRuntime {
             if(tokener.nextClean()!=0)throw new IllegalArgumentException();
         }catch(Exception e){args=new JSONObject();malformed=true;}
         boolean mutation=AgentToolRegistry.isMutation(name,args);
-        boolean blocked=terminal||malformed||!task.permitted(name,args)||!sideEffectAllowed(name,task.goal);
-        String reason=blocked?(malformed?"工具参数不是有效 JSON":"所请求的工具不在当前步骤范围内，未执行"):task.checkTarget(name,args);
+        JSONObject offered=frame==null?null:frame.offered.get(name);
+        boolean hidden=frame!=null&&offered==null;
+        String invalid=offered==null?null:AgentToolRegistry.validateArguments(offered,args);
+        boolean blocked=terminal||malformed||hidden||invalid!=null||!task.permitted(name,args)||!sideEffectAllowed(name,task.goal);
+        String reason=blocked?(malformed?"工具参数不是有效 JSON":invalid!=null?invalid:"所请求的工具不在当前步骤范围内，未执行"):task.checkTarget(name,args);
         AgentToolRegistry.Destination target=approved;
         if(mutation&&reason.isEmpty()&&target==null){
             boolean fromQueue=task.selection!=null?task.selection.source==AgentSelection.Source.QUEUE:
@@ -878,6 +908,8 @@ public final class AgentRuntime {
         if(!reason.isEmpty()){
             result=new JSONObject().put("success",false).put("status","not_executed").put("error",reason)
                     .put("out_of_scope",blocked);
+            if(hidden)result.put("code","tool_not_offered").put("available",new JSONArray(frame.offered.keySet()));
+            else if(invalid!=null)result.put("code","invalid_parameter").put("schema",offered);
         }else if(offer){
             result=new JSONObject().put("success",false).put("status","waiting_confirmation")
                     .put("choice_kind",target.kind.name()).put("candidate_count",target.options.length());
@@ -889,7 +921,9 @@ public final class AgentRuntime {
             tools.choiceGuard(()->ticket==generation.get()&&(stamp==null||stamp.current()));
             try{
                 if(mutation){
-                    JSONObject expected=anchor?target.expectedAnchor(row):expected(name,args);
+                    JSONObject expected=anchor?target.expectedAnchor(row):
+                            target!=null&&target.kind==AgentToolRegistry.ChoiceKind.SHORT_POSITION?
+                            target.expectedShortPosition(args,row):expected(name,args);
                     if(AgentSelection.SAVE.equals(name)&&task.selection!=null)
                         expected.put("favorite_keys",task.selection.keys());
                     checkActive();
@@ -920,8 +954,11 @@ public final class AgentRuntime {
         java.util.HashSet<String> ids = new java.util.HashSet<>();
         for (int i = 0; i < calls.length(); i++) {
             JSONObject call = calls.getJSONObject(i);
-            String id = call.getString("id");
-            if (id.trim().isEmpty() || !ids.add(id) || call.getJSONObject("function").getString("name").trim().isEmpty()) {
+            JSONObject fn=call.getJSONObject("function");
+            if (!(call.opt("id") instanceof String id) || id.trim().isEmpty() || !ids.add(id)
+                    || !"function".equals(call.opt("type"))
+                    || !(fn.opt("name") instanceof String name) || name.trim().isEmpty()
+                    || !(fn.opt("arguments") instanceof String args) || args.trim().isEmpty()) {
                 throw new IllegalStateException("模型返回了不完整或重复的工具调用");
             }
         }
@@ -943,10 +980,12 @@ public final class AgentRuntime {
 
     private JSONObject firstMessage(JSONObject response) throws Exception {
         JSONArray choices = response == null ? null : response.optJSONArray("choices");
-        if (choices == null || choices.length() == 0) throw new Exception("模型没有返回 choices");
+        if (choices == null || choices.length()!=1 || !response.isNull("error")) throw new Exception("模型响应格式不完整");
         JSONObject choice = choices.optJSONObject(0);
         JSONObject message = choice == null ? null : choice.optJSONObject("message");
-        if(message==null)throw new Exception("模型响应格式不完整");
+        if(message==null||choice.isNull("finish_reason")||choice.optString("finish_reason","").trim().isEmpty()
+                ||!message.isNull("role")&&!"assistant".equals(message.opt("role"))
+                ||!message.isNull("function_call"))throw new Exception("模型响应格式不完整");
         if(!message.isNull("content")&&!(message.opt("content") instanceof String))throw new IllegalStateException("模型正文格式无效");
         JSONArray calls=message.optJSONArray("tool_calls");
         if(!message.isNull("tool_calls")&&calls==null)throw new IllegalStateException("工具调用格式无效");
@@ -1037,6 +1076,7 @@ public final class AgentRuntime {
             detail+=" · 队列第 "+start+(start==end?"":" 至 "+end)+" 首";
             if(r.has("first_upcoming_number"))detail+="（距当前曲目 "+r.optInt("first_upcoming_number")+" 首）";
         }
+        if(r.optBoolean("changed_by_choice"))detail+=" · 按你的重新选择（原待播第 "+r.optInt("original_upcoming_number")+" 首不可用）";
         if(r.has("added_count"))detail+=" · 新增 "+r.optInt("added_count",0)+" 首";
         if(r.has("removed_count"))detail+=" · 移除 "+r.optInt("removed_count",0)+" 首";
         if(r.has("action"))detail+=" · "+r.optString("action","");
