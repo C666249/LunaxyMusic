@@ -497,6 +497,10 @@ public final class AgentRuntime {
                     String readable=readableReply(content);
                     boolean falseClaim=AgentEvidence.claimsAction(readable);
                     if(task.required.isEmpty()){
+                        if(AgentEvidence.challengesAction(task.goal)){
+                            task.markReadFailure();
+                            end(task,listener,"没有可核对的执行回执，无法确认上次操作。本轮没有做更改。");return;
+                        }
                         AgentTask interpreted=task.interpretation(content);
                         if(interpreted!=null){
                             if(interpreted.recallOnly()){
@@ -530,7 +534,7 @@ public final class AgentRuntime {
                             }
                             end(task,listener,nativeAnswer(task));return;
                         }
-                        if(onlyTimer(task)&&f.total<MAX_TOTAL_TOOL_CALLS&&task.permitted(AgentTask.TIMER,new JSONObject())){
+                        if(onlyTimer(task)&&AgentEvidence.explicitTimerTail(task.goal)&&f.total<MAX_TOTAL_TOOL_CALLS&&task.permitted(AgentTask.TIMER,new JSONObject())){
                             // A complete, validated minute value needs no guessed
                             // argument. Do not wait for a third promise.
                             finishSelection(task,listener);return;
@@ -576,7 +580,7 @@ public final class AgentRuntime {
             boolean repeated=stalled!=null&&stalled.equals(f.previousStall);
             f.previousStall=stalled;
             if(repeated||f.stalls>=3){
-                if(onlyTimer(task)&&f.total<MAX_TOTAL_TOOL_CALLS&&task.permitted(AgentTask.TIMER,new JSONObject()))finishSelection(task,listener);
+                if(onlyTimer(task)&&AgentEvidence.explicitTimerTail(task.goal)&&f.total<MAX_TOTAL_TOOL_CALLS&&task.permitted(AgentTask.TIMER,new JSONObject()))finishSelection(task,listener);
                 else end(task,listener,nativeAnswer(task));
                 return;
             }
@@ -654,6 +658,10 @@ public final class AgentRuntime {
             }
             pick.titleFromQueue=inQueue;
             if(!inQueue){
+                if(pick.existingOnly){
+                    task.awaiting=true;task.state.put("resumable",false);
+                    end(task,listener,"在当前可核对的队列中没有找到这首歌。没有把移动改成添加。");return;
+                }
                 if(pick.userChose())rows=pick.approvedRows();
                 else {
                     String title=pick.titles.iterator().next();

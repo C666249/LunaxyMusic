@@ -50,7 +50,7 @@ final class AgentSelection {
     final String reason;
     final Display previous;
     final Set<String> titles=new LinkedHashSet<>();
-    boolean picker, multiple, freshRecommendations, withTimer, byTitle, titleFromQueue;
+    boolean picker, multiple, freshRecommendations, withTimer, byTitle, titleFromQueue, existingOnly;
     int exactPickCount;
     private String playlist="",artistHint="";
     boolean routing(){return op==Operation.PLACE||op==Operation.TO_PLAYLIST;}
@@ -144,7 +144,7 @@ final class AgentSelection {
     // a negative, explanatory or multi-goal utterance as a positive command.
     private static final Pattern PLACE_TITLE=Pattern.compile(
             "^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)?《([^《》]{1,120})》(这首歌|这首|这首曲子)?"
-            +"(?:排|放|加|插|移|挪)(?:在|到|入|进|至)(?:接下来(?:(?:要|会|将|准备)?(?:播放|播|听|放))?|待播(?:队列|列表)?|下|播放队列|队列)?"
+            +"(排|放|加|插|移|挪)(?:在|到|入|进|至)(?:接下来(?:(?:要|会|将|准备)?(?:播放|播|听|放))?|待播(?:队列|列表)?|下|播放队列|队列)?"
             +"(?:的)?第(?:[0-9]{1,6}|[零〇一二两三四五六七八九十百千]{1,8})(?:首|个(?:位置)?|位(?:置)?|曲|项)(?:歌|歌曲)?"
             +"(?:[,。;]?(?:(?:当前|现在)(?:这首|曲目|这首歌)(?:别动|不要动|不变|照常播放)|(?:别|不要|不用)切歌))?[。!]?$");
     private static AgentSelection namedPlacement(String raw){
@@ -157,6 +157,7 @@ final class AgentSelection {
             return ask("需要确认是从当前曲目往后数，还是从队列第一首开始数。");
         AgentSelection pick=new AgentSelection(Operation.PLACE,Source.RESULTS,0,1,null,"");
         pick.byTitle=true;pick.titles.add(name.group(1));
+        pick.existingOnly="移".equals(name.group(3))||"挪".equals(name.group(3));
         return pick;
     }
     boolean containsTitle(JSONArray rows)throws Exception{

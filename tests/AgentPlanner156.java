@@ -69,10 +69,20 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         System.out.println("PASS 156 catalog collision → explicit recording; count mismatch is inert and offers fresh correction");
     }
     void guard()throws Exception{
-        for(String claim:new String[]{"**已删除**","✅ 已帮你全部删除。","删除成功。",PROMISE,"我已完成设置","DONE"}){
+        for(String claim:new String[]{"已删除‘夜晚 R&B’歌单。","已删除。还有别的吗？","**已删除**","✅ 已帮你全部删除。","删除成功。",PROMISE,"我已完成设置","DONE"}){
             turn("刚才怎么样",text(claim));
             check("failed".equals(status)&&!answer.equals(claim)&&trace.isEmpty(),"zero-tool claim");
         }
+        turn("你确定吗，没删除掉啊",text("已删除‘夜晚 R&B’歌单。"));
+        check("failed".equals(status)&&!answer.contains("已删除")&&trace.isEmpty(),"disputed deletion leaked");
+        for(String goal:List.of("我不想设置30分钟后暂停","请问30分钟后暂停可以吗？","我没说要设置30分钟后暂停","如果我设置30分钟后暂停会怎么样？")){
+            turn(goal,text(PROMISE),text(PROMISE),text(PROMISE));
+            check(trace.isEmpty()&&env.timer==0&&env.playbackChanges==0&&!"completed".equals(status),"unauthorized timer: "+goal);
+        }
+        turn("我不想设置30分钟后暂停",call(AgentTask.TIMER,new JSONObject().put("minutes",30)));
+        check(env.timer==0&&!"completed".equals(status),"model injected timer after refusal");
+        turn("把《X》移到队列第三首");
+        check(trace.equals(List.of(AgentTask.QUEUE))&&env.writes==0&&!"completed".equals(status),"move became insert");
         turn("聊聊天",text("你好，今天过得怎么样？"));
         check("answered".equals(status)&&trace.isEmpty()&&answer.startsWith("你好"),"normal chat");
         turn("查看上次任务");check("answered".equals(status)&&trace.isEmpty(),"no-tool report");

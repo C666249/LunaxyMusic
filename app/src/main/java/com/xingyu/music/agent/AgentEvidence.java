@@ -49,6 +49,20 @@ final class AgentEvidence {
     static boolean blocked(String q){
         return any(q,"不要操作","不许操作","不做任何操作","只解释","仅解释","假如","假设","举例说明","怎么使用","怎么操作","如何使用","为什么","不要执行","不用执行","不用修改","禁止修改","别修改");
     }
+    // A time expression can be part of a question, refusal or correction.
+    // It is neither an alarm request nor permission to pause immediately.
+    static boolean positiveTimer(String raw){
+        String q=java.text.Normalizer.normalize(intentText(raw),java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        if(blocked(q)||any(q,"?","吗","请问","是否","能否","如果","怎么","如何","举例","比如","只是想了解",
+                "没说","没有说","没让","没有让","没叫","没有叫","没要求","没有要求","没打算","不是要","不想","不希望","别再"))return false;
+        return !q.matches("(?s).*(?:不要|不需要|不用|别|不许|不能|不可以|无需|禁止|不打算|不是让|不准|不必|不设置|先不)[^,。;]{0,18}(?:分钟|小时|定时|暂停|停止播放).*");
+    }
+    static boolean explicitTimerTail(String raw){
+        if(!positiveTimer(raw))return false;
+        String s=java.text.Normalizer.normalize(intentText(raw),java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        return s.matches("(?:.*(?:[,。;]|然后|接着|并且|再|并))?(?:请|麻烦)?(?:帮我|给我)?(?:设置|设定|设)?"
+                +"(?:[0-9]{1,3}|[零〇一二两三四五六七八九十百]{1,6})分钟后(?:暂停|停止播放)[。!]?");
+    }
     static Set<String> required(String raw){
         String s=raw==null?"":intentText(raw).toLowerCase(Locale.ROOT).trim();
         Set<String> out=new LinkedHashSet<>();
@@ -64,7 +78,7 @@ final class AgentEvidence {
         if(queueIntent(s)&&!any(s,"怎么","如何","为什么")){
             out.add("queue");
             if(any(s,"并播放","然后播放","立即播放","直接播放"))out.add("play");
-            if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后"))out.add("timer");
+            if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后")&&positiveTimer(s))out.add("timer");
             if(any(s,"创建歌单","新建歌单","加入歌单","添加到歌单"))out.add("playlist");
             return out;
         }
@@ -84,7 +98,14 @@ final class AgentEvidence {
         if(any(withoutPlaylistTransfer(s),"加入","添加","加进","插入","移到","移动","调整","编辑","删除","移除","去掉","撤销")
                 &&any(s,"队列","接下来播放","待播","下一首后","下一首前"))out.add("queue");
         if(s.contains("歌单")&&any(s,"创建","新建","加入","添加","加进","写进","移除","去掉","删除","改名","重命名","重排","排序"))out.add("playlist");
-        if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后")){out.add("timer");if(!any(s,"现在播放","先播放","并播放"))out.remove("control");}
+        if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后")){
+            boolean positive=positiveTimer(s);
+            if(positive)out.add("timer");
+            if(!any(s,"现在播放","先播放","并播放")){
+                out.remove("control");
+                if(!positive&&s.contains("停止播放"))out.remove("play");
+            }
+        }
         if(out.contains("playlist")&&!any(s.replace("播放队列","").replace("播放列表","").replace("停止播放",""),
                 "播放","帮我放","想听","切到","放首"))out.remove("play");
         if(any(s,"沉浸模式","常规模式","沉浸听歌")&&any(s,"切换","开启","打开","关闭","设为","改为"))out.add("mode");
@@ -106,17 +127,27 @@ final class AgentEvidence {
             default -> "";
         };
     }
+    private static final java.util.regex.Pattern CLAIM=java.util.regex.Pattern.compile(
+            "(?:已(?:经)?|刚刚?|确实|成功)(?:帮你|为你|帮您|为您|都|全部|成功|顺利|完成)?"
+            +"(?:删除|删掉|移除|创建|新建|添加|加入|调整|切换|切歌|播放|暂停|保存|收藏|移动|更新|重命名|清空|设置|撤销|处理|执行|搞定|完成|安排|清除|取消|修改|排在|放在|排到|放到|插入|记住|忘记)");
+    static boolean challengesAction(String q){
+        String s=intentText(q);
+        return any(s,"你确定","真的","没","未","成功了","失败","明明","到底","根本","是否已经","了吗")
+                &&any(s,"删","移除","清空","改名","放进","加入","添加","设置","移动","调整","撤销","保存","执行");
+    }
     static boolean claimsAction(String s){
         if(s==null)return false;
         s=s.replaceAll("[\\s*#_`~]","");
-        return s.matches("(?is).*(?:我(?:这就|马上|会|来|正在|现在就|立刻|稍后)|马上|正在为你|这就为你|准备为你)(?:给你|帮你|为您|为你|继续|去)?(?:处理|安排|放到|加入|添加|调整|设置|保存|移除|删除|执行|播放|切换|收藏|移动|核对|查看|读取|搜索|查询).*")
+        // Do not require the claim to consume the rest of the response:
+        // a final Chinese full stop, citation or next sentence is not evidence.
+        return CLAIM.matcher(s).find()||s.matches("(?is).*(?:我(?:这就|马上|会|来|正在|现在就|立刻|稍后)|马上|正在为你|这就为你|准备为你)(?:给你|帮你|为您|为你|继续|去)?(?:处理|安排|放到|加入|添加|调整|设置|保存|移除|删除|执行|播放|切换|收藏|移动|核对|查看|读取|搜索|查询).*")
                 ||s.matches("(?is).*(?:请稍等|稍等片刻|已安排|已处理|已执行|已经搞定|全部完成|操作成功|已撤销|已清除|已改名|已调整|已经完成|已完成|已移至|已放在|已排在|已挪到|已记住|已忘记|已取消|删掉了|已成功|删除成功|已搞定|已更改|已更新|安排好了|安排妥当).*")
                 ||s.matches("(?is).*(?:删除|调整|更改|加入|排好|取消|添加|移除|移动|保存|写入|修改|撤销|设置|播放|暂停|记住|完成)(?:了|完毕|成功|好了|完成).*")
                 ||s.matches("(?is).*(?:i(?:'ve|have|will|am)(?:added|removed|deleted|set|queued|saved|playing|done)|^(?:done|completed|搞定|完成了|好了)[。!！.]?$).*")
                 ||s.matches("(?s).*(?:已(?:经|为你|帮你|成功|全部|都)?[^。！？\\n]{0,18}(?:收藏|存入|保存|标红心|点亮红心)|(?:收藏|保存|加到收藏|加入收藏)(?:了|成功|完成|好啦|好了|完毕)|已在收藏).*")
                 ||s.matches("(?s).*(?:让我|我来|我先|我会|我马上|我现在|正在)(?:帮你|给你)?(?:检查|核对|查询|查看|确认|读取|添加|收藏)[^。！？\\n]{0,30}(?:收藏|列表|歌曲|队列)[。！.]*$")
                 ||s.matches("(?s).*(?:已经|已为你|已帮你|已成功|成功|已开始|已完成)[^。！？\\n]{0,12}(?:播放|放歌|放上|切换|切歌|暂停|创建|新建|添加|加入|删除|移除|设置|调整|保存|撤销).*")
-                ||s.matches("(?s).*(?:已播放|已暂停|已切换|已创建|已添加|已设置|已删除|已加入|已移除|正在为你播放|正在播放)[^。！？\\n]*")
+                ||s.matches("(?s).*(?:正在为你播放|正在播放).*")
                 ||s.matches("(?s).*(?:播放|切歌|暂停|创建歌单|添加歌曲|设置定时)[^。！？\\n]{0,12}(?:成功|完成|好了).*");
     }
     static boolean permits(String tool,String action,String input){
