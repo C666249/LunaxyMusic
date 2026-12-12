@@ -26,14 +26,33 @@ jobs:
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
           sdkmanager 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'system-images;android-36;default;x86_64'
-          echo no | avdmanager create avd --name LunaxyQa --package 'system-images;android-36;default;x86_64'
           # Maven Central canonical host returned 429 on a clean runner. Same Central artifacts via its Google mirror.
           sed -i 's#mavenCentral()#maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }#' settings.gradle.kts
           gradle --no-daemon :app:assembleDebug
       - name: Real UI and playback instrumentation
         run: |
           set -euo pipefail
-          "$ANDROID_HOME/emulator/emulator" -avd LunaxyQa -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -port 5554 > emulator.log 2>&1 &
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/lunaxy-avd"
+          mkdir -p "$ANDROID_AVD_HOME/lunaxyqa.avd"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$ANDROID_AVD_HOME/lunaxyqa.avd" > "$ANDROID_AVD_HOME/lunaxyqa.ini"
+          cat > "$ANDROID_AVD_HOME/lunaxyqa.avd/config.ini" <<'AVD'
+          AvdId=lunaxyqa
+          avd.ini.displayname=Lunaxy acceptance
+          abi.type=x86_64
+          hw.cpu.arch=x86_64
+          hw.cpu.ncore=2
+          hw.ramSize=3072
+          hw.lcd.width=720
+          hw.lcd.height=1600
+          hw.lcd.density=320
+          hw.keyboard=yes
+          image.sysdir.1=system-images/android-36/default/x86_64/
+          tag.id=default
+          disk.dataPartition.size=4G
+          AVD
+          test -f "$ANDROID_HOME/system-images/android-36/default/x86_64/system.img"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx lunaxyqa
+          "$ANDROID_HOME/emulator/emulator" -avd lunaxyqa -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -port 5554 > emulator.log 2>&1 &
           trap 'kill "$!" 2>/dev/null || true' EXIT
           timeout 120 adb -s emulator-5554 wait-for-device
           for i in $(seq 1 150); do
