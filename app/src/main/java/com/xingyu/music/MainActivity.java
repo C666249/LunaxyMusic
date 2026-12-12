@@ -224,9 +224,28 @@ public final class MainActivity extends Activity implements PlaybackService.List
         ++globalWakeGeneration;
         if (globalWakeFuture != null) globalWakeFuture.cancel(true);
         globalWakeFuture = null;
-        if (globalWakePending) agentPendingTurns = Math.max(0, agentPendingTurns - 1);
+        if (globalWakePending) {
+            agentPendingTurns = Math.max(0, agentPendingTurns - 1);
+            if (agentPanel != null && agentSessionLoaded) {
+                agentPanel.setTaskOutcome("cancelled");
+                agentPanel.appendAssistant("语音任务已停止。未收到回执的步骤需要核对。");
+                agentPanel.setIdleStatus(agentIdleLabel("cancelled"));
+            }
+        }
         globalWakePending = false;
         updateAgentConversationList();
+    }
+
+    private static String agentIdleLabel(String outcome) {
+        return switch (outcome) {
+            case "completed" -> "已核验 · 可继续提问";
+            case "waiting_confirmation" -> "等待选择 · 查看回执";
+            case "partial" -> "部分完成 · 查看回执";
+            case "unverified" -> "结果尚未核验 · 查看回执";
+            case "failed", "rejected", "not_executed" -> "任务未完成 · 查看回执";
+            case "cancelled", "interrupted" -> "任务已停止";
+            default -> "可继续提问";
+        };
     }
 
     private boolean submitGlobalWakeCommand(String query, AgentRuntime.Listener observer) {
@@ -245,6 +264,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         globalWakePending = true;
         updateAgentConversationList();
         AgentRuntime.Listener forward = new AgentRuntime.Listener() {
+            private String outcome = "";
             private boolean valid() { return globalWakePending && globalWakeGeneration == token; }
             private void finish(boolean success, String value) {
                 main.post(() -> {
@@ -256,7 +276,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                         agentConversations.addTurn(conversation, "assistant", value);
                         if (agentPanel != null && agentSessionLoaded) {
                             agentPanel.appendAssistant(value);
-                            agentPanel.setIdleStatus("完成 · 继续问我也可以");
+                            agentPanel.setIdleStatus(agentIdleLabel(outcome));
                         }
                     } else if (agentPanel != null && agentSessionLoaded) {
                         agentPanel.showError(value);
@@ -288,8 +308,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if (agentPanel != null && agentSessionLoaded) agentPanel.finishTool(name, ok, value);
                 if (observer != null) observer.onToolResult(name, ok, value);
             }); }
+            @Override public void onTaskProgress(String stepsJson) { main.post(() -> {
+                if (!valid()) return;
+                if (agentPanel != null && agentSessionLoaded) agentPanel.setTaskProgress(stepsJson);
+                if (observer != null) observer.onTaskProgress(stepsJson);
+            }); }
             @Override public void onTaskOutcome(String status) { main.post(() -> {
                 if (!valid()) return;
+                outcome = status;
                 if (agentPanel != null && agentSessionLoaded) agentPanel.setTaskOutcome(status);
                 if (observer != null) observer.onTaskOutcome(status);
             }); }
@@ -2300,20 +2326,23 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (agentPanel != null) agentPanel.beginExecution();
         final String[] pendingConsentTool = {""};
         AgentRuntime.Listener listener=new AgentRuntime.Listener() {
+            private String outcome = "";
+            private boolean currentConversation() { return turnConversationId.equals(activeAgentConversationId); }
             @Override public void onChoice(AgentRuntime.ChoiceForm next){main.post(()->{
                 if(agentPanel!=null&&turnConversationId.equals(activeAgentConversationId)&&agentRuntime.ownsChoice(next)){
-                    agentPanel.setIdleStatus("等待选择 · 尚未执行");
+                    agentPanel.setIdleStatus("等待选择 · 查看回执");
                     agentPanel.showChoice(next,(picked,label)->{
                         if(turnConversationId.equals(activeAgentConversationId))sendAgentMessage(label,true,next,picked);
                     });
                 }
             });}
-            @Override public void onStatus(String label) { main.post(() -> { if (agentPanel != null) agentPanel.setStatus(label); }); }
+            @Override public void onStatus(String label) { main.post(() -> { if (agentPanel != null && currentConversation()) agentPanel.setStatus(label); }); }
             @Override public void onToolStart(String toolName, String argsPreview) {
-                main.post(() -> { if (agentPanel != null) agentPanel.beginTool(toolName, argsPreview); });
+                main.post(() -> { if (agentPanel != null && currentConversation()) agentPanel.beginTool(toolName, argsPreview); });
             }
             @Override public void onToolResult(String toolName, boolean success, String preview) {
                 main.post(() -> {
+                    if (!currentConversation()) return;
                     if (agentPanel != null) agentPanel.finishTool(toolName, success, preview);
                     if (!success && isAgentConsentDenial(toolName, preview)) {
                         pendingConsentTool[0] = toolName;
@@ -2322,9 +2351,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 });
             }
             @Override public void onTrace(String title, String summary, String detail, boolean done) {
-                main.post(() -> { if (agentPanel != null) agentPanel.appendTrace(title, summary, detail, done); });
+                main.post(() -> { if (agentPanel != null && currentConversation()) agentPanel.appendTrace(title, summary, detail, done); });
             }
+            @Override public void onTaskProgress(String stepsJson) { main.post(() -> {
+                if (agentPanel != null && turnConversationId.equals(activeAgentConversationId)) {
+                    agentPanel.setTaskProgress(stepsJson);
+                }
+            }); }
             @Override public void onTaskOutcome(String status) { main.post(() -> {
+                outcome = status;
                 if (agentPanel != null && turnConversationId.equals(activeAgentConversationId)) {
                     agentPanel.setTaskOutcome(status);
                 }
@@ -2336,7 +2371,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if (agentPanel != null && turnConversationId.equals(activeAgentConversationId)) {
                     agentPanel.appendAssistant(text);
                     if (!pendingConsentTool[0].isEmpty()) agentPanel.markPermissionPromptReady();
-                    agentPanel.setIdleStatus("完成 · 继续问我也可以");
+                    agentPanel.setIdleStatus(agentIdleLabel(outcome));
                 }
             }); }
             @Override public void onError(String message) { main.post(() -> {

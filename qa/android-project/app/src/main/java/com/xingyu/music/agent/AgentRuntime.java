@@ -24,6 +24,8 @@ public final class AgentRuntime {
         void onToolStart(String toolName, String argsPreview);
         void onToolResult(String toolName, boolean success, String preview);
         default void onTaskOutcome(String status) { }
+        /** Only native step labels and verified execution state; no arguments or model text. */
+        default void onTaskProgress(String stepsJson) { }
         default void onChoice(ChoiceForm form) { }
         void onAssistant(String text);
         void onError(String message);
@@ -48,7 +50,9 @@ public final class AgentRuntime {
         public final String title;
         public final java.util.List<String> labels;
         public final boolean multiple;
-        private ChoiceForm(String title,java.util.List<String> labels,boolean multiple){
+        public final int expectedCount;
+        private ChoiceForm(String title,java.util.List<String> labels,boolean multiple,int expectedCount){
+            this.expectedCount=expectedCount;
             this.title=title; this.labels=java.util.Collections.unmodifiableList(labels); this.multiple=multiple;
         }
     }
@@ -83,9 +87,18 @@ public final class AgentRuntime {
     private static final class ModelFrame {
         final JSONArray turn;
         JSONArray calls;
-        int round,repairs,stalls,total,index,progress;
+        int round,repairs,stalls,total,index,progress,networkRetries;
+        final java.util.Set<String> seenReads=new java.util.HashSet<>();
         boolean summarize,usefulRead;
-        String fallback;
+        String fallback,previousStall;
+        String batchKey()throws Exception{
+            StringBuilder key=new StringBuilder();
+            for(int i=0;i<calls.length();i++){
+                JSONObject fn=calls.getJSONObject(i).getJSONObject("function");
+                key.append(fn.optString("name")).append(':').append(fn.optString("arguments")).append(';');
+            }
+            return key.toString();
+        }
         ModelFrame(JSONArray turn){this.turn=turn;}
         void accept(AgentTask task,JSONObject result)throws Exception{
             JSONObject call=calls.getJSONObject(index);
@@ -93,7 +106,9 @@ public final class AgentRuntime {
             if(result.optBoolean("success",false)){
                 String candidate=fallbackFromTool(name,result);
                 if(candidate!=null)fallback=candidate;
-                usefulRead|=!AgentToolRegistry.isMutation(name,new JSONObject())&&!task.required.isEmpty();
+                String args=call.getJSONObject("function").optString("arguments","{}");
+                usefulRead|=!AgentToolRegistry.isMutation(name,new JSONObject())&&!task.required.isEmpty()
+                        &&seenReads.add(name+"|"+args);
             }
             turn.put(new JSONObject().put("role","tool").put("tool_call_id",call.getString("id"))
                     .put("content",compactToolResult(result.toString())));
@@ -123,7 +138,8 @@ public final class AgentRuntime {
                                 +(album.isEmpty()?"":" · "+album));
             }
             if(labels.isEmpty())throw new IllegalArgumentException("没有可供选择的有效目标");
-            form=new ChoiceForm(title,labels,multi);
+            int required=multi&&task.selection!=null?task.selection.exactPickCount:multi?0:1;
+            form=new ChoiceForm(title+(multi&&required>0?" · 请选择 "+required+" 首":""),labels,multi,required);
         }
     }
     private final java.util.concurrent.atomic.AtomicLong generation=new java.util.concurrent.atomic.AtomicLong();
@@ -207,6 +223,10 @@ public final class AgentRuntime {
                     }
                     return;
                 }
+                if(form.multiple&&form.expectedCount>0&&selected.length!=form.expectedCount){
+                    offerChoice(new PendingChoice(task,"选择要加入的歌曲",true,p.options,p.rows,null,null,workingGeneration),listener);
+                    return;
+                }
                 if(selected.length==0||selected.length>(form.multiple?20:1))throw new IllegalArgumentException("选择数量无效");
                 java.util.HashSet<Integer> unique=new java.util.HashSet<>();
                 for(int row:selected)if(row<0||row>=p.options.length()||!unique.add(row))throw new IllegalArgumentException("选项无效或重复");
@@ -219,6 +239,14 @@ public final class AgentRuntime {
                 AgentConfigStore.Provider provider=config.snapshot();
                 if(workingProvider==null||!workingProvider.matches(provider))
                     throw new IllegalArgumentException("模型账户或配置已变化，未向新服务发送旧任务");
+                if(task.state.optBoolean("proposed")){
+                    // The signed-in listener clicked the one native proposal.
+                    // Resolve a fresh queue and catalog; no model ID is accepted.
+                    task.state.remove("proposed");
+                    tools.beginMusicTurn(task.goal);
+                    localState.checkpoint(task.state);progress(task,listener);
+                    selectionTurn(task,listener,provider,false);return;
+                }
                 if(p.kind==AgentToolRegistry.ChoiceKind.TRACK){
                     int[] ordinals=new int[selected.length];
                     for(int i=0;i<selected.length;i++)ordinals[i]=p.options.getJSONObject(selected[i]).getInt("track_number")-1;
@@ -302,8 +330,14 @@ public final class AgentRuntime {
 
     /** These choices need native queue reads, never a model request for a guessed target. */
     public static boolean nativeQueueChoice(String goal){
-        AgentSelection s=AgentSelection.parse(goal,null);
-        return s!=null&&s.source==AgentSelection.Source.QUEUE&&(s.picker||s.titles.size()==1||s.routing());
+        if(goal==null)return false;
+        String clean=goal.trim();
+        if(clean.equals("查看上次任务")||clean.equals("查看任务进度")||isResume(clean))return true;
+        AgentSelection s=AgentSelection.parse(clean,null);
+        return s!=null&&(s.byTitle||s.source==AgentSelection.Source.QUEUE&&(s.picker||s.titles.size()==1||s.routing()));
+    }
+    private static boolean isResume(String clean){
+        return clean.matches("(?:请|帮我)?(?:继续|恢复)(?:上次|上一个|刚才)(?:未完成的|的)?任务[。！!]?");
     }
 
     public void shutdown() { generation.incrementAndGet();pendingChoice=null;executor.shutdownNow(); }
@@ -325,14 +359,14 @@ public final class AgentRuntime {
             if(clean.equals("查看上次任务")||clean.equals("查看任务进度")){
                 JSONObject saved=localState.pending();
                 if(saved==null)saved=localState.object("task");
-                if(listener!=null)listener.onTaskOutcome("completed");
+                if(listener!=null)listener.onTaskOutcome("answered");
                 finishAnswer(clean,saved.length()==0?"没有已保存的任务记录。":"最近任务："+saved.optString("goal")+"\n状态："+saved.optString("phase")+"\n已收到工具回执："+saved.optInt("calls")+" 项",listener);
                 return;
             }
-            if(clean.matches("(?:请|帮我)?(?:继续|恢复)(?:上次|上一个|刚才)(?:未完成的|的)?任务[。！!]?")){
+            if(isResume(clean)){
                 JSONObject saved=localState.pending();
                 if(saved==null||saved.optString("goal","").isEmpty()){
-                    if(listener!=null)listener.onTaskOutcome("completed");
+                    if(listener!=null)listener.onTaskOutcome("answered");
                     finishAnswer(clean,"没有可安全恢复的新任务。",listener);return;
                 }
                 runTurn(saved.optString("goal"),listener,provider,saved);return;
@@ -383,6 +417,7 @@ public final class AgentRuntime {
             }
             localState.checkpoint(task.state);
             if(listener!=null)listener.onStatus("正在分析本轮目标");
+            progress(task,listener);
             if(task.recallOnly()||task.fixedMemoryWrite()){
                 memoryTurn(task,listener);return;
             }
@@ -398,6 +433,7 @@ public final class AgentRuntime {
                 try{task.propose(firstMessage(requestFinal(plan,provider)).optString("content",""));}
                 catch(InterruptedException e){throw e;}
                 catch(Exception unsupported){task.state.put("planner","native_fallback");}
+                progress(task,listener);
                 localState.checkpoint(task.state);
             }
             JSONArray turn=new JSONArray().put(new JSONObject().put("role","system").put("content",systemPrompt()));
@@ -420,7 +456,7 @@ public final class AgentRuntime {
                 status=task.outcome();
                 if(task.complete()&&!task.required.isEmpty())answer=frame==null||frame.fallback==null||task.hasWrites()?nativeAnswer(task):frame.fallback;
                 else if(!task.verified.isEmpty()||task.hasUncertain())answer=nativeAnswer(task)+"\n"+answer;
-                if("completed".equals(status)&&task.required.isEmpty())status="failed";
+                try{progress(task,listener);}catch(Exception ignored){}
                 try{localState.checkpoint(task.state.put("phase","completed".equals(status)?"done":status));}
                 catch(Exception save){status="unverified";answer+="\n任务断点保存失败，请先核对实际状态。";}
             }
@@ -443,17 +479,64 @@ public final class AgentRuntime {
                 f.summarize=f.round==MAX_TOOL_ROUNDS||!task.required.isEmpty()&&task.complete();
                 if(task.hasWrites()&&(task.complete()||f.summarize)){end(task,listener,nativeAnswer(task));return;}
                 JSONArray defs=task.definitions(tools.openAiDefinitions());
-                f.turn.put(0,new JSONObject().put("role","system").put("content",systemPrompt()+"\n"+task.brief()));
-                JSONObject reply=firstMessage(f.summarize||defs.length()==0?requestFinal(f.turn,provider):requestWithTools(f.turn,provider,defs));
+                f.turn.put(0,new JSONObject().put("role","system").put("content",
+                        task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
+                JSONObject reply;
+                try{reply=firstMessage(f.summarize||defs.length()==0?requestFinal(f.turn,provider):requestWithTools(f.turn,provider,defs));}
+                catch(SocketTimeoutException timeout){
+                    // A provider timeout is retryable only before any side-effect.
+                    if(f.summarize||task.required.isEmpty()||!task.receipts.isEmpty()||task.hasUncertain()||f.networkRetries>=1)throw timeout;
+                    f.networkRetries++;f.round++;
+                    if(listener!=null)listener.onStatus("模型响应超时，正在重试未派发的步骤");
+                    continue;
+                }
                 checkActive();
                 String content=reply.isNull("content")?"":reply.optString("content","").trim();
                 JSONArray calls=reply.optJSONArray("tool_calls");
                 if(calls==null||calls.length()==0){
                     String readable=readableReply(content);
                     boolean falseClaim=AgentEvidence.claimsAction(readable);
+                    if(task.required.isEmpty()){
+                        AgentTask interpreted=task.interpretation(content);
+                        if(interpreted!=null){
+                            if(interpreted.recallOnly()){
+                                progress(interpreted,listener);memoryTurn(interpreted,listener);return;
+                            }
+                            JSONArray choices=new JSONArray().put(new JSONObject().put("label",interpreted.goal));
+                            offerChoice(new PendingChoice(interpreted,"确认要调整的待播位置",false,choices,null,null,null,workingGeneration),listener);
+                            return;
+                        }
+                        if(falseClaim||readable==null){
+                            task.markReadFailure();
+                            end(task,listener,"没有取得这项操作的授权和执行证据，未执行。请说明要处理的歌曲或目标位置。");return;
+                        }
+                        task.state.put("answered",true);
+                        end(task,listener,readable);return;
+                    }
                     if(!f.summarize&&f.repairs<2&&defs.length()>0&&!task.hasUncertain()
                             &&(!task.complete()||falseClaim||readable==null)){
+                        if(task.boundQueueMove()&&f.total+2<=MAX_TOTAL_TOOL_CALLS){
+                            // A promise is not progress. When the complete goal is
+                            // bound locally, execute the exact missing stage via
+                            // the same preflight, journal and readback as a tool.
+                            if(listener!=null)listener.onStatus("模型没有派发操作，正在按原指令核对队列位置");
+                            if(!task.verified.contains(AgentTask.QUEUE_VIEW)){
+                                dispatch(task,AgentTask.QUEUE,"{}",listener,false);f.total++;
+                            }
+                            JSONObject args=task.boundQueueArgs();
+                            if(args!=null){
+                                dispatch(task,"add_to_queue",args.toString(),listener,false);f.total++;
+                                if(task.state.optBoolean("choice_pending"))return;
+                            }
+                            end(task,listener,nativeAnswer(task));return;
+                        }
+                        if(onlyTimer(task)&&f.total<MAX_TOTAL_TOOL_CALLS&&task.permitted(AgentTask.TIMER,new JSONObject())){
+                            // A complete, validated minute value needs no guessed
+                            // argument. Do not wait for a third promise.
+                            finishSelection(task,listener);return;
+                        }
                         f.repairs++;f.round++;
+                        if(listener!=null)listener.onStatus("未收到执行回执，重新核对待办步骤 · "+f.repairs+"/2");
                         f.turn.put(new JSONObject().put("role","assistant").put("content",content));
                         f.turn.put(new JSONObject().put("role","user").put("content",
                                 "根据当前任务检查剩余目标。只对仍有权限、从未派发的步骤调用工具。缺少对象就说明，不可扩大要求。"+task.brief()));
@@ -486,11 +569,25 @@ public final class AgentRuntime {
                 end(task,listener,nativeAnswer(task));return;
             }
             if(task.awaiting){end(task,listener,nativeAnswer(task));return;}
-            f.stalls=f.progress==task.verified.size()&&!f.usefulRead?f.stalls+1:0;
-            if(f.stalls>=2){end(task,listener,nativeAnswer(task));return;}
+            boolean advanced=f.progress<task.verified.size();
+            if(advanced)f.repairs=0; // renewed only by a genuinely new verified stage
+            f.stalls=!advanced&&!f.usefulRead?f.stalls+1:0;
+            String stalled=f.stalls==0?null:f.batchKey();
+            boolean repeated=stalled!=null&&stalled.equals(f.previousStall);
+            f.previousStall=stalled;
+            if(repeated||f.stalls>=3){
+                if(onlyTimer(task)&&f.total<MAX_TOTAL_TOOL_CALLS&&task.permitted(AgentTask.TIMER,new JSONObject()))finishSelection(task,listener);
+                else end(task,listener,nativeAnswer(task));
+                return;
+            }
             f.calls=null;f.round++;
         }
         end(task,listener,nativeAnswer(task));
+    }
+
+    private void progress(AgentTask task,Listener listener)throws Exception {
+        if(listener!=null&&workingGeneration==generation.get()&&!task.required.isEmpty())
+            listener.onTaskProgress(task.publicSteps().toString());
     }
 
     private void checkActive() throws InterruptedException {
@@ -508,6 +605,7 @@ public final class AgentRuntime {
             }
         }
         String status=task.outcome();
+        progress(task,listener);
         localState.checkpoint(task.state.put("phase","completed".equals(status)?"done":status));
         if(listener!=null)listener.onTaskOutcome(status);
         finishAnswer(task.state.optString("choice_reply",task.goal),answer,listener);
@@ -523,6 +621,8 @@ public final class AgentRuntime {
                     .append(task.state.optJSONObject("in_flight").has(k)?"已派发，尚未核验":"未完成");
         }
         if(task.state.has("reason"))out.append("\n").append(task.state.optString("reason"));
+        else if(!task.complete()&&!task.hasUncertain()&&!task.awaiting&&task.hasWrites()&&task.receipts.isEmpty())
+            out.append("\n没有取得有效的执行指令，未更改任何状态。");
         return out.length()==0?"没有执行未获授权的操作。":out.toString().trim();
     }
     private void selectionTurn(AgentTask task,Listener listener,AgentConfigStore.Provider provider,boolean resuming)throws Exception{
@@ -543,7 +643,26 @@ public final class AgentRuntime {
             end(task,listener,prefix+view.render(got.getInt("total"),-1));return;
         }
         JSONArray rows;
-        if(pick.source==AgentSelection.Source.QUEUE||pick.source==AgentSelection.Source.CURRENT){
+        if(pick.byTitle){
+            JSONObject got=dispatch(task,AgentTask.QUEUE,"{}",listener,false);
+            if(!got.optBoolean("success")){end(task,listener,nativeAnswer(task));return;}
+            rows=got.getJSONArray("queue");
+            boolean inQueue=pick.containsTitle(rows);
+            if(pick.userChose()&&pick.titleFromQueue!=inQueue){
+                task.awaiting=true;task.state.put("resumable",false);
+                end(task,listener,"候选歌曲在队列中的状态已变化，请重新指定。旧选择没有执行。");return;
+            }
+            pick.titleFromQueue=inQueue;
+            if(!inQueue){
+                if(pick.userChose())rows=pick.approvedRows();
+                else {
+                    String title=pick.titles.iterator().next();
+                    JSONObject found=dispatch(task,AgentTask.LOOKUP,new JSONObject().put("query",title).put("limit",15).toString(),listener,false);
+                    if(!found.optBoolean("success")){end(task,listener,nativeAnswer(task));return;}
+                    rows=found.getJSONArray("tracks");
+                }
+            }
+        }else if(pick.source==AgentSelection.Source.QUEUE||pick.source==AgentSelection.Source.CURRENT){
             JSONObject got=dispatch(task,AgentTask.QUEUE,"{}",listener,false);
             if(!got.optBoolean("success")){end(task,listener,nativeAnswer(task));return;}
             rows=got.getJSONArray("queue");
@@ -579,6 +698,10 @@ public final class AgentRuntime {
         }else rows=pick.previous.rows;
         if(pick.staleQueue(rows)){refreshTracks(task,listener,rows);return;}
         JSONArray options=pick.options(rows);
+        if(!pick.userChose()&&pick.exactPickCount>options.length()){
+            task.awaiting=true;task.state.put("resumable",false);
+            end(task,listener,"可核对的候选只有 "+options.length()+" 首，不足 "+pick.exactPickCount+" 首。没有执行。");return;
+        }
         if(options.length()>0){offerTracks(task,listener,rows,options,false);return;}
         String refusal=pick.bind(rows);
         if(!refusal.isEmpty()){
@@ -599,7 +722,7 @@ public final class AgentRuntime {
         JSONObject args=pick.args();
         // Named multi-object requests can use provider reasoning. It may select only
         // the exact native identities explicitly named by the user; no ids from chat.
-        if(pick.op==AgentSelection.Operation.PLACE&&pick.source!=AgentSelection.Source.QUEUE){
+        if(pick.op==AgentSelection.Operation.PLACE&&pick.source!=AgentSelection.Source.QUEUE&&!pick.byTitle){
             if(!dispatch(task,AgentTask.QUEUE,"{}",listener,false).optBoolean("success")){
                 end(task,listener,nativeAnswer(task));return;
             }
@@ -643,6 +766,7 @@ public final class AgentRuntime {
         if(task.recallOnly()){
             JSONObject fixed=dispatch(task,AgentTask.TASTE,"{}",l,false);
             String q=AgentMusicMemory.topic(task.goal);
+            if(q.matches("(?:印象里|印象中|平时|平常|一般|通常|比较|哪类|哪种|爱|常|曲风|口味|怎样|偏爱|类)+"))q="";
             JSONObject result=dispatch(task,AgentTask.MEMORY,new JSONObject().put("query",q).put("limit",80).toString(),l,false);
             end(task,l,task.complete()?AgentMusicMemory.summary(q.isEmpty()?fixed:new JSONObject(),result):nativeAnswer(task));
             return;
@@ -709,6 +833,7 @@ public final class AgentRuntime {
                     .put("status",ok?"verified":"unconfirmed");
             if(!ok)result.put("error","无法证实原写入结果，不会重复执行");
             task.record(name,p.getJSONObject("args"),result,false);
+            progress(task,listener);
             task.receipts.add(actionReceipt(name,result));
             localState.checkpoint(task.state);
             if(listener!=null)listener.onToolResult(name,ok,result.toString());
@@ -761,13 +886,15 @@ public final class AgentRuntime {
                         expected.put("favorite_keys",task.selection.keys());
                     checkActive();
                     task.startWrite(name,args,expected,localState);
+                    progress(task,listener);
                 }
                 checkActive();
                 result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
-                if(!mutation&&result.optBoolean("success",false))result.put("verified",true);
+                if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
             }finally{tools.choiceGuard(null);}
         }
         task.record(name,args,result,blocked);
+        progress(task,listener);
         if(!blocked){
             if(mutation&&!offer&&!"not_executed".equals(result.optString("status")))task.receipts.add(actionReceipt(name,result));
             if(!offer&&!result.optBoolean("success",false))task.state.put("reason",preview(result.optString("error","执行失败"),240));
@@ -921,7 +1048,7 @@ public final class AgentRuntime {
                 String artist = track.optString("artist", "未知歌手");
                 out.append(i + 1).append(". **").append(title).append("** — ").append(artist).append('\n');
             }
-            out.append("\nAgnes 本轮整理回复没有及时返回，但已经完成的曲库/推荐结果没有丢失。");
+
             return out.toString();
         }
         if ("get_taste_profile".equals(name)) {
@@ -933,7 +1060,7 @@ public final class AgentRuntime {
                     JSONObject a = artists.optJSONObject(i);
                     if (a != null) out.append(i == 0 ? " " : "、").append(a.optString("artist", ""));
                 }
-                out.append("。Agnes 本轮整理回复超时，但画像数据已经保留，可以直接继续追问。 ");
+                out.append("。");
                 return out.toString();
             }
         }
@@ -946,7 +1073,7 @@ public final class AgentRuntime {
                     JSONObject item = results.optJSONObject(i);
                     if (item != null) out.append("- ").append(item.optString("title", "搜索结果")).append('\n');
                 }
-                out.append("\n模型本轮整理回复没有及时返回。");
+
                 return out.toString();
             }
         }
@@ -954,7 +1081,7 @@ public final class AgentRuntime {
         if (playlist != null && result.optBoolean("verified",false)) {
             String playlistName = playlist.optString("name", "歌单");
             int count = playlist.optInt("track_count", -1);
-            return count >= 0 ? "已完成歌单操作：**" + playlistName + "**，当前共 " + count + " 首。" : "已完成歌单操作：**" + playlistName + "**。";
+            return "当前歌单：**" + playlistName + "**" + (count>=0?"，共 "+count+" 首。":"。");
         }
         JSONArray queue = result.optJSONArray("queue");
         if(queue!=null){
@@ -971,7 +1098,7 @@ public final class AgentRuntime {
             return out.toString();
         }
         JSONObject playing = result.optJSONObject("playing");
-        if (playing != null && result.optBoolean("verified",false)) return "已开始播放 **" + playing.optString("title", "这首歌") + "** — " + playing.optString("artist", "") + "。";
+        if (playing != null && result.optBoolean("verified",false)) return "播放状态中的曲目：**" + playing.optString("title", "这首歌") + "** — " + playing.optString("artist", "") + "。";
         return null;
     }
 

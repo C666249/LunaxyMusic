@@ -19,6 +19,8 @@ enum AgentToolOutcome {
                 case "waiting_confirmation": case "confirmation_required": return WAITING;
                 case "failed": case "error": return FAILED;
             }
+            if (result.has("success") && !result.optBoolean("success", false)) return FAILED;
+            if (!result.has("success")) return success ? UNVERIFIED : FAILED;
             if (result.optBoolean("verified", false)) return success ? SUCCESS : FAILED;
             if (success && result.has("verified")) return UNVERIFIED;
         } catch (Exception ignored) { return success ? UNVERIFIED : FAILED; }

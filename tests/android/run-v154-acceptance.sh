@@ -64,7 +64,7 @@ timeout 300 "${adb[@]}" shell am instrument -w -r "$queuepkg/$queueclass" 2>&1 |
 # Only reset data belonging to the debug target just created by this script above.
 "${adb[@]}" shell pm clear com.xingyu.music
 "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-timeout 300 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e v155_motion "${LUNAXY_CHOICE_MOTION:-0}" -e v155_choices "${LUNAXY_UNIFIED_CHOICES:-0}" "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log" || true
+timeout 300 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e v155_motion "${LUNAXY_CHOICE_MOTION:-0}" -e v155_choices "${LUNAXY_UNIFIED_CHOICES:-0}" -e v156_language "${LUNAXY_156_LANGUAGE:-0}" "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log" || true
 for frame in idle selected; do
     "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v154-choice-$frame.png" > "$out/choice-$frame.png" || true
 done
@@ -82,4 +82,14 @@ if [[ "${LUNAXY_UNIFIED_CHOICES:-0}" == 1 ]]; then
     for fixture in playlist placement; do
         "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v155-choice-$fixture.png" > "$out/choice-$fixture.png" || true
     done
+fi
+
+
+if [[ "${LUNAXY_156_LANGUAGE:-0}" == 1 ]]; then
+    grep -F 'actual composer paraphrase changes third upcoming once' "$out/choice.log"
+    grep -F 'actual verified multi-goal receipt rendered' "$out/choice.log"
+    "${adb[@]}" exec-out run-as com.xingyu.music cat files/v156-task-receipt.png > "$out/task-receipt.png" || true
+    grep -F 'zero-tool defensive UI never shows task-complete green' "$out/choice.log"
+    grep -F 'two-song panel does not allow confirmation after only one pick' "$out/choice.log"
+    grep -F 'exact two-song phrasing reaches the native target picker' "$out/choice.log"
 fi

@@ -50,7 +50,8 @@ final class AgentSelection {
     final String reason;
     final Display previous;
     final Set<String> titles=new LinkedHashSet<>();
-    boolean picker, multiple, freshRecommendations, withTimer;
+    boolean picker, multiple, freshRecommendations, withTimer, byTitle, titleFromQueue;
+    int exactPickCount;
     private String playlist="",artistHint="";
     boolean routing(){return op==Operation.PLACE||op==Operation.TO_PLAYLIST;}
     JSONArray approvedRows(){return choiceSnapshot;}
@@ -95,8 +96,8 @@ final class AgentSelection {
     // A pointer to an already visible list is not a catalog query. Resolve source and
     // destination separately; neither the model nor a playlist title supplies a song id.
     private static final Pattern ROUTE=Pattern.compile(
-        "^(?:请|麻烦)?(?:帮我)?(?:把|将|从)?((?:当前|我的)?(?:播放)?(?:队列|列表)|刚推荐|上面|搜索结果|刚才推荐|刚刚推荐|推荐结果)(?:里|中|里面)?(?:的)?"
-        +"((?:让我|由我|我来)?(?:选择|选|挑)(?:一首|几首|多首|歌曲)|(?:第|前)(?:[0-9]+|[一二两三四五六七八九十百]+)首|《[^》]+》)(?:歌曲|歌)?"
+        "^(?:请|麻烦)?(?:帮我)?(?:让我|由我|我来)?(?:把|将|从)?((?:当前|我的)?(?:播放)?(?:队列|列表)|刚推荐|上面|搜索结果|刚才推荐|刚刚推荐|推荐结果)(?:里|中|里面)?(?:的)?"
+        +"((?:让我|由我|我来)?(?:选择|选|挑选|挑)(?:(?:[0-9]+|[一二两三四五六七八九十百]+)首|几首|多首|歌曲)|(?:第|前)(?:[0-9]+|[一二两三四五六七八九十百]+)首|《[^》]+》)(?:歌曲|歌)?"
         +"[,。;]?(?:添加到|加进|加入|加到|放到|放在|插入)(?:我的)?(歌单(?:《([^》]+)》)?|《([^》]+)》歌单|(?:播放)?队列|待播列表|下一首|队尾)[。!]?$");
     private static AgentSelection route(String s,Display prior){
         // Use the same read-only recommendation port and explicit picker as play/save.
@@ -125,15 +126,50 @@ final class AgentSelection {
                 local?Source.QUEUE:Source.RESULTS,first,count,local||fresh?null:prior,"");
         pick.freshRecommendations=fresh;
         if(which.startsWith("《"))pick.titles.add(which.substring(1,which.length()-1));
-        else if(!numbered){pick.picker=true;pick.multiple=any(which,"几首","多首","歌曲");}
+        else if(!numbered){
+            pick.picker=true;
+            Matcher exact=Pattern.compile("([0-9]+|[一二两三四五六七八九十百]+)首").matcher(which);
+            if(exact.find()){
+                pick.exactPickCount=number(exact.group(1));
+                if(pick.exactPickCount<=0||pick.exactPickCount>20)return ask("一次请选择 1 到 20 首歌曲。");
+            }
+            pick.multiple=pick.exactPickCount>1||any(which,"几首","多首","歌曲");
+        }
         if(toPlaylist)pick.playlist=m.group(4)!=null?m.group(4):m.group(5)!=null?m.group(5):"";
         return pick;
     }
 
+    // A fully specified, positive move/insert has no unresolved semantic slot.
+    // Resolve its object from the live queue first. Never execute a fragment of
+    // a negative, explanatory or multi-goal utterance as a positive command.
+    private static final Pattern PLACE_TITLE=Pattern.compile(
+            "^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)?《([^《》]{1,120})》(这首歌|这首|这首曲子)?"
+            +"(?:排|放|加|插|移|挪)(?:在|到|入|进|至)(?:接下来(?:(?:要|会|将|准备)?(?:播放|播|听|放))?|待播(?:队列|列表)?|下|播放队列|队列)?"
+            +"(?:的)?第(?:[0-9]{1,6}|[零〇一二两三四五六七八九十百千]{1,8})(?:首|个(?:位置)?|位(?:置)?|曲|项)(?:歌|歌曲)?"
+            +"(?:[,。;]?(?:(?:当前|现在)(?:这首|曲目|这首歌)(?:别动|不要动|不变|照常播放)|(?:别|不要|不用)切歌))?[。!]?$");
+    private static AgentSelection namedPlacement(String raw){
+        Matcher name=PLACE_TITLE.matcher(raw);
+        if(!name.matches())return null;
+        AgentQueuePlacement.Intent position;
+        try{position=AgentQueuePlacement.interpret(raw,java.util.Collections.emptyList());}
+        catch(IllegalArgumentException invalid){return ask("请核对待播序号，未更改队列。");}
+        if(position.kind!=AgentQueuePlacement.Kind.UPCOMING&&position.kind!=AgentQueuePlacement.Kind.FINAL)
+            return ask("需要确认是从当前曲目往后数，还是从队列第一首开始数。");
+        AgentSelection pick=new AgentSelection(Operation.PLACE,Source.RESULTS,0,1,null,"");
+        pick.byTitle=true;pick.titles.add(name.group(1));
+        return pick;
+    }
+    boolean containsTitle(JSONArray rows)throws Exception{
+        if(!byTitle||rows==null)return false;
+        for(int i=0;i<rows.length();i++)if(matches(titles.iterator().next(),rows.getJSONObject(i)))return true;
+        return false;
+    }
     private static AgentSelection parseSingle(String s,Display prior){
         String raw=s.replace('「','《').replace('」','》').replace('“','《').replace('”','》');
         s=AgentEvidence.intentText(raw);
         if(AgentEvidence.blocked(s)||any(s,"不要读取","别读取","不要调用","怎么用","如何使用"))return null;
+        AgentSelection namedPosition=namedPlacement(raw);
+        if(namedPosition!=null)return namedPosition;
         AgentSelection route=route(raw,prior);
         if(route!=null)return route;
         String verbs=s.replace("播放列表","").replace("播放队列","").replace("播放清单","").replace("正在播放","").replace("正在放","");
@@ -226,7 +262,7 @@ final class AgentSelection {
         return a.optString("key").equals(b.optString("key"))&&a.optString("song_ref").equals(b.optString("song_ref"));
     }
     boolean staleQueue(JSONArray rows)throws Exception{
-        if(source!=Source.QUEUE||choiceSnapshot==null)return false;
+        if((source!=Source.QUEUE&&!byTitle)||choiceSnapshot==null)return false;
         if(rows.length()!=choiceSnapshot.length())return true;
         for(int i=0;i<rows.length();i++)
             if(!sameRecording(rows.getJSONObject(i),choiceSnapshot.getJSONObject(i)))return true;
@@ -264,6 +300,7 @@ final class AgentSelection {
         // Do not mutate ref arrays already held by a verified receipt or a pending choice.
         refs=new JSONArray();keys=new JSONArray();
         if(chosen!=null){
+            if(exactPickCount>0&&chosen.length!=exactPickCount)return "歌曲数量与原请求不符，未执行。";
             if(rows.length()!=choiceSnapshot.length())return "列表长度已变化，本次选择已失效，没有执行。";
             for(int i=0;i<rows.length();i++)if(!sameRecording(rows.getJSONObject(i),choiceSnapshot.getJSONObject(i)))
                 return "列表顺序已变化，本次选择已失效，没有执行。";

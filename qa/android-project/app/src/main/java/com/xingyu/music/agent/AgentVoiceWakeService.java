@@ -414,6 +414,12 @@ public final class AgentVoiceWakeService extends Service implements RecognitionL
             @Override public void onToolResult(String name, boolean ok, String output) {
                 if (activeGlobal(token) && globalCard != null) globalCard.toolResult(name, ok, output);
             }
+            @Override public void onTaskProgress(String stepsJson) {
+                if (activeGlobal(token) && globalCard != null) globalCard.taskProgress(stepsJson);
+            }
+            @Override public void onTaskOutcome(String status) {
+                if (activeGlobal(token) && globalCard != null) globalCard.taskOutcome(status);
+            }
             @Override public void onAssistant(String answer) {
                 if (!activeGlobal(token)) return;
                 if (globalCard != null) {

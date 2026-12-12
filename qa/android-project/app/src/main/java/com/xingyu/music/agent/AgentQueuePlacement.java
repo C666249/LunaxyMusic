@@ -54,7 +54,7 @@ public final class AgentQueuePlacement {
     private static final String NUM="([0-9]{1,6}|[零〇一二两三四五六七八九十百千]{1,8})";
     private static final String UNIT="(?:首|个(?:位置)?|位(?:置)?|曲|项)";
     private static final java.util.regex.Pattern UPC=java.util.regex.Pattern.compile(
-        "(?:下(?:面的)?|待播(?:队列|列表)?(?:里|中|的)?|接下来(?:的)?|从(?:当前|这首)(?:歌曲|歌|曲目)?(?:往后数|向后数|起往后)|(?:当前|这首)(?:歌|曲目)?(?:之后|后面|后))(?:排在|排到|排|的)?第"+NUM+UNIT);
+        "(?:下(?:面的)?|待播(?:队列|列表)?(?:里|中|的)?|接下来(?:(?:要|会|将|准备)?(?:播放|播|听|放))?(?:的)?|从(?:当前|这首)(?:歌曲|歌|曲目)?(?:往后数|向后数|起往后)|(?:当前|这首)(?:歌|曲目)?(?:之后|后面|后))(?:排在|排到|排|的)?第"+NUM+UNIT);
     private static final java.util.regex.Pattern GAP=java.util.regex.Pattern.compile(
         "第"+NUM+UNIT+"(?:歌曲|歌)?(?:的)?(后面|后边|之后|后|前面|前边|之前|前)");
     private static final java.util.regex.Pattern FIN=java.util.regex.Pattern.compile(

@@ -1,0 +1,118 @@
+package com.xingyu.music.agent;
+
+import android.content.Context;
+import com.xingyu.music.model.Song;
+import org.json.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+
+/** The transport can be wrong, overconfident, or unavailable. Exercise the real
+ * scheduler/selection and receipt guards, not test substitutes for those classes. */
+public final class AgentPlanner156 implements AgentRuntime.Listener {
+    final Context context=new Context();
+    final FakeMusicEnv env=new FakeMusicEnv();
+    final AgentRuntime rt=new AgentRuntime(context,new AgentConfigStore(),new AgentToolRegistry(context,env));
+    final List<String> trace=new ArrayList<>();
+    final List<JSONObject> plans=new ArrayList<>();
+    String status,answer;
+    AgentRuntime.ChoiceForm choice;
+    public void onStatus(String s){}
+    public void onAssistant(String s){answer=s;}
+    public void onError(String s){answer=s;}
+    public void onToolStart(String t,String a){trace.add(t);}
+    public void onToolResult(String t,boolean ok,String r){}
+    public void onTaskOutcome(String s){status=s;}
+    public void onTaskProgress(String s){plans.add(new JSONObject(s));}
+    public void onChoice(AgentRuntime.ChoiceForm f){choice=f;}
+    void check(boolean ok,String why){if(!ok)throw new AssertionError(why+" | "+trace+" "+status+" "+answer);}
+    void turn(String goal,JSONObject...replies)throws Exception{
+        status=answer=null;trace.clear();plans.clear();choice=null;
+        AgentModelClient.requests.clear();AgentModelClient.scripted.clear();AgentModelClient.scripted.addAll(Arrays.asList(replies));
+        rt.sendCancellable(goal,this).get(10,TimeUnit.SECONDS);
+    }
+    void pick(int...rows)throws Exception{
+        AgentRuntime.ChoiceForm f=choice;choice=null;
+        rt.choose(f,rows,this).get(10,TimeUnit.SECONDS);
+    }
+    static JSONObject text(String content){return new JSONObject().put("content",content);}
+    static JSONObject call(String name,JSONObject args){
+        return new JSONObject().put("tool_calls",new JSONArray().put(new JSONObject().put("id",UUID.randomUUID().toString()).put("type","function")
+                .put("function",new JSONObject().put("name",name).put("arguments",args.toString()))));
+    }
+    static final String TITLE="别问很可怕",PROMISE="已收到请求，我这就为您安排《别问很可怕》。请稍等，我马上处理。";
+    void catalog()throws Exception{
+        String goal="把《别问很可怕》排在接下来要播的第三个位置，当前这首别动。";
+        env.discoveries.add(FakeMusicEnv.song(TITLE));
+        turn(goal,text(PROMISE));
+        check("completed".equals(status)&&env.writes==1&&env.playbackChanges==0&&env.queue.get(3).title.equals(TITLE)&&!answer.contains("请稍等"),"false completion");
+        check(trace.equals(List.of(AgentTask.QUEUE,AgentTask.LOOKUP,"add_to_queue"))&&AgentModelClient.requests.isEmpty(),"not native");
+        check(!plans.isEmpty()&&!plans.toString().contains(TITLE),"no progress or leaked title");
+        JSONObject done=plans.get(plans.size()-1).getJSONObject("播放队列");
+        check("verified".equals(done.getString("state"))&&done.getBoolean("write"),"missing write evidence");
+        turn("把《X》插到待播第三首，然后设置30分钟后暂停。");
+        check("completed".equals(status)&&env.writes==2&&env.queue.get(3).title.equals("X")&&env.timer==1_800_000L,"timer continuation");
+        turn("把《不存在的曲名》排在接下来会播放的第三个位置");
+        check(!"completed".equals(status)&&env.writes==2&&env.playbackChanges==0,"invented catalog match");
+        System.out.println("PASS 156 native lookup and queue readback, no switch or phantom match, optional verified timer; redacted live progress");
+    }
+    void disambiguate()throws Exception{
+        env.discoveries.add(new Song("qq","other",TITLE,"乙","","",190000L));
+        env.discoveries.add(new Song("wy","primary",TITLE,"甲","","",190000L));
+        turn("把《别问很可怕》放到接下来的第三首。");
+        check("waiting_confirmation".equals(status)&&choice!=null&&choice.expectedCount==1&&choice.labels.size()==2&&env.writes==0,"duplicate auto selected");
+        pick(1);
+        check("completed".equals(status)&&env.writes==1&&env.queue.get(3).sourceId.equals("primary"),"wrong recording");
+        turn("让我从当前播放队列挑两首，加入歌单《收藏》。");
+        check(choice!=null&&choice.expectedCount==2&&choice.multiple,"count not bound");
+        pick(1);check(choice!=null&&choice.expectedCount==2&&env.playlistWrites==0,"wrong count committed");
+        pick(4,3);check("completed".equals(status)&&env.playlistWrites==1,"corrected pick not committed");
+        System.out.println("PASS 156 catalog collision → explicit recording; count mismatch is inert and offers fresh correction");
+    }
+    void guard()throws Exception{
+        for(String claim:new String[]{"**已删除**","✅ 已帮你全部删除。","删除成功。",PROMISE,"我已完成设置","DONE"}){
+            turn("刚才怎么样",text(claim));
+            check("failed".equals(status)&&!answer.equals(claim)&&trace.isEmpty(),"zero-tool claim");
+        }
+        turn("聊聊天",text("你好，今天过得怎么样？"));
+        check("answered".equals(status)&&trace.isEmpty()&&answer.startsWith("你好"),"normal chat");
+        turn("查看上次任务");check("answered".equals(status)&&trace.isEmpty(),"no-tool report");
+        turn("继续上次任务");check("answered".equals(status)&&trace.isEmpty(),"nonexistent resume");
+        turn("记住我晚上喜欢听舒缓的R&B。");
+        turn("你印象里我平时比较爱听哪类歌？");
+        check("completed".equals(status)&&answer.contains("R&B")&&trace.equals(List.of(AgentTask.TASTE,AgentTask.MEMORY)),"memory paraphrase");
+        turn("我钟意怎样的曲风",text(new JSONObject().put("kind","intent").put("action","preferences").toString()));
+        check("completed".equals(status)&&answer.contains("R&B")&&AgentModelClient.requests.size()==1,"model read route");
+        System.out.println("PASS 156 no tools ≠ completed; promises and false claims suppressed, neutral chat retained; private preferences route");
+    }
+    void consent()throws Exception{
+        JSONObject intent=new JSONObject().put("kind","intent").put("action","queue_insert").put("title",TITLE).put("upcoming",3);
+        String goal="《别问很可怕》留给后面第三个听";
+        turn(goal,text(intent.toString()));check("waiting_confirmation".equals(status)&&choice!=null&&trace.isEmpty(),"proposal auto executed");
+        pick((int[])null);check("cancelled".equals(status)&&env.writes==0,"cancel executed");
+        turn(goal,text(intent.put("upcoming",4).toString()));check(choice==null&&trace.isEmpty()&&!"completed".equals(status),"changed ordinal");
+        turn(goal,text(intent.put("upcoming",3).put("song_ref","song_1").toString()));
+        check(choice==null&&trace.isEmpty()&&env.writes==0,"extra model fields");
+        intent.remove("song_ref");
+        turn("别把"+goal,text(intent.toString()));check(choice==null&&env.writes==0,"negation escaped");
+        System.out.println("PASS 156 intent proposal cancellation, negative, changed number and fabricated song reference remain inert");
+    }
+    void recovery()throws Exception{
+        String goal="把队列第2首加到接下来的第三首";
+        turn(goal,text(PROMISE));
+        check("completed".equals(status)&&env.writes==1&&env.queue.get(3).title.equals("B")&&trace.equals(List.of(AgentTask.QUEUE,"add_to_queue")),"bound recovery");
+        turn(goal,new JSONObject().put("timeout",true),call(AgentTask.QUEUE,new JSONObject()),text(PROMISE));
+        check("completed".equals(status)&&env.writes==2&&trace.size()==2&&AgentModelClient.requests.size()==3,"safe provider retry");
+        String multi="把播放队列第2首移动到第3首，然后设置30分钟后暂停。";
+        turn(multi,text("{}"),call(AgentTask.QUEUE,new JSONObject()),call("edit_play_queue",new JSONObject().put("action","move").put("from",1).put("to",2)),text("已经全部处理好了"));
+        check("completed".equals(status)&&env.writes==3&&env.timer==1_800_000L&&trace.equals(List.of(AgentTask.QUEUE,"edit_play_queue",AgentTask.TIMER)),"remaining timer not verified");
+        turn("帮我把一首歌加入播放队列",text(PROMISE),text(PROMISE),text(PROMISE));
+        check(AgentModelClient.requests.size()==3&&trace.isEmpty()&&!"completed".equals(status)&&env.writes==3,"no progress budget");
+        System.out.println("PASS 156 deterministic missing-step recovery, provider timeout before mutation, remaining timer only, bounded unbound requests");
+    }
+    interface Replay{void run(AgentPlanner156 t)throws Exception;}
+    public static void main(String[] args)throws Exception {
+        for(Replay scenario:List.<Replay>of(AgentPlanner156::catalog,AgentPlanner156::disambiguate,AgentPlanner156::guard,AgentPlanner156::consent,AgentPlanner156::recovery)){
+            AgentPlanner156 t=new AgentPlanner156();try{scenario.run(t);}finally{t.rt.shutdown();}
+        }
+    }
+}

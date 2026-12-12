@@ -1,3 +1,8 @@
+# Lunaxy Stable V156 · 真实回执与持续执行
+
+- 基线为 V155 Stable `8f8b09d36782d93d601f78f5cb5b447c92172b3f`（1552），目标 156-stable / 1562。原包名、签名及四线程更新机制保持不变。
+- 测试覆盖两条真机原话、无工具的虚假完成、后续确认与回读。详见 [V156 发布说明](RELEASE_NOTES_V156.md) 和 [开发记录](dev-logs/V156-agent-stable.md)。
+
 # Lunaxy Stable V155 · 同一任务内选择与继续
 
 - 基线为 V154 Stable `702e17b755739fb0a2215694301a3c19e88eafec`（1542），目标 155-stable / 1552，包名、固定签名和应用内更新通道不变。

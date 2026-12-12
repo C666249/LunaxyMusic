@@ -29,11 +29,11 @@ import org.json.JSONObject;
 /** Test APK only. Launch on newly provisioned emulator with -e isolated_emulator 1;
  * no provider credentials, no live catalog, no edits to user data or release code. */
 public final class V154ChoiceInstrumentation extends Instrumentation {
-    MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices;
+    MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices,verifyReportedLanguage;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -138,10 +138,59 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 ui(()->{
                     check(queueWrites==1&&queue.get(1).title.equals("晨光"),"picked placement changed the actual fixture order once");
                     check(timerMinutes==30,"explicit independent timer continued after confirmed queue placement");
+                    if(verifyReportedLanguage){
+                        TextView heading=findLastText(panel,"本轮回执");
+                        check(heading!=null&&heading.getParent() instanceof View,"actual verified multi-goal receipt rendered");
+                        final View toggle=(View)heading.getParent();
+                        check(toggle.performClick(),"native receipt opens by tapping it");
+                        TextView copy=findText(panel,"复制摘要");
+                        check(copy!=null&&copy.isShown()&&!imeOpen(),"expanded receipt includes copy without raising keyboard");
+                    }
                     return null;
                 });
             }else{
                 waitForDone();check(writes==1,"changed queue rejected");
+            }
+            if(verifyReportedLanguage){
+                screenshot("v156-task-receipt.png");
+                int oldQueueWrites=queueWrites;
+                ui(()->{
+                    queue.add(new Song("wy","fixture-d","测试待播","丁","演示","",110000));
+                    queue.add(new Song("wy","fixture-e","别问很可怕","戊","演示","",110000));
+                    return null;
+                });
+                final Song active=ui(()->queue.get(cursor));
+                ask("把《别问很可怕》排在接下来要播的第三个位置，当前这首别动。");
+                waitForDone();
+                ui(()->{
+                    check(queueWrites==oldQueueWrites+1&&queue.get(cursor)==active&&
+                            queue.get(cursor+3).title.equals("别问很可怕")&&queue.stream().filter(x->x.title.equals("别问很可怕")).count()==1,
+                        "actual composer paraphrase changes third upcoming once without replacing the active track");
+                    return null;
+                });
+                ui(()->{
+                    panel.beginExecution();
+                    final View trace=(View)read(panel,"activeTrace");
+                    panel.setTaskOutcome("completed");
+                    panel.appendAssistant("这是没有工具回执的回复。");
+                    check(trace.getContentDescription().toString().startsWith("回复结束")&&
+                            !trace.getContentDescription().toString().contains("任务完成"),
+                        "zero-tool defensive UI never shows task-complete green");
+                    return null;
+                });
+                final int oldPlaylistWrites=playlistWrites;
+                ask("让我从当前播放队列挑两首，加入歌单《晚风》。");
+                waitForChoice();pickOption(3);
+                ui(()->{
+                    TextView confirm=findText((View)read(panel,"choicePanel"),"确认选择");
+                    check(confirm!=null&&!confirm.isEnabled()&&confirm.getText().toString().contains("1/2"),
+                        "two-song panel does not allow confirmation after only one pick");
+                    return null;
+                });
+                pickOption(0);click("确认选择");
+                waitUntil(()->read(panel,"choicePanel") instanceof View view&&view.getHeight()>0&&options(view).getCount()==2);
+                check(playlistWrites==oldPlaylistWrites,"exact two-song phrasing reaches the native target picker before any write");
+                click("取消");waitForDone();
             }
             result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);
         }catch(Throwable error){result.putString("failure",android.util.Log.getStackTraceString(error));result.putString("checks",report.toString());finish(Activity.RESULT_CANCELED,result);}
@@ -216,5 +265,6 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
     private void check(boolean ok,String label){if(!ok)throw new AssertionError(label);report.append(label).append("; ");}
     private static View desc(View v,String desc){if(desc.contentEquals(v.getContentDescription()==null?"":v.getContentDescription()))return v;if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++){View q=desc(g.getChildAt(i),desc);if(q!=null)return q;}return null;}
     private static View byType(View v,Class<?> type){if(type.isInstance(v))return v;if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++){View q=byType(g.getChildAt(i),type);if(q!=null)return q;}return null;}
+    private static TextView findLastText(View v,String text){if(v instanceof ViewGroup g)for(int i=g.getChildCount()-1;i>=0;i--){TextView t=findLastText(g.getChildAt(i),text);if(t!=null)return t;}if(v instanceof TextView t&&t.getText().toString().startsWith(text))return t;return null;}
     private static TextView findText(View v,String text){if(v instanceof TextView t&&t.getText().toString().startsWith(text))return t;if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++){TextView t=findText(g.getChildAt(i),text);if(t!=null)return t;}return null;}
 }
