@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -16,6 +17,7 @@ import android.widget.TextView;
 import com.xingyu.music.MainActivity;
 import com.xingyu.music.agent.*;
 import com.xingyu.music.model.Song;
+import com.xingyu.music.model.ImportedPlaylist;
 import com.xingyu.music.ui.AgentPanel;
 import java.io.FileOutputStream;
 import java.lang.reflect.*;
@@ -27,10 +29,11 @@ import org.json.JSONObject;
 /** Test APK only. Launch on newly provisioned emulator with -e isolated_emulator 1;
  * no provider credentials, no live catalog, no edits to user data or release code. */
 public final class V154ChoiceInstrumentation extends Instrumentation {
-    MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed;
+    MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
-    int writes;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));start();}
+    final List<ImportedPlaylist> lists=new ArrayList<>();
+    int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
+    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -46,13 +49,32 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
             queue.add(new Song("wy","fixture-a","回声","甲·录音室","演示","",86000));
             queue.add(new Song("wy","fixture-b","回声","乙·现场","演示","",95000));
             queue.add(new Song("wy","fixture-c","晨光","丙","演示","",112000));
+            lists.add(new ImportedPlaylist("test-diary-studio","晚风","local",new ArrayList<>(),1));
+            lists.add(new ImportedPlaylist("test-diary-live","晚风","wy",List.of(queue.get(2)),2));
             AgentEnvironment env=(AgentEnvironment)Proxy.newProxyInstance(AgentEnvironment.class.getClassLoader(),new Class<?>[]{AgentEnvironment.class},(obj,m,args)->{
                 switch(m.getName()){
                 case "agentQueueSnapshot":return new ArrayList<>(queue);
-                case "agentPlaybackState":return new JSONObject().put("connected",true).put("queue_index",0).put("playing",true)
-                    .put("queue_size",queue.size()).put("song",new JSONObject().put("key",queue.get(0).key()).put("title",queue.get(0).title));
+                case "agentPlaybackState":return new JSONObject().put("connected",true).put("queue_index",cursor).put("play_mode",0).put("playing",true)
+                    .put("queue_size",queue.size()).put("song",new JSONObject().put("key",queue.get(cursor).key()).put("title",queue.get(cursor).title));
                 case "agentStoredFavorites":case "agentFavorites":synchronized(saved){return new ArrayList<>(saved);}
                 case "agentSaveFavorites":synchronized(saved){saved.clear();saved.addAll((List<Song>)args[0]);writes++;}return null;
+                case "agentPlaylists":return new ArrayList<>(lists);
+                case "agentAddSongsToPlaylist":{
+                    String id=(String)args[0];List<Song> incoming=(List<Song>)args[1];
+                    for(int j=0;j<lists.size();j++){
+                        ImportedPlaylist existing=lists.get(j);if(!existing.id.equals(id))continue;
+                        List<Song> ordered=new ArrayList<>(incoming);ordered.addAll(existing.songs);
+                        lists.set(j,new ImportedPlaylist(existing.id,existing.name,existing.source,ordered,existing.importedAt));
+                        playlistWrites++;return new ArrayList<>(lists);
+                    }
+                    throw new AssertionError("Unexpected playlist id "+id);
+                }
+                case "agentQueueInsertAt":insertFixture((List<Song>)args[0],(int)args[1]);return null;
+                case "agentQueueMove":{Song current=queue.get(cursor);queue.add((int)args[1],queue.remove((int)args[0]));cursor=queue.indexOf(current);queueWrites++;return null;}
+                case "agentQueueAdd":insertFixture((List<Song>)args[0],"next".equals(args[1])?cursor+1:queue.size());return null;
+                case "agentSetSleepTimerMinutes":timerMinutes=(int)args[0];return null;
+                case "agentSleepTimerRemainingMs":return timerMinutes*60000L;
+                case "agentIsImmersiveMode":return false;
                 case "agentRunMusicEdit":runOnMainSync((Runnable)args[0]);return null;
                 default:throw new AssertionError("Unexpected native call "+m.getName());
                 }
@@ -71,24 +93,114 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 if(Build.VERSION.SDK_INT>=33)check(card.getBackground().getClass().getSimpleName().equals("LabLiquidGlassDrawable"),"native shader material");
                 check(card.getParent()!=null&&card.getVisibility()==View.VISIBLE,"choice visible");return null;
             });
+            if(verifyDrawerMotion)verifyDrawer();
             screenshot("v154-choice-idle.png");
             pick(1);screenshot("v154-choice-selected.png");
             check(writes==0,"selection alone never wrote");
-            ui(()->{findText((View)read(panel,"choicePanel"),"确认选择").performClick();return null;});
+            View first=(View)ui(()->read(panel,"choicePanel"));
+            ui(()->{findText(first,"确认选择").performClick();return null;});
+            if(verifyDrawerMotion){
+                waitUntil(()->read(panel,"retiringChoicePanel")==null);
+                ui(()->{check(first.getParent()==null,"reverse drawer completes and detaches outgoing view");return null;});
+            }
             waitUntil(()->writes==1&&(int)read(main,"agentPendingTurns")==0);
             synchronized(saved){check(saved.size()==1&&saved.get(0).key().equals(queue.get(1).key()),"commit selected exact recording");}
             ui(()->{check(read(panel,"choicePanel")==null&&!imeOpen(),"committing retires choice without keyboard");return null;});
             ask();waitUntil(()->read(panel,"choicePanel") instanceof View view && view.getHeight()>0);pick(0);
             ui(()->{findText((View)read(panel,"choicePanel"),"取消").performClick();return null;});
             waitUntil(()->read(panel,"choicePanel")==null&&(int)read(main,"agentPendingTurns")==0);check(writes==1,"cancel never wrote");
-            ask();waitUntil(()->read(panel,"choicePanel") instanceof View view && view.getHeight()>0);pick(0);
-            ui(()->{Collections.swap(queue,0,1);findText((View)read(panel,"choicePanel"),"确认选择").performClick();return null;});
-            waitUntil(()->read(panel,"choicePanel")==null&&(int)read(main,"agentPendingTurns")==0);check(writes==1,"changed queue rejected");
+            ask();waitForChoice();pick(0);
+            View stale=ui(()->(View)read(panel,"choicePanel"));
+            ui(()->{Collections.swap(queue,0,1);findText(stale,"确认选择").performClick();return null;});
+            if(verifyUnifiedChoices){
+                waitUntil(()->read(panel,"choicePanel") instanceof View view && view!=stale && view.getHeight()>0);
+                check(writes==1,"changed queue refreshed choices without performing the old write");
+                click("取消");waitForDone();
+                ask("从播放队列选几首加入歌单《晚风》");waitForChoice();
+                pickOption(1);pickOption(0);click("确认选择");
+                waitUntil(()->read(panel,"choicePanel") instanceof View view&&view.getHeight()>0&&options(view).getCount()==2);
+                check(playlistWrites==0,"choosing source never guesses either same-name playlist");
+                screenshot("v155-choice-playlist.png");
+                pickOption(1);click("确认选择");waitForDone();
+                ui(()->{
+                    check(playlistWrites==1&&lists.get(0).songs.isEmpty()&&lists.get(1).songs.size()==3
+                          &&lists.get(1).songs.get(0).key().equals(queue.get(1).key())
+                          &&lists.get(1).songs.get(1).key().equals(queue.get(0).key()),
+                        "playlist choice resumed the original write exactly once in tap order");
+                    return null;
+                });
+                ask("把队列第3首加入播放队列，再设置30分钟后暂停");waitForChoice();
+                View placement=ui(()->(View)read(panel,"choicePanel"));
+                int next=ui(()->optionByPrefix(placement,"下一首"));
+                check(next>=0&&queueWrites==0&&timerMinutes==0,"queue position choice has no premature write");
+                screenshot("v155-choice-placement.png");
+                pickOption(next);click("确认选择");waitForDone();
+                ui(()->{
+                    check(queueWrites==1&&queue.get(1).title.equals("晨光"),"picked placement changed the actual fixture order once");
+                    check(timerMinutes==30,"explicit independent timer continued after confirmed queue placement");
+                    return null;
+                });
+            }else{
+                waitForDone();check(writes==1,"changed queue rejected");
+            }
             result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);
         }catch(Throwable error){result.putString("failure",android.util.Log.getStackTraceString(error));result.putString("checks",report.toString());finish(Activity.RESULT_CANCELED,result);}
     }
-    private void ask()throws Exception{
-        ui(()->{panel.setInputText("收藏播放队列里的《回声》");View send=desc(panel,"发送给 Agent");check(send!=null,"found real composer send");send.performClick();return null;});
+    private void verifyDrawer()throws Exception{
+        waitUntil(()->((View)read(panel,"choicePanel")).getClipBounds()==null);
+        ui(()->{
+            View card=(View)read(panel,"choicePanel"),edit=(View)read(panel,"input");
+            int[] before=new int[2],after=new int[2];edit.getLocationOnScreen(before);
+            int height=card.getHeight();
+            Method render=card.getClass().getDeclaredMethod("applyReveal",float.class);
+            render.setAccessible(true);
+            render.invoke(card,.25f);Rect quarter=card.getClipBounds();
+            render.invoke(card,.75f);Rect threeQuarters=card.getClipBounds();
+            check(quarter.top>threeQuarters.top&&quarter.bottom==height&&threeQuarters.bottom==height,
+                "drawer reveals from one unchanged bottom edge");
+            check(quarter.height()==Math.round(height*.25f)&&threeQuarters.height()==Math.round(height*.75f),
+                "Android draws intermediate clip geometry");
+            edit.getLocationOnScreen(after);
+            check(Arrays.equals(before,after)&&card.getScaleY()==1f&&card.getScaleX()==1f&&!imeOpen(),
+                "opening preserves composer, text scale and keyboard");
+            render.invoke(card,1f);check(card.getClipBounds()==null,"settled drawer releases clip");
+            return null;
+        });
+    }
+    private void ask()throws Exception{ask("收藏播放队列里的《回声》");}
+    private void ask(String message)throws Exception{
+        ui(()->{panel.setInputText(message);View send=desc(panel,"发送给 Agent");check(send!=null,"found real composer send");send.performClick();return null;});
+    }
+    private void waitForChoice()throws Exception{
+        waitUntil(()->read(panel,"choicePanel") instanceof View view && view.getHeight()>0);
+    }
+    private void waitForDone()throws Exception{
+        waitUntil(()->read(panel,"choicePanel")==null&&(int)read(main,"agentPendingTurns")==0);
+    }
+    private void click(String label)throws Exception{
+        ui(()->{TextView v=findText((View)read(panel,"choicePanel"),label);check(v!=null&&v.isEnabled(),"found available "+label);v.performClick();return null;});
+    }
+    private static ListView options(View view){return (ListView)byType(view,ListView.class);}
+    private static int optionByPrefix(View view,String prefix){
+        ListView list=options(view);
+        if(list==null)return -1;
+        for(int i=0;i<list.getCount();i++)if(String.valueOf(list.getItemAtPosition(i)).startsWith(prefix))return i;
+        return -1;
+    }
+    private void pickOption(int pos)throws Exception{
+        ui(()->{ListView list=options((View)read(panel,"choicePanel"));
+            check(list!=null&&pos>=0&&pos<list.getCount(),"found parsed native option "+pos);
+            list.performItemClick(list.getChildAt(pos),pos,list.getItemIdAtPosition(pos));return null;});
+    }
+    private void insertFixture(List<Song> tracks,int insertion){
+        Song current=queue.get(cursor);
+        int index=insertion;
+        for(Song s:tracks){
+            int old=-1;for(int i=0;i<queue.size();i++)if(s.key().equals(queue.get(i).key())){old=i;break;}
+            if(old>=0){queue.remove(old);if(old<index)index--;}
+            queue.add(index++,s);
+        }
+        cursor=queue.indexOf(current);queueWrites++;
     }
     private void pick(int at)throws Exception{
         ui(()->{View card=(View)read(panel,"choicePanel");ListView list=(ListView)byType(card,ListView.class);

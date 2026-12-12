@@ -50,23 +50,36 @@ XML
     "$bt/zipalign" -f 4 "$dir/raw.apk" "$dir/aligned.apk"
     "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$dir/test.apk" "$dir/aligned.apk"
 }
-queuepkg=com.xingyu.music.queueaccept
+queuepkg=com.xingyu.music.queueaccept155
 queueclass=com.xingyu.music.validation.Queue154Instrumentation
-choicepkg=com.xingyu.music.choiceaccept
+choicepkg=com.xingyu.music.choiceaccept155
 choiceclass=com.xingyu.music.qa.V154ChoiceInstrumentation
 build_runner "$queuepkg" "$queueclass" "$root/tests/android154/Queue154Instrumentation.java"
 build_runner "$choicepkg" "$choiceclass" "$root/tests/android/V154ChoiceInstrumentation.java"
 "${adb[@]}" install -t "$debug"
-"${adb[@]}" install -r -t "$work/$queuepkg/test.apk"
-"${adb[@]}" install -r -t "$work/$choicepkg/test.apk"
+"${adb[@]}" install --no-incremental -r -t "$work/$queuepkg/test.apk"
+"${adb[@]}" install --no-incremental -r -t "$work/$choicepkg/test.apk"
 "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-"${adb[@]}" shell am instrument -w -r "$queuepkg/$queueclass" | tee "$out/queue.log"
+timeout 300 "${adb[@]}" shell am instrument -w -r "$queuepkg/$queueclass" 2>&1 | tee "$out/queue.log" || true
 # Only reset data belonging to the debug target just created by this script above.
 "${adb[@]}" shell pm clear com.xingyu.music
 "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-"${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$choicepkg/$choiceclass" | tee "$out/choice.log"
+timeout 300 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e v155_motion "${LUNAXY_CHOICE_MOTION:-0}" -e v155_choices "${LUNAXY_UNIFIED_CHOICES:-0}" "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log" || true
 for frame in idle selected; do
     "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v154-choice-$frame.png" > "$out/choice-$frame.png" || true
 done
 grep -F 'PASS native Android queue' "$out/queue.log"
 grep -F 'INSTRUMENTATION_CODE: -1' "$out/choice.log"
+
+if [[ "${LUNAXY_CHOICE_MOTION:-0}" == 1 ]]; then
+    grep -F 'Android draws intermediate clip geometry' "$out/choice.log"
+    grep -F 'reverse drawer completes and detaches outgoing view' "$out/choice.log"
+fi
+
+if [[ "${LUNAXY_UNIFIED_CHOICES:-0}" == 1 ]]; then
+    grep -F 'playlist choice resumed the original write exactly once in tap order' "$out/choice.log"
+    grep -F 'explicit independent timer continued after confirmed queue placement' "$out/choice.log"
+    for fixture in playlist placement; do
+        "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v155-choice-$fixture.png" > "$out/choice-$fixture.png" || true
+    done
+fi

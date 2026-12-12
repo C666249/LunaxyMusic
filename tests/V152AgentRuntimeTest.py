@@ -6,11 +6,12 @@ from v152_registry_fixture import fixture, AGENT, ROOT, put, run
 with tempfile.TemporaryDirectory() as wd:
     d=Path(wd)
     sources,jar=fixture(d)
-    sources.extend([AGENT/'AgentRuntime.java', AGENT/'AgentTask.java', AGENT/'AgentSelection.java', ROOT/'tests/FakeMusicEnv.java', ROOT/'tests/AgentReplay152.java', ROOT/'tests/AgentReplay153.java',ROOT/'tests/AgentChoiceReplay154.java'])
+    sources.extend([AGENT/'AgentRuntime.java', AGENT/'AgentTask.java', AGENT/'AgentSelection.java', ROOT/'tests/FakeMusicEnv.java', ROOT/'tests/AgentReplay152.java', ROOT/'tests/AgentReplay153.java',ROOT/'tests/AgentChoiceReplay154.java', ROOT/'tests/AgentChoiceReplay155.java'])
     put(d,'com/xingyu/music/agent/AgentConfigStore.java','''package com.xingyu.music.agent;
 class AgentConfigStore {
-  record Provider(String apiKey,String model,String name){}
-  Provider snapshot(){return new Provider("mock","test","stub");}
+  record Provider(String apiKey,String model,String name){String baseUrl(){return "mock://local";}}
+  static String testKey="mock";
+  Provider snapshot(){return new Provider(testKey,"test","stub");}
 }''')
     put(d,'com/xingyu/music/agent/AgentModelClient.java','''package com.xingyu.music.agent;
 import org.json.*;import java.util.*;
@@ -29,3 +30,4 @@ class AgentModelClient {
     run(d,sources,jar,'com.xingyu.music.agent.AgentReplay152')
     run(d,sources,jar,'com.xingyu.music.agent.AgentReplay153')
     run(d,sources,jar,'com.xingyu.music.agent.AgentChoiceReplay154')
+    run(d,sources,jar,'com.xingyu.music.agent.AgentChoiceReplay155')

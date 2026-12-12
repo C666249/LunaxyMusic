@@ -7,8 +7,11 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
+import android.graphics.Rect;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.animation.PathInterpolator;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
@@ -16,17 +19,22 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 import com.xingyu.music.agent.AgentRuntime;
-import java.util.TreeSet;
+import java.util.LinkedHashSet;
 
 /** An unresolved, native choice only exists in the active composer. Selection is inert until Apply. */
 final class AgentChoicePanel extends LinearLayout {
     interface Submit {void send(int[] indices,String label);}
-    private final TreeSet<Integer> selected=new TreeSet<>();
+    private final LinkedHashSet<Integer> selected=new LinkedHashSet<>();
     private boolean settled;
+    private float revealFraction;
+    private ValueAnimator drawerMotion;
+    private int motionGeneration;
+    private final Rect revealClip = new Rect();
+    private static final PathInterpolator DRAWER_EASE = new PathInterpolator(.20f,.76f,.23f,1f);
     AgentChoicePanel(Context c,AgentRuntime.ChoiceForm form,Submit submit){
         super(c);setOrientation(VERTICAL);
         int pad=Ui.dp(c,12);setPadding(pad,Ui.dp(c,6),pad,Ui.dp(c,2));setBackground(Ui.functionalGlass(16,c));
-        TextView heading=Ui.text(c,form.title+(form.multiple?" · 可多选":""),14,Ui.TEXT,true);
+        TextView heading=Ui.text(c,form.title+(form.multiple?" · 按点选顺序":""),14,Ui.TEXT,true);
         if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         addView(heading,Ui.lp(-1,-2));
         ListView list=new ListView(c);
@@ -65,11 +73,63 @@ final class AgentChoicePanel extends LinearLayout {
             int[] indices=new int[selected.size()];int n=0;for(int at:selected)indices[n++]=at;
             submit.send(indices,indices.length==1?"选择："+form.labels.get(indices[0]):"已选择 "+indices.length+" 首歌曲");
         });
-        if(!SpringMotion.isReducedMotion()){
-            addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->setPivotY(b-t));setAlpha(.5f);setScaleY(.94f);setTranslationY(Ui.dp(c,8));
-            animate().alpha(1f).scaleY(1f).translationY(0f).setDuration(205).setInterpolator(SpringMotion.SOFT).start();
-        }
+        addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->applyReveal(revealFraction));
     }
+
+    float visibleFraction() { return revealFraction; }
+
+    // Full layout height is reserved exactly once. The glass and content are revealed from
+    // the composer edge without scaling text, moving the IME or remeasuring at each frame.
+    private void applyReveal(float fraction) {
+        revealFraction=Math.max(0f,Math.min(1f,fraction));
+        if(revealFraction>=.999f){setClipBounds(null);return;}
+        int width=getWidth(), height=getHeight();
+        int top=height-Math.round(height*revealFraction);
+        revealClip.set(0,top,width,height);
+        setClipBounds(revealClip);
+    }
+
+    void enter(float priorFraction) {
+        applyReveal(SpringMotion.isReducedMotion()?1f:priorFraction);
+        moveDrawerTo(1f,null);
+    }
+
+    void retire(Runnable after) {
+        settled=true;setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        moveDrawerTo(0f,after);
+    }
+
+    void stopDrawer() {
+        motionGeneration++;
+        if(drawerMotion!=null){drawerMotion.cancel();drawerMotion=null;}
+    }
+
+    private void moveDrawerTo(float target,Runnable after) {
+        stopDrawer(); int generation=motionGeneration;
+        float gap=Math.abs(target-revealFraction);
+        if(SpringMotion.isReducedMotion()||!isAttachedToWindow()||gap<.005f){
+            applyReveal(target);if(after!=null)after.run();return;
+        }
+        ValueAnimator motion=ValueAnimator.ofFloat(revealFraction,target);drawerMotion=motion;
+        motion.setInterpolator(DRAWER_EASE);
+        motion.setDuration(Math.max(80L,Math.round((target>0?265f:190f)*gap)));
+        motion.addUpdateListener(a->{if(generation==motionGeneration)applyReveal((float)a.getAnimatedValue());});
+        motion.addListener(new android.animation.AnimatorListenerAdapter(){
+            @Override public void onAnimationEnd(android.animation.Animator a){
+                if(generation!=motionGeneration)return;
+                drawerMotion=null;applyReveal(target);if(after!=null)after.run();
+            }
+        });
+        motion.start();
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if(settled)return false;
+        if(event.getActionMasked()==MotionEvent.ACTION_DOWN&&event.getY()<getHeight()*(1f-revealFraction))return false;
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override protected void onDetachedFromWindow(){stopDrawer();super.onDetachedFromWindow();}
     private static TextView action(Context c,String label){
         TextView t=Ui.text(c,label,13,Ui.TEXT_2,true);t.setGravity(Gravity.CENTER);
         t.setFocusable(true);t.setFocusableInTouchMode(false);Ui.applyRipple(t,0x3375aadf);return t;
