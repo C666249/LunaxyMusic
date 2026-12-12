@@ -143,8 +143,7 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                         check(heading!=null&&heading.getParent() instanceof View,"actual verified multi-goal receipt rendered");
                         final View toggle=(View)heading.getParent();
                         check(toggle.performClick(),"native receipt opens by tapping it");
-                        TextView copy=findText(panel,"复制摘要");
-                        check(copy!=null&&copy.isShown()&&!imeOpen(),"expanded receipt includes copy without raising keyboard");
+                        check(!imeOpen(),"tapping the actual receipt does not raise keyboard");
                     }
                     return null;
                 });
@@ -152,6 +151,14 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 waitForDone();check(writes==1,"changed queue rejected");
             }
             if(verifyReportedLanguage){
+                waitUntil(()->{
+                    TextView heading=findLastText(panel,"本轮回执");
+                    if(heading==null||!(heading.getParent() instanceof View headingRow)||
+                        !(headingRow.getParent() instanceof View receipt))return false;
+                    TextView copy=findText(receipt,"复制摘要");
+                    return copy!=null&&copy.isShown()&&copy.getHeight()>0;
+                });
+                ui(()->{check(!imeOpen(),"expanded receipt includes copy without raising keyboard");return null;});
                 screenshot("v156-task-receipt.png");
                 int oldQueueWrites=queueWrites;
                 ui(()->{
