@@ -98,7 +98,13 @@ public final class AgentReplay152 implements AgentRuntime.Listener {
         JSONArray planned=new JSONArray();
         for(int i=0;i<steps.length;i++)planned.put(new JSONObject().put("stage",steps[i]).put("tool",names[i]).put("purpose","只处理本轮要求"));
         JSONObject proposal=text(new JSONObject().put("steps",planned).toString());
-        turn(task,proposal,history,discovery,edits);
+        // Timer was not advertised until queue readback. Even an otherwise
+        // valid timer call in the queue batch must wait for the next snapshot.
+        turn(task,proposal,history,discovery,edits,calls(call("set_sleep_timer",new JSONObject().put("minutes",30))));
+        check("tool_not_offered".equals(results.get(6).optString("code"))
+                && !AgentModelClient.requests.get(3).getJSONArray("tools").toString().contains("set_sleep_timer")
+                && AgentModelClient.requests.get(4).getJSONArray("tools").toString().contains("set_sleep_timer"),
+                "hidden same-batch timer acquired write authority");
         check("completed".equals(outcome)&&env.timer==1800000L&&env.writes==5&&"not_executed".equals(results.get(5).optString("status")),"combo "+outcome+" "+answer+" writes="+env.writes);
         check(env.queue.get(2).title.equals("X")&&env.queue.get(6).title.equals("V")&&env.playbackChanges==0,"wrong target/order");
         check(new AgentLocalState(context).object("task").getJSONArray("proposal").length()==6,"no validated model plan");

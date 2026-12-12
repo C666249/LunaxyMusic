@@ -1221,7 +1221,7 @@ public final class AgentToolRegistry {
         }
     }
 
-    private static String validateArguments(JSONObject schema, JSONObject input) {
+    static String validateArguments(JSONObject schema, JSONObject input) {
         JSONArray required = schema.optJSONArray("required");
         JSONObject properties = schema.optJSONObject("properties");
         if (required == null || properties == null) return "工具参数定义不完整";

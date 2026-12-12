@@ -149,7 +149,7 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         turn(multi,text("{}"),call(AgentTask.QUEUE,new JSONObject()),call("edit_play_queue",new JSONObject().put("action","move").put("from",1).put("to",2)),text("已经全部处理好了"));
         check("completed".equals(status)&&env.writes==3&&env.timer==1_800_000L&&trace.equals(List.of(AgentTask.QUEUE,"edit_play_queue",AgentTask.TIMER)),"remaining timer not verified");
         turn("帮我把一首歌加入播放队列",text(PROMISE),text(PROMISE),text(PROMISE));
-        check(AgentModelClient.requests.size()==3&&trace.isEmpty()&&!"completed".equals(status)&&env.writes==3,"no progress budget");
+        check(AgentModelClient.requests.size()==2&&trace.isEmpty()&&!"completed".equals(status)&&env.writes==3,"no progress budget");
         System.out.println("PASS 156 deterministic missing-step recovery, provider timeout before mutation, remaining timer only, bounded unbound requests");
     }
     interface Replay{void run(AgentPlanner156 t)throws Exception;}

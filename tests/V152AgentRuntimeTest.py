@@ -18,6 +18,11 @@ import org.json.*;import java.util.*;
 class AgentModelClient {
   static final Deque<JSONObject> scripted=new ArrayDeque<>();
   static final List<JSONObject> requests=new ArrayList<>();
+  interface Guard { void check() throws InterruptedException; }
+  void beginTurn(Guard guard){}
+  int requests(){return requests.size();}
+  void allowRetry(boolean safe){}
+  void probe(AgentConfigStore.Provider p,int timeout){throw new AssertionError("unexpected probe");}
   JSONObject complete(AgentConfigStore.Provider p,JSONObject payload,int timeout) throws Exception{
     requests.add(new JSONObject(payload.toString()));
     if(scripted.isEmpty())throw new AssertionError("extra model call: "+requests.size());
