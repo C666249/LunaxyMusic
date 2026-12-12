@@ -39,7 +39,10 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
             Context c=getTargetContext();
             c.getSharedPreferences("lunaxy_onboarding", Context.MODE_PRIVATE).edit().putBoolean("first_run_guide_v1_done",true).commit();
             Intent intent=new Intent(c,MainActivity.class);intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            main=(MainActivity)startActivitySync(intent);waitUntil(()->read(main,"agentRuntime")!=null);
+            ActivityMonitor monitor=addMonitor(MainActivity.class.getName(),null,false);
+            c.startActivity(intent);
+            main=(MainActivity)waitForMonitorWithTimeout(monitor,60000L);
+            if(main==null)throw new AssertionError("MainActivity did not launch");waitUntil(()->read(main,"agentRuntime")!=null);
             queue.add(new Song("wy","fixture-a","回声","甲·录音室","演示","",86000));
             queue.add(new Song("wy","fixture-b","回声","乙·现场","演示","",95000));
             queue.add(new Song("wy","fixture-c","晨光","丙","演示","",112000));

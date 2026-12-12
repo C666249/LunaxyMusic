@@ -41,7 +41,10 @@ public final class Queue154Instrumentation extends Instrumentation {
             library.setFavoriteOrder(List.of(track("X",ART),track("Y",ART)));
             ctx.getSharedPreferences("lunaxy_onboarding",Context.MODE_PRIVATE).edit().putBoolean("first_run_guide_v1_done",true).commit();
             Intent intent=new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity=(MainActivity)startActivitySync(intent);
+            ActivityMonitor monitor=addMonitor(MainActivity.class.getName(),null,false);
+            ctx.startActivity(intent);
+            activity=(MainActivity)waitForMonitorWithTimeout(monitor,60000L);
+            if(activity==null)throw new AssertionError("MainActivity did not launch");
             long deadline=SystemClock.elapsedRealtime()+45000;
             do{
                 if(activity.agentPlaybackState().optBoolean("connected"))break;
