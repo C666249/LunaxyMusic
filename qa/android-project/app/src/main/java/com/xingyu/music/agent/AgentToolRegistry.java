@@ -236,10 +236,7 @@ public final class AgentToolRegistry {
                 schema(new String[][]{{"name","string","新歌单名称"}}, new String[]{"name"}), args -> {
                     String name = args.optString("name", "").trim();
                     if (name.isEmpty()) return fail("name 不能为空");
-                    List<ImportedPlaylist> updated = env.agentCreatePlaylist(name);
-                    ImportedPlaylist created = findPlaylistIn(updated, name);
-                    if(created==null||!name.equals(created.name)||created.id==null||created.id.isEmpty())return fail("未回读到新歌单");
-                    return ok().put("verified",true).put("playlist",playlistSummary(created));
+                    return createLocalPlaylist(name);
                 });
 
         add("rename_playlist", "重命名一个已保存歌单。仅在用户明确要求改名时调用。",
@@ -600,6 +597,51 @@ public final class AgentToolRegistry {
         JSONObject commitAnchor(int row)throws Exception{
             return confirmedQueueAnchor(original,options.getJSONObject(row),musicGoal,anchor.snapshot,currentChoiceGuard());
         }
+    }
+
+    /** Reject name collisions before writing. A returned list (or an old
+     * playlist with the same name) is not proof of a new local object. */
+    private JSONObject createLocalPlaylist(String name)throws Exception{
+        ImportedPlaylist[] observed={null};
+        String[] refused={null};
+        if(!runWhileCurrent(()->{
+            java.util.Set<String> before=new java.util.HashSet<>();
+            for(ImportedPlaylist p:env.agentPlaylists()){
+                if(p==null||p.id.isEmpty()||!before.add(p.id)){refused[0]="歌单标识异常，未创建";return;}
+                if(name.equalsIgnoreCase(p.name)){refused[0]="已有同名歌单《"+name+"》，未重复创建或修改";return;}
+            }
+            // The existing LibraryStore uses a millisecond-based local ID.
+            if(before.contains("local:"+System.currentTimeMillis())){refused[0]="新歌单标识冲突，请重试";return;}
+            try {env.agentCreatePlaylist(name);}
+            catch(IllegalArgumentException uncertain){throw new IllegalStateException("新建结果未核实，未重试",uncertain);}
+            List<ImportedPlaylist> after=env.agentPlaylists();
+            if(after.size()!=before.size()+1)return;
+            ImportedPlaylist found=null;
+            java.util.Set<String> seen=new java.util.HashSet<>();
+            for(ImportedPlaylist p:after){
+                if(p==null||p.id.isEmpty()||!seen.add(p.id))return;
+                if(before.remove(p.id))continue;
+                if(found!=null||!name.equals(p.name)||!"local".equals(p.source)||!p.songs.isEmpty())return;
+                found=p;
+            }
+            if(before.isEmpty())observed[0]=found;
+        }))return AgentUndoJournal.declined("任务已变化，未创建歌单");
+        if(refused[0]!=null)return AgentUndoJournal.declined(refused[0]);
+        if(observed[0]==null)return fail("没有回读到唯一的新歌单，不会重复创建").put("status","unconfirmed");
+        return ok().put("verified",true).put("object_id",observed[0].id)
+                .put("created_at",observed[0].importedAt).put("playlist",playlistSummary(observed[0]));
+    }
+
+    /** A native continuation is bound to the fresh empty identity, not to
+     * a provider suggestion or a same-name list returned by a later lookup. */
+    Destination createdDestination(JSONObject args,String name,long importedAt)throws Exception{
+        List<ImportedPlaylist> lists=playlistMatches(name,true);
+        if(lists.size()!=1)throw new IllegalArgumentException("新歌单已变化，不会向其他歌单添加歌曲");
+        ImportedPlaylist p=lists.get(0);
+        if(!p.id.equals(args.optString("playlist"))||!p.name.equals(name)||!"local".equals(p.source)
+                ||p.importedAt!=importedAt||!p.songs.isEmpty())
+            throw new IllegalArgumentException("新歌单内容或标识已变化，未添加歌曲");
+        return new Destination("add_songs_to_playlist",args,null,"",false,name,lists,null);
     }
 
     private static final Pattern NAMED_LIST=Pattern.compile(

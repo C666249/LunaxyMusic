@@ -15,6 +15,7 @@ import android.view.WindowInsets;
 import android.widget.ListView;
 import android.widget.TextView;
 import com.xingyu.music.MainActivity;
+import com.xingyu.music.data.LibraryStore;
 import com.xingyu.music.agent.*;
 import com.xingyu.music.model.Song;
 import com.xingyu.music.model.ImportedPlaylist;
@@ -30,10 +31,13 @@ import org.json.JSONObject;
  * no provider credentials, no live catalog, no edits to user data or release code. */
 public final class V154ChoiceInstrumentation extends Instrumentation {
     MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices,verifyReportedLanguage,verifyShortQueue;
+    boolean verifyPlaylist;
+    volatile boolean playlistRun;
+    volatile int newPlaylistWrites, newSongWrites, catalogSearches;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -52,6 +56,25 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
             lists.add(new ImportedPlaylist("test-diary-studio","晚风","local",new ArrayList<>(),1));
             lists.add(new ImportedPlaylist("test-diary-live","晚风","wy",List.of(queue.get(2)),2));
             AgentEnvironment env=(AgentEnvironment)Proxy.newProxyInstance(AgentEnvironment.class.getClassLoader(),new Class<?>[]{AgentEnvironment.class},(obj,m,args)->{
+                if(playlistRun){
+                    // No live network. Real Android preferences and production
+                    // MainActivity dispatch, create, add and read-back instead
+                    // of the earlier in-memory playlist fixtures.
+                    switch(m.getName()){
+                    case "agentSearchCatalog":{
+                        catalogSearches++;
+                        if(!"夜晚 R&B".equals(args[0]))throw new IllegalStateException("theme replaced");
+                        return List.of(new Song("wy","qa-158-a","星影","测试甲","曲库样本","",113000),
+                            new Song("wy","qa-158-b","夜色","测试乙","曲库样本","",142000),
+                            new Song("wy","qa-158-c","微光","测试丙","曲库样本","",127000));
+                    }
+                    case "agentPlaylists":return main.agentPlaylists();
+                    case "agentRunMusicEdit":main.agentRunMusicEdit((Runnable)args[0]);return null;
+                    case "agentCreatePlaylist":newPlaylistWrites++;return main.agentCreatePlaylist((String)args[0]);
+                    case "agentAddSongsToPlaylist":newSongWrites++;return main.agentAddSongsToPlaylist((String)args[0],(List<Song>)args[1]);
+                    default:throw new IllegalStateException("Unexpected port in themed playlist task: "+m.getName());
+                    }
+                }
                 switch(m.getName()){
                 case "agentQueueSnapshot":return new ArrayList<>(queue);
                 case "agentPlaybackState":return new JSONObject().put("connected",true).put("queue_index",cursor).put("play_mode",0).put("playing",true)
@@ -227,8 +250,90 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                     return null;
                 });
             }
+            if(verifyPlaylist)verifyPlaylistChip();
             result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);
         }catch(Throwable error){result.putString("failure",android.util.Log.getStackTraceString(error));result.putString("checks",report.toString());finish(Activity.RESULT_CANCELED,result);}
+    }
+    private static final String CHIP="创建一个夜晚 R&B 歌单";
+    private void tapPlaylistChip()throws Exception{
+        waitUntil(()->read(panel,"activeTrace")==null&&read(panel,"retiringChoicePanel")==null
+                &&((View)read(panel,"suggestions")).isShown()&&(int)read(main,"agentPendingTurns")==0);
+        ui(()->{
+            android.widget.HorizontalScrollView strip=(android.widget.HorizontalScrollView)read(panel,"suggestions");
+            strip.scrollTo(strip.getChildAt(0).getWidth(),0);
+            TextView chip=findText(strip,CHIP);
+            Rect visible=new Rect();
+            check(chip!=null&&chip.getText().toString().equals(CHIP)&&chip.getGlobalVisibleRect(visible)
+                &&chip.isEnabled()&&chip.performClick(),"tapped real built-in themed playlist chip");
+            return null;
+        });
+        waitForSettledChoice();
+    }
+    private JSONObject persistedTask()throws Exception{
+        String raw=getTargetContext().getSharedPreferences("lunaxy_agent_state_v151",Context.MODE_PRIVATE).getString("task","{}");
+        return new JSONObject(raw);
+    }
+    private List<ImportedPlaylist> freshLists(){return new LibraryStore(getTargetContext()).playlists();}
+    private void verifyPlaylistChip()throws Exception{
+        check(((AgentConfigStore)read(main,"agentConfig")).apiKey().isEmpty()&&freshLists().isEmpty(),
+            "disposable key-free empty Android LibraryStore");
+        playlistRun=true;
+        JSONObject before=main.agentPlaybackState();
+        int previousQueueWrites=queueWrites;
+        List<Song> original=new ArrayList<>(queue);
+        int active=cursor;
+        tapPlaylistChip();
+        check(newPlaylistWrites==0&&newSongWrites==0&&catalogSearches==1&&freshLists().isEmpty()
+              &&"waiting_confirmation".equals(persistedTask().optString("phase")),"real chip reaches native picker before any write");
+        ui(()->{
+            View card=(View)read(panel,"choicePanel");
+            ListView list=options(card);
+            TextView header=findText(card,"选择歌曲，新建《夜晚 R&B》");
+            TextView confirm=findText(card,"确认选择");
+            Rect shown=new Rect();
+            check(header!=null&&header.getGlobalVisibleRect(shown)&&shown.height()==header.getHeight()
+                  &&list.getCount()==3&&list.getItemAtPosition(2).toString().contains("微光")
+                  &&confirm!=null&&!confirm.isEnabled()&&!imeOpen(),"settled themed picker has full heading, three candidates, no keyboard");
+            return null;
+        });
+        click("取消");waitForDone();
+        check(freshLists().isEmpty()&&newPlaylistWrites==0&&newSongWrites==0,"cancelling themed picker leaves Android library empty");
+        tapPlaylistChip();
+        pickOption(2);pickOption(0);
+        check(freshLists().isEmpty()&&newPlaylistWrites==0&&newSongWrites==0,"toggling candidates cannot create an empty playlist");
+        screenshot("v158-playlist-pick.png");
+        click("确认选择");waitForDone();
+        waitUntil(()->read(panel,"retiringChoicePanel")==null&&read(panel,"activeTrace")==null);
+        List<ImportedPlaylist> rows=freshLists();
+        check(rows.size()==1&&newPlaylistWrites==1&&newSongWrites==1&&"夜晚 R&B".equals(rows.get(0).name)
+                &&"local".equals(rows.get(0).source)&&rows.get(0).songs.size()==2
+                &&"qa-158-c".equals(rows.get(0).songs.get(0).sourceId)&&"qa-158-a".equals(rows.get(0).songs.get(1).sourceId),
+            "fresh Android LibraryStore readback: local theme, one create, one add, exact C then A");
+        JSONObject task=persistedTask();
+        org.json.JSONArray receipts=task.getJSONArray("receipts");
+        String[] expected={"search_music_catalog","create_playlist","add_songs_to_playlist","get_playlist"};
+        check("done".equals(task.optString("phase"))&&CHIP.equals(task.optString("goal"))&&receipts.length()==expected.length,
+            "actual chip finished only with four stored receipts");
+        for(int i=0;i<expected.length;i++){
+            JSONObject event=receipts.getJSONObject(i);
+            check(expected[i].equals(event.optString("name"))&&event.optBoolean("verified")&&event.optBoolean("success")
+                &&!event.optBoolean("ignored"),"verified "+expected[i]);
+        }
+        SystemClock.sleep(1000);
+        screenshot("v158-playlist-done.png");
+        tapPlaylistChip();pickOption(1);click("确认选择");waitForDone();
+        List<ImportedPlaylist> again=freshLists();
+        check(again.size()==1&&newPlaylistWrites==1&&newSongWrites==1&&again.get(0).toJson().toString().equals(rows.get(0).toJson().toString())
+                &&!"done".equals(persistedTask().optString("phase")),"repeat chip cannot overwrite or duplicate same title");
+        JSONObject after=main.agentPlaybackState();
+        check(queueWrites==previousQueueWrites&&queue.equals(original)&&active==cursor&&
+              before.optBoolean("playing")==after.optBoolean("playing")&&before.optInt("queue_index",-1)==after.optInt("queue_index",-1)
+              &&before.optInt("queue_size",0)==after.optInt("queue_size",0)&&before.optString("song","").equals(after.optString("song","")),
+            "playlist-only task leaves player and queue untouched");
+    }
+    private void waitForSettledChoice()throws Exception{
+        waitUntil(()->read(panel,"choicePanel") instanceof View v&&v.isShown()&&v.getHeight()>0&&v.getClipBounds()==null
+                &&(float)read(v,"revealFraction")>=.999f&&(int)read(main,"agentPendingTurns")==0);
     }
     private void verifyDrawer()throws Exception{
         waitUntil(()->((View)read(panel,"choicePanel")).getClipBounds()==null);
@@ -292,7 +397,11 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
             list.performItemClick(list.getChildAt(at),at,list.getItemIdAtPosition(at));return null;});
     }
     private boolean imeOpen(){WindowInsets wi=main.getWindow().getDecorView().getRootWindowInsets();return Build.VERSION.SDK_INT>=30&&wi!=null&&wi.isVisible(WindowInsets.Type.ime());}
-    private void screenshot(String filename)throws Exception{SystemClock.sleep(300);Bitmap b=getUiAutomation().takeScreenshot();if(b!=null)try(FileOutputStream f=getTargetContext().openFileOutput(filename,0)){b.compress(Bitmap.CompressFormat.PNG,100,f);b.recycle();}}
+    private void screenshot(String filename)throws Exception{
+        if(ui(()->read(panel,"choicePanel")!=null))waitForSettledChoice();
+        SystemClock.sleep(300);Bitmap b=getUiAutomation().takeScreenshot();
+        if(b!=null)try(FileOutputStream f=getTargetContext().openFileOutput(filename,0)){b.compress(Bitmap.CompressFormat.PNG,100,f);b.recycle();}
+    }
     private static Field field(Object o,String name)throws Exception{Field f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f;}
     private static Object read(Object o,String name)throws Exception{return field(o,name).get(o);}
     private <T>T ui(Callable<T> action)throws Exception{AtomicReference<T> v=new AtomicReference<>();AtomicReference<Throwable> t=new AtomicReference<>();runOnMainSync(()->{try{v.set(action.call());}catch(Throwable ex){t.set(ex);}});if(t.get()!=null)throw new AssertionError(t.get());return v.get();}

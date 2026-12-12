@@ -24,5 +24,6 @@ jobs:
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
           python3 tests/V144AgentEvidenceTest.py
           python3 tests/AgentQueueIntentAndPositionTest.py
+          python3 tests/V158PlaylistCreationTest.py
           python3 tests/PlaybackChainLockTest.py
           gradle --no-daemon :app:assembleRelease

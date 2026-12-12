@@ -44,6 +44,7 @@ jobs:
           python3 tests/PlaybackChainLockTest.py
           python3 tests/V144AgentEvidenceTest.py
           python3 tests/AgentQueueIntentAndPositionTest.py
+          python3 tests/V158PlaylistCreationTest.py
           python3 tests/V145RangeApkDownloadTest.py
       - name: Build unsigned APK
         run: |

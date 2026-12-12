@@ -64,7 +64,7 @@ timeout 300 "${adb[@]}" shell am instrument -w -r "$queuepkg/$queueclass" 2>&1 |
 # Only reset data belonging to the debug target just created by this script above.
 "${adb[@]}" shell pm clear com.xingyu.music
 "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-timeout 300 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e v155_motion "${LUNAXY_CHOICE_MOTION:-0}" -e v155_choices "${LUNAXY_UNIFIED_CHOICES:-0}" -e v156_language "${LUNAXY_156_LANGUAGE:-0}" -e v157_short_queue "${LUNAXY_157_SHORT_QUEUE:-0}" "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log" || true
+timeout 300 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e v155_motion "${LUNAXY_CHOICE_MOTION:-0}" -e v155_choices "${LUNAXY_UNIFIED_CHOICES:-0}" -e v156_language "${LUNAXY_156_LANGUAGE:-0}" -e v157_short_queue "${LUNAXY_157_SHORT_QUEUE:-0}" -e v158_playlist "${LUNAXY_158_PLAYLIST:-0}" "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log" || true
 for frame in idle selected; do
     "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v154-choice-$frame.png" > "$out/choice-$frame.png" || true
 done
@@ -101,4 +101,17 @@ if [[ "${LUNAXY_157_SHORT_QUEUE:-0}" == 1 ]]; then
     grep -F 'cancelling short queue choice leaves it unchanged' "$out/choice.log"
     grep -F 'short queue selection writes exact approved tail once' "$out/choice.log"
     "${adb[@]}" exec-out run-as com.xingyu.music cat files/v157-short-queue.png > "$out/short-queue.png" || true
+fi
+
+if [[ "${LUNAXY_158_PLAYLIST:-0}" == 1 ]]; then
+    grep -F 'real chip reaches native picker before any write' "$out/choice.log"
+    grep -F 'cancelling themed picker leaves Android library empty' "$out/choice.log"
+    grep -F 'fresh Android LibraryStore readback: local theme, one create, one add, exact C then A' "$out/choice.log"
+    grep -F 'actual chip finished only with four stored receipts' "$out/choice.log"
+    grep -F 'repeat chip cannot overwrite or duplicate same title' "$out/choice.log"
+    grep -F 'playlist-only task leaves player and queue untouched' "$out/choice.log"
+    for frame in pick done; do
+        "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v158-playlist-$frame.png" > "$out/playlist-$frame.png"
+        test -s "$out/playlist-$frame.png"
+    done
 fi
