@@ -27,6 +27,7 @@ final class AgentTask {
             "add_songs_to_playlist","remove_songs_from_playlist","reorder_playlist"};
     final String goal;
     final AgentSelection selection;
+    final AgentPlaylistDraft draft;
     AgentSelection.Display displayed;
     int currentIndex=-1;
     final JSONObject state;
@@ -47,13 +48,28 @@ final class AgentTask {
     AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites) throws Exception {
         selection=reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
+        draft=selection==null?AgentPlaylistDraft.parse(input):null;
         this.desiredCount=number(input,"([0-9]{1,3}|[一二三四五六七八九十两])\\s*首(?:类似|相似|推荐|新歌|没听过|未听过)");
         this.requestedMinutes=minutes(java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC)
                 .replaceAll("[《「“][^》」”]*[》」”]",""));
         state=new JSONObject().put("id",UUID.randomUUID().toString()).put("goal",input)
                 .put("phase","running").put("steps",steps).put("dependencies",edges)
                 .put("receipts",events).put("calls",0).put("in_flight",new JSONObject());
-        if(selection==null)derive(AgentEvidence.intentText(input));
+        if(draft!=null){
+            if(draft.name.isEmpty()){awaiting=true;need("确认歌单名");}
+            else {
+                if(draft.themed){
+                    need(LOOKUP_TRACK);enable(LOOKUP,REC);
+                }
+                need(AgentPlaylistDraft.CREATE,LOOKUP_TRACK);
+                enable(AgentPlaylistDraft.CREATE,AgentPlaylistDraft.GET);
+                if(draft.themed){
+                    need(AgentPlaylistDraft.ADD,AgentPlaylistDraft.CREATE);
+                    enable(AgentPlaylistDraft.ADD);
+                }
+                need(AgentPlaylistDraft.CHECK,AgentPlaylistDraft.CREATE,AgentPlaylistDraft.ADD);
+            }
+        }else if(selection==null)derive(AgentEvidence.intentText(input));
         else if(selection.op==AgentSelection.Operation.ASK){awaiting=true;need("确认歌曲");}
         else {
             if(selection.byTitle)enable(LOOKUP);
@@ -105,7 +121,8 @@ final class AgentTask {
         if(!required.add(key))return;
         steps.put(key,new JSONObject().put("state","pending"));
         JSONArray deps=new JSONArray();
-        for(String dep:dependencies)if(required.contains(dep))deps.put(dep);
+        // A shared prerequisite (e.g. create before add) is not its own prerequisite.
+        for(String dep:dependencies)if(!key.equals(dep)&&required.contains(dep))deps.put(dep);
         edges.put(key,deps);
     }
     private void derive(String text)throws Exception {
@@ -152,7 +169,11 @@ final class AgentTask {
             enable("list_playlists","get_playlist","audit_playlist");
             if(writes.contains("playlist")){
                 enable(LOOKUP);
-                for(String t:PLAYLIST_WRITES)if(AgentEvidence.permits(t,"",text)){
+                // Unresolved creation must never fall through to an existing
+                // list or give the provider authority to invent a new name.
+                boolean unbound=any(text,"新建","创建","建立");
+                if(unbound)state.put("reason","请单独说明要新建的歌单名或主题，不会改动已有歌单。");
+                for(String t:PLAYLIST_WRITES)if(!unbound&&AgentEvidence.permits(t,"",text)){
                     enable(t);need(t,"create_playlist",DISCOVER);
                 }
                 if(!required.stream().anyMatch(k->Arrays.asList(PLAYLIST_WRITES).contains(k)))need("playlist");
@@ -194,8 +215,12 @@ final class AgentTask {
     boolean useHistory(){return required.isEmpty()||hasExplicitFollowUp&&!any(goal,"分析我最近","类似的新歌","我最近常听");}
     boolean complete(){return !required.isEmpty()&&events.length()>0&&verified.containsAll(required)&&!hasUncertain();}
     boolean hasUncertain(){return state.optJSONObject("in_flight").length()>0;}
-    boolean needsPlanner(){return required.size()>=3||hasWrites()&&required.size()>=2 && !required.contains(QUEUE_VIEW);}
+    boolean needsPlanner(){if(draft!=null)return false;return required.size()>=3||hasWrites()&&required.size()>=2 && !required.contains(QUEUE_VIEW);}
     String stepFor(String name,JSONObject args){
+        if(draft!=null){
+            if(REC.equals(name))return LOOKUP_TRACK;
+            if(AgentPlaylistDraft.GET.equals(name))return AgentPlaylistDraft.CHECK;
+        }
         return switch(name){
             case RECENT -> HISTORY;case PROFILE -> ANALYZE;case REC,"find_similar_songs" -> DISCOVER;
             case LOOKUP,"search_by_lyric" -> LOOKUP_TRACK;case MEMORY -> RECALL;case TASTE -> READ_PREF;
@@ -260,11 +285,13 @@ final class AgentTask {
         if(!ready(k)||!inPlan(k))return false;
         if(!AgentToolRegistry.isMutation(name,args))return true;
         if(!required.contains(k)||verified.contains(k)||state.optJSONObject("in_flight").has(k))return false;
+        if(draft!=null)return !draft.themed||draft.approved();
         if(selection!=null)return TIMER.equals(name)?selection.withTimer:selection.accepts(name,args);
         if(!AgentEvidence.permits(name,args.optString("action",""),goal))return false;
         return true;
     }
     String checkTarget(String name,JSONObject args) {
+        if(draft!=null)return draft.validate(name,args);
         if(name.equals(TIMER)){
             if(requestedMinutes<0||requestedMinutes>720||requestedMinutes==0&&!any(goal,"取消定时","取消睡眠","取消原定时","关闭定时器")
                     ||args.optInt("minutes",-1)!=requestedMinutes)
@@ -307,6 +334,9 @@ final class AgentTask {
         for(int i=0;i<all.length();i++){
             JSONObject item=all.getJSONObject(i);String name=item.getJSONObject("function").getString("name");
             if(!allowed.contains(name))continue;
+            // The candidate picker, not a model call, grants a themed write.
+            // Readback uses only the native ID, never a model-supplied selector.
+            if(draft!=null&&(draft.themed? !LOOKUP.equals(name)&&!REC.equals(name):!AgentPlaylistDraft.CREATE.equals(name)))continue;
             String k=stepFor(name,new JSONObject());
             if(!inPlan(k))continue;
             if(writeStep(k)&&(!ready(k)||verified.contains(k)||state.optJSONObject("in_flight").has(k)))continue;
@@ -381,6 +411,7 @@ final class AgentTask {
         if(seen.containsAll(required))state.put("proposal",accepted);
     }
     String brief(){
+        if(draft!=null)return draft.brief();
         Set<String> left=new LinkedHashSet<>(required);left.removeAll(verified);
         return "当前目标："+goal+"；下一可执行步骤："+nextStep()+"；已核验："+verified+"；待完成："+left+"；依赖："+edges+
                 "；计划："+state.optString("proposal","按待完成目标逐一执行")+"。只执行本轮任务，已核验的写入或状态不明的步骤不可重复。";
@@ -428,6 +459,7 @@ final class AgentTask {
             if(DISCOVER.equals(k))track(result.optJSONArray("tracks"),candidates);
             JSONObject p=result.optJSONObject("playlist");
             if(p!=null)track(p.optJSONArray("tracks"),availableRefs);
+            if(draft!=null&&LOOKUP_TRACK.equals(k)&&!draft.enough())confirmed=false;
             if(DISCOVER.equals(k)&& (candidates.isEmpty()||desiredCount>0&&candidates.size()<desiredCount))confirmed=false;
             if(ANALYZE.equals(k)&&!result.optBoolean("ready",false))confirmed=false;
             if(HISTORY.equals(k)&& result.has("tracks") && result.optJSONArray("tracks").length()==0)confirmed=false;

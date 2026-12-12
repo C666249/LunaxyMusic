@@ -146,7 +146,7 @@ public final class AgentRuntime {
                                 +(album.isEmpty()?"":" · "+album));
             }
             if(labels.isEmpty())throw new IllegalArgumentException("没有可供选择的有效目标");
-            int required=multi&&task.selection!=null?task.selection.exactPickCount:multi?0:1;
+            int required=!multi?1:task.draft!=null?task.draft.count:task.selection!=null?task.selection.exactPickCount:0;
             form=new ChoiceForm(title+(multi&&required>0?" · 请选择 "+required+" 首":""),labels,multi,required);
         }
     }
@@ -232,7 +232,7 @@ public final class AgentRuntime {
                     return;
                 }
                 if(form.multiple&&form.expectedCount>0&&selected.length!=form.expectedCount){
-                    offerChoice(new PendingChoice(task,"选择要加入的歌曲",true,p.options,p.rows,null,null,workingGeneration),listener);
+                    offerChoice(new PendingChoice(task,task.draft==null?"选择要加入的歌曲":task.draft.title(),true,p.options,p.rows,null,null,workingGeneration),listener);
                     return;
                 }
                 if(selected.length==0||selected.length>(form.multiple?20:1))throw new IllegalArgumentException("选择数量无效");
@@ -247,6 +247,11 @@ public final class AgentRuntime {
                 AgentConfigStore.Provider provider=config.snapshot();
                 if(workingProvider==null||!workingProvider.matches(provider))
                     throw new IllegalArgumentException("模型账户或配置已变化，未向新服务发送旧任务");
+                if(task.draft!=null){
+                    task.draft.approve(selected);
+                    commitDraft(task,listener);
+                    return;
+                }
                 if(task.state.optBoolean("proposed")){
                     // The signed-in listener clicked the one native proposal.
                     // Resolve a fresh queue and catalog; no model ID is accepted.
@@ -340,7 +345,8 @@ public final class AgentRuntime {
     public static boolean nativeQueueChoice(String goal){
         if(goal==null)return false;
         String clean=goal.trim();
-        if(clean.equals("查看上次任务")||clean.equals("查看任务进度")||isResume(clean))return true;
+        if(clean.equals("查看上次任务")||clean.equals("查看任务进度")||isResume(clean)
+                ||AgentPlaylistDraft.parse(clean)!=null)return true;
         AgentSelection s=AgentSelection.parse(clean,null);
         return s!=null&&(s.byTitle||s.source==AgentSelection.Source.QUEUE&&(s.picker||s.titles.size()==1||s.routing()));
     }
@@ -422,6 +428,23 @@ public final class AgentRuntime {
             localState.checkpoint(task.state);
             if(listener!=null)listener.onStatus("正在分析本轮目标");
             progress(task,listener);
+            if(task.draft!=null){
+                if(previous!=null&&task.verified.contains(AgentPlaylistDraft.CREATE)){
+                    task.state.put("resumable",false);
+                    end(task,listener,"上次已核验创建歌单；原选曲已失效。请查看该歌单后重新指定要加入的歌曲，未重复创建。");return;
+                }
+                if(task.draft.name.isEmpty()){
+                    task.awaiting=true;task.state.put("resumable",false);
+                    end(task,listener,"想创建什么主题的歌单？如果只要空歌单，请告诉我歌单名。");return;
+                }
+                if(provider.apiKey().trim().isEmpty()){
+                    // Same native read + explicit picker as a configured provider.
+                    // No untrusted assistant text or implicit model approval.
+                    if(task.draft.themed)prepareDraft(task,listener);
+                    else commitDraft(task,listener);
+                    return;
+                }
+            }
             if(task.recallOnly()||task.fixedMemoryWrite()){
                 memoryTurn(task,listener);return;
             }
@@ -504,6 +527,11 @@ public final class AgentRuntime {
                 String content=reply.isNull("content")?"":reply.optString("content","").trim();
                 JSONArray calls=reply.optJSONArray("tool_calls");
                 if(calls==null||calls.length()==0){
+                    if(task.draft!=null){
+                        // A stop/promise is never a write. Resolve only the
+                        // user's own theme and ask for a native selection.
+                        prepareDraft(task,listener);return;
+                    }
                     String readable=readableReply(content);
                     boolean falseClaim=AgentEvidence.claimsAction(readable);
                     if(task.required.isEmpty()){
@@ -586,6 +614,12 @@ public final class AgentRuntime {
                 f.accept(task,result);
                 if(task.hasUncertain()){end(task,listener,nativeAnswer(task));return;}
             }
+            if(task.draft!=null){
+                if(task.verified.contains(AgentPlaylistDraft.CREATE))commitDraft(task,listener);
+                else if(task.state.has("reason")&&!task.draft.themed)end(task,listener,nativeAnswer(task));
+                else prepareDraft(task,listener);
+                return;
+            }
             if(task.complete()&&task.hasWrites()){end(task,listener,nativeAnswer(task));return;}
             if(f.summarize||task.required.isEmpty()){
                 if(f.fallback!=null&&task.complete()){end(task,listener,f.fallback);return;}
@@ -607,6 +641,42 @@ public final class AgentRuntime {
             }
             f.calls=null;f.round++;
         }
+        end(task,listener,nativeAnswer(task));
+    }
+
+    private void prepareDraft(AgentTask task,Listener listener)throws Exception{
+        AgentPlaylistDraft draft=task.draft;
+        if(draft.themed){
+            // Two read tools at most, inclusive of the model's verified calls.
+            for(int attempt=0;attempt<2;attempt++){
+                String lookup=draft.nextLookup();
+                if(lookup.isEmpty())break;
+                checkActive();
+                if(listener!=null)listener.onStatus("正在核对曲库候选");
+                dispatch(task,lookup,draft.query(lookup).toString(),listener,false);
+            }
+            if(!draft.enough()){
+                task.markReadFailure();
+                task.state.put("reason",draft.insufficient());
+                end(task,listener,nativeAnswer(task));return;
+            }
+        }
+        offerChoice(new PendingChoice(task,draft.title(),draft.themed,draft.options(),null,null,null,workingGeneration),listener);
+    }
+
+    /** One native continuation: never ask a model to reconstruct the approved
+     * selection or infer which same-named object was just created. */
+    private void commitDraft(AgentTask task,Listener listener)throws Exception{
+        AgentPlaylistDraft draft=task.draft;
+        if(!task.verified.contains(AgentPlaylistDraft.CREATE)){
+            dispatch(task,AgentPlaylistDraft.CREATE,new JSONObject().put("name",draft.name).toString(),listener,false);
+            if(!task.verified.contains(AgentPlaylistDraft.CREATE)){end(task,listener,nativeAnswer(task));return;}
+        }
+        if(draft.themed){
+            dispatch(task,AgentPlaylistDraft.ADD,draft.addArguments().toString(),listener,false);
+            if(!task.verified.contains(AgentPlaylistDraft.ADD)){end(task,listener,nativeAnswer(task));return;}
+        }
+        dispatch(task,AgentPlaylistDraft.GET,new JSONObject().put("playlist",draft.id()).toString(),listener,false);
         end(task,listener,nativeAnswer(task));
     }
 
@@ -900,7 +970,9 @@ public final class AgentRuntime {
         if(mutation&&reason.isEmpty()&&target==null){
             boolean fromQueue=task.selection!=null?task.selection.source==AgentSelection.Source.QUEUE:
                     task.required.contains(AgentTask.QUEUE_VIEW)&&!task.verified.contains("queue");
-            try{target=tools.destination(name,args,fromQueue,null);}
+            try{target=task.draft!=null&&AgentPlaylistDraft.ADD.equals(name)
+                    ?tools.createdDestination(args,task.draft.name,task.draft.generation())
+                    :tools.destination(name,args,fromQueue,null);}
             catch(IllegalArgumentException mismatch){reason=errorText(mismatch);}
         }
         JSONObject result;
@@ -933,6 +1005,7 @@ public final class AgentRuntime {
                 checkActive();
                 result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
+                if(task.draft!=null)result=task.draft.verify(name,result);
             }finally{tools.choiceGuard(null);}
         }
         task.record(name,args,result,blocked);
