@@ -53,7 +53,7 @@ final class AgentTask {
         state=new JSONObject().put("id",UUID.randomUUID().toString()).put("goal",input)
                 .put("phase","running").put("steps",steps).put("dependencies",edges)
                 .put("receipts",events).put("calls",0).put("in_flight",new JSONObject());
-        if(selection==null)derive(input);
+        if(selection==null)derive(AgentEvidence.intentText(input));
         else if(selection.op==AgentSelection.Operation.ASK){awaiting=true;need("确认歌曲");}
         else {
             if(selection.freshRecommendations){need(DISCOVER);enable(REC);}
@@ -77,14 +77,26 @@ final class AgentTask {
         if(n.matches("[0-9]+"))return Integer.parseInt(n);
         return "零一二三四五六七八九十".indexOf(n);
     }
+    private static final Pattern DURATION=Pattern.compile(
+            "(?<![0-9零〇一二三四五六七八九十百千两])([0-9]{1,3}|[零〇一二两三四五六七八九十百]{1,6})\\s*(个半小时|个?小时|分钟)");
     private static int minutes(String s){
         if(any(s,"取消定时","取消睡眠","取消原定时","关闭定时器"))return 0;
-        if(any(s,"半小时","半个小时"))return 30;
-        int m=number(s,"(?<![0-9一二三四五六七八九十百])([0-9]{1,3}|[一二三四五六七八九十两])\\s*分钟");
-        Matcher tens=Pattern.compile("([一二三四五六七八九])?十([一二三四五六七八九])?分钟").matcher(s);
-        if(tens.find())m=(tens.group(1)==null?1:"零一二三四五六七八九".indexOf(tens.group(1)))*10
-                +(tens.group(2)==null?0:"零一二三四五六七八九".indexOf(tens.group(2)));
-        int h=number(s,"([0-9]{1,2}|[一二三四五六七八九十两])\\s*(?:个)?小时");
+        Matcher duration=DURATION.matcher(s);
+        int h=-1,m=-1;
+        while(duration.find()){
+            int value;
+            try{value=AgentQueuePlacement.ordinal(duration.group(1));}
+            catch(IllegalArgumentException invalid){return -1;}
+            if("分钟".equals(duration.group(2))){
+                if(m!=-1)return -1; // multiple independent times require clarification
+                m=value;
+            }else{
+                if(h!=-1||m!=-1)return -1;
+                h=value;
+                if("个半小时".equals(duration.group(2)))m=30;
+            }
+        }
+        if(h<0&&m<0&&any(s,"半小时","半个小时"))return 30;
         return h<0?m:h*60+Math.max(0,m);
     }
     private void enable(String... names){allowed.addAll(Arrays.asList(names));}

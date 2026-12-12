@@ -75,3 +75,11 @@ if [[ "${LUNAXY_CHOICE_MOTION:-0}" == 1 ]]; then
     grep -F 'Android draws intermediate clip geometry' "$out/choice.log"
     grep -F 'reverse drawer completes and detaches outgoing view' "$out/choice.log"
 fi
+
+if [[ "${LUNAXY_UNIFIED_CHOICES:-0}" == 1 ]]; then
+    grep -F 'playlist choice resumed the original write exactly once in tap order' "$out/choice.log"
+    grep -F 'explicit independent timer continued after confirmed queue placement' "$out/choice.log"
+    for fixture in playlist placement; do
+        "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v155-choice-$fixture.png" > "$out/choice-$fixture.png" || true
+    done
+fi

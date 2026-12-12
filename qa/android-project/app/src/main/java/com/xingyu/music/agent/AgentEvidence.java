@@ -21,6 +21,9 @@ final class AgentEvidence {
         if("content_filter".equals(reason))throw new IllegalStateException("服务商未返回完整回复");
         throw new IllegalStateException("模型结束状态与响应内容不一致，未执行指令");
     }
+    /** Quoted object names can contain verbs, ordinals and times. They identify
+     * the object but must never be mistaken for another authorized action. */
+    static String intentText(String input){return input.replaceAll("[《「“][^》」”]*[》」”]","《标题》");}
     static boolean any(String s,String... terms){for(String t:terms)if(s.contains(t))return true;return false;}
     // A queue can be a source, not an edit target. Remove only the playlist transfer
     // clause before testing for an additional, independently requested queue edit.
@@ -45,9 +48,11 @@ final class AgentEvidence {
         return any(q,"不要操作","不许操作","不做任何操作","只解释","仅解释","假如","假设","举例说明","怎么使用","怎么操作","如何使用","为什么","不要执行","不用执行","不用修改","禁止修改","别修改");
     }
     static Set<String> required(String raw){
-        String s=raw==null?"":raw.toLowerCase(Locale.ROOT).trim();
+        String s=raw==null?"":intentText(raw).toLowerCase(Locale.ROOT).trim();
         Set<String> out=new LinkedHashSet<>();
         if(blocked(s))return out;
+        // A negated timer tail is not a pause-now request either.
+        s=s.replaceAll("(?:不要|不用|别|不许|无需)(?:再)?(?:设置|设定|设)?[0-9零〇一二两三四五六七八九十百半 ]+(?:分钟|个?小时)后(?:暂停|停止播放)","");
         if(memoryQuery(s)&&!any(s,"然后","再帮我","并播放","并加入","并设置","同时","之后再"))return out;
         if(memoryEdit(s)&&!any(s,"不要","怎么","如何","别改")){out.add("taste");return out;}
         if(s.contains("只允许编辑当前播放队列")){out.add("queue");return out;}
@@ -111,14 +116,17 @@ final class AgentEvidence {
         String c=category(tool,action);
         if(c.isEmpty())return true;
         if(!required(input).contains(c))return false;
-        String q=input==null?"":input.toLowerCase(Locale.ROOT);
+        String q=input==null?"":intentText(input).toLowerCase(Locale.ROOT);
         if("undo_last_music_action".equals(tool))return any(q,"撤销","回退")&&!any(q,"不要撤销","别撤销");
         if("playlist".equals(c)){
-            if("delete_playlist".equals(tool))return any(q,"删除歌单","删除这个歌单","删除名为","删掉歌单")&&!any(q,"歌曲","这首","那首","歌单里","从","不要删","别删");
+            boolean wholeList=any(q,"删除歌单","删除这个歌单","删除名为","删掉歌单")
+                    &&!any(q,"歌曲","这首","那首","歌单里","歌单中","从","不要删","别删")
+                    &&!q.matches(".*歌单(?:名为|叫)?《标题》(?:里|中|内|的).*");
+            if("delete_playlist".equals(tool))return wholeList;
             if("rename_playlist".equals(tool))return any(q,"改名","重命名")&&!any(q,"别改名","不要改名");
             if("create_playlist".equals(tool))return any(q,"创建","新建")&&!any(q,"不要创建","不要新建");
             if("reorder_playlist".equals(tool))return any(q,"重排","排序","调整顺序")&&!any(q,"不要排","不要调整");
-            if("remove_songs_from_playlist".equals(tool))return any(q,"移除","去掉","删掉","删除")&&!any(q,"不要删","别删","不要移除","别移除");
+            if("remove_songs_from_playlist".equals(tool))return !wholeList&&any(q,"移除","去掉","删掉","删除")&&!any(q,"不要删","别删","不要移除","别移除");
             if("add_songs_to_playlist".equals(tool))return any(q,"添加","加入","加进","写进")&&!any(q,"不要添加","不要加入","别加入");
             return false;
         }

@@ -120,6 +120,7 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 pickOption(1);pickOption(0);click("确认选择");
                 waitUntil(()->read(panel,"choicePanel") instanceof View view&&view.getHeight()>0&&options(view).getCount()==2);
                 check(playlistWrites==0,"choosing source never guesses either same-name playlist");
+                screenshot("v155-choice-playlist.png");
                 pickOption(1);click("确认选择");waitForDone();
                 ui(()->{
                     check(playlistWrites==1&&lists.get(0).songs.isEmpty()&&lists.get(1).songs.size()==3
@@ -132,6 +133,7 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 View placement=ui(()->(View)read(panel,"choicePanel"));
                 int next=ui(()->optionByPrefix(placement,"下一首"));
                 check(next>=0&&queueWrites==0&&timerMinutes==0,"queue position choice has no premature write");
+                screenshot("v155-choice-placement.png");
                 pickOption(next);click("确认选择");waitForDone();
                 ui(()->{
                     check(queueWrites==1&&queue.get(1).title.equals("晨光"),"picked placement changed the actual fixture order once");

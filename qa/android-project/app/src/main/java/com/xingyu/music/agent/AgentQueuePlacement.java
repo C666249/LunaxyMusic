@@ -63,7 +63,7 @@ public final class AgentQueuePlacement {
     private static final java.util.regex.Pattern SOURCE_ONE=java.util.regex.Pattern.compile("^(?:把|将|从|请把|帮我把)(?:当前|我的)?(?:播放)?(?:队列|列表)(?:中的|里的|中|里|的)?第"+NUM+UNIT+"(?:歌曲|歌)?(?=(?:放到|放在|加到|加进|加在|加入|添加|插到|插在|排到|排在|挪到|移到))");
     static int sourceNumber(String raw){java.util.regex.Matcher m=SOURCE_ONE.matcher(norm(raw));return m.find()?ordinal(m.group(1)):-1;}
     private static String norm(String s){return java.text.Normalizer.normalize(s==null?"":s,java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("\\s+","");}
-    private static int ordinal(String s){
+    static int ordinal(String s){
         if(s.matches("[0-9]+"))return Integer.parseInt(s);
         s=s.replace('两','二').replace('〇','零');
         if(!s.matches("(?:[一二三四五六七八九]千)?(?:零?[一二三四五六七八九]百)?(?:零?[一二三四五六七八九]?十)?(?:零?[一二三四五六七八九])?")||s.isEmpty())throw new IllegalArgumentException("队列序号不明确");

@@ -10,7 +10,8 @@ with tempfile.TemporaryDirectory() as wd:
     put(d,'com/xingyu/music/agent/AgentConfigStore.java','''package com.xingyu.music.agent;
 class AgentConfigStore {
   record Provider(String apiKey,String model,String name){String baseUrl(){return "mock://local";}}
-  Provider snapshot(){return new Provider("mock","test","stub");}
+  static String testKey="mock";
+  Provider snapshot(){return new Provider(testKey,"test","stub");}
 }''')
     put(d,'com/xingyu/music/agent/AgentModelClient.java','''package com.xingyu.music.agent;
 import org.json.*;import java.util.*;

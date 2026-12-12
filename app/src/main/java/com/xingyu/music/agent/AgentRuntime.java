@@ -52,18 +52,41 @@ public final class AgentRuntime {
             this.title=title; this.labels=java.util.Collections.unmodifiableList(labels); this.multiple=multiple;
         }
     }
-    /** An in-memory continuation is the exact in-flight call, not a prompt to repeat
-     * the goal. Provider credentials and the transcript are never checkpointed. */
+    /** A short-lived account binding for ALL pending choices, including a pure
+     * native continuation after model-assisted recommendation. Neither a provider
+     * object nor the digest is saved in checkpoints, history, receipts or UI. */
+    private static final class ProviderStamp {
+        private final byte[] salt=new byte[16],providerStamp;
+        ProviderStamp(AgentConfigStore.Provider p)throws Exception{
+            new java.security.SecureRandom().nextBytes(salt);
+            providerStamp=stamp(p);
+        }
+        private byte[] stamp(AgentConfigStore.Provider p)throws Exception{
+            java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
+            digest.update(salt);
+            for(String value:new String[]{p.name(),p.baseUrl(),p.model(),p.apiKey()}){
+                byte[] field=value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                digest.update(java.nio.ByteBuffer.allocate(4).putInt(field.length).array());
+                digest.update(field);
+                java.util.Arrays.fill(field,(byte)0);
+            }
+            return digest.digest();
+        }
+        boolean matches(AgentConfigStore.Provider p)throws Exception{
+            return java.security.MessageDigest.isEqual(providerStamp,stamp(p));
+        }
+    }
+    private ProviderStamp workingProvider; // worker only, scoped to workingGeneration
+
+    /** A continuation is the exact in-flight call, not a prompt to repeat the goal.
+     * The transcript is never checkpointed. */
     private static final class ModelFrame {
         final JSONArray turn;
-        final String endpoint,model;
         JSONArray calls;
         int round,repairs,stalls,total,index,progress;
         boolean summarize,usefulRead;
         String fallback;
-        ModelFrame(JSONArray turn,AgentConfigStore.Provider p){
-            this.turn=turn;endpoint=p.baseUrl();model=p.model();
-        }
+        ModelFrame(JSONArray turn){this.turn=turn;}
         void accept(AgentTask task,JSONObject result)throws Exception{
             JSONObject call=calls.getJSONObject(index);
             String name=call.getJSONObject("function").getString("name");
@@ -94,8 +117,10 @@ public final class AgentRuntime {
             java.util.List<String> labels=new java.util.ArrayList<>();
             for(int i=0;i<this.options.length();i++){
                 JSONObject row=this.options.getJSONObject(i);
+                String album=row.optString("album","");
                 labels.add(row.has("label")?row.getString("label"):
-                        "第 "+row.getInt("track_number")+" 首 · "+row.optString("title")+" · "+row.optString("artist","未知歌手"));
+                        "第 "+row.getInt("track_number")+" 首 · "+row.optString("title")+" · "+row.optString("artist","未知歌手")
+                                +(album.isEmpty()?"":" · "+album));
             }
             if(labels.isEmpty())throw new IllegalArgumentException("没有可供选择的有效目标");
             form=new ChoiceForm(title,labels,multi);
@@ -167,6 +192,7 @@ public final class AgentRuntime {
         return executor.submit(()->{
             PendingChoice p=pendingChoice;
             if(!ownsChoice(form)||p==null||p.form!=form){
+                if(p!=null&&p.form==form&&pendingChoice==p)pendingChoice=null;
                 if(listener!=null){listener.onTaskOutcome("rejected");listener.onAssistant("这个选择已经失效，没有执行。");}return;
             }
             pendingChoice=null;
@@ -191,6 +217,8 @@ public final class AgentRuntime {
                 if(task.selection!=null&&task.selection.previous!=null&&!task.selection.previous.fresh())
                     throw new IllegalArgumentException("原列表已经过期");
                 AgentConfigStore.Provider provider=config.snapshot();
+                if(workingProvider==null||!workingProvider.matches(provider))
+                    throw new IllegalArgumentException("模型账户或配置已变化，未向新服务发送旧任务");
                 if(p.kind==AgentToolRegistry.ChoiceKind.TRACK){
                     int[] ordinals=new int[selected.length];
                     for(int i=0;i<selected.length;i++)ordinals[i]=p.options.getJSONObject(selected[i]).getInt("track_number")-1;
@@ -198,11 +226,12 @@ public final class AgentRuntime {
                     selectionTurn(task,listener,provider,false);return;
                 }
                 ModelFrame frame=p.frame;
-                if(frame!=null&&(!frame.endpoint.equals(provider.baseUrl())||!frame.model.equals(provider.model())))
-                    throw new IllegalArgumentException("模型配置已变化，未向新服务发送旧任务");
                 if(!p.target.current()){refreshDestination(task,listener,p.target,frame);return;}
                 JSONObject result=dispatch(task,p.target.tool,p.target.original.toString(),listener,false,frame,p.target,selected[0]);
                 if(task.state.optBoolean("choice_pending"))return;
+                if("not_executed".equals(result.optString("status"))&&workingGeneration==generation.get()&&!p.target.current()){
+                    refreshDestination(task,listener,p.target,frame);return;
+                }
                 if(!result.optBoolean("success")||!result.optBoolean("verified")||task.hasUncertain()){
                     end(task,listener,nativeAnswer(task));return;
                 }
@@ -336,6 +365,11 @@ public final class AgentRuntime {
         ModelFrame frame=null;
         try {
             checkActive();
+            if(workingProvider!=null&&!workingProvider.matches(provider)){
+                displayed=null;lastFavoriteKeys=null;
+                while(history.length()>1)history.remove(1);
+            }
+            workingProvider=new ProviderStamp(provider);
             task=new AgentTask(input,previous==null?displayed:null,previous!=null&&previous.getJSONObject("in_flight").has("favorites"));
             if(task.selection==null){displayed=null;lastFavoriteKeys=null;}
             tools.beginMusicTurn(input);
@@ -373,7 +407,7 @@ public final class AgentRuntime {
                 for(int i=start;i<history.length();i++)turn.put(history.get(i));
             }
             turn.put(new JSONObject().put("role","user").put("content",input));
-            frame=new ModelFrame(turn,provider);
+            frame=new ModelFrame(turn);
             runModel(task,listener,provider,frame);
         } catch(Exception error) {
             if(error instanceof InterruptedException || Thread.currentThread().isInterrupted()){
@@ -493,6 +527,9 @@ public final class AgentRuntime {
     }
     private void selectionTurn(AgentTask task,Listener listener,AgentConfigStore.Provider provider,boolean resuming)throws Exception{
         AgentSelection pick=task.selection;
+        if(resuming&&pick.withTimer&&task.verified.contains(pick.writeStep())&&onlyTimer(task)){
+            finishSelection(task,listener);return;
+        }
         if(pick.op==AgentSelection.Operation.ASK||resuming){
             task.awaiting=true;task.state.put("resumable",false);
             end(task,listener,resuming?"不能沿用旧列表的序号，请重新查看列表并指定歌曲。":pick.reason);return;
@@ -582,7 +619,14 @@ public final class AgentRuntime {
                 finishSelection(task,listener);return;
             }
         }
-        dispatch(task,pick.writeTool(),args.toString(),listener,false);
+        JSONObject result=dispatch(task,pick.writeTool(),args.toString(),listener,false);
+        if(pick.userChose()&&pick.source==AgentSelection.Source.QUEUE&&"not_executed".equals(result.optString("status"))
+                &&generation.get()==workingGeneration&&!task.hasUncertain()){
+            JSONObject got=dispatch(task,AgentTask.QUEUE,"{}",listener,false);
+            if(got.optBoolean("success")&&pick.staleQueue(got.getJSONArray("queue"))){
+                refreshTracks(task,listener,got.getJSONArray("queue"));return;
+            }
+        }
         finishSelection(task,listener);
     }
     private static boolean onlyTimer(AgentTask task){
@@ -733,8 +777,6 @@ public final class AgentRuntime {
         localState.checkpoint(task.state);
         if(listener!=null)listener.onToolResult(name,result.optBoolean("success",false),compactToolResult(result.toString()));
         if(offer)offerDestination(task,listener,target,frame,false);
-        else if(approved!=null&&"not_executed".equals(result.optString("status"))&&workingGeneration==generation.get()&&!approved.current())
-            refreshDestination(task,listener,approved,frame);
         return result;
     }
 
