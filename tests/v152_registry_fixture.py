@@ -19,11 +19,26 @@ def fixture(d):
     d = Path(d)
     jar = Path(tempfile.gettempdir()) / 'lunaxy-v152-orgjson-20250517.jar'
     if not jar.is_file():
-        with urllib.request.urlopen('https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar', timeout=25) as r:
-            data = r.read()
-        if hashlib.sha256(data).hexdigest() != JSON_SHA256:
-            raise ValueError('Untrusted org.json test library')
-        jar.write_bytes(data)
+        # Public Actions runners can be throttled by one Maven Central front door.
+        # All mirrors must provide the exact same pinned test-only artifact.
+        path = '/maven2/org/json/json/20250517/json-20250517.jar'
+        hosts = ('https://repo.maven.apache.org',
+                 'https://maven-central.storage-download.googleapis.com',
+                 'https://repo1.maven.org')
+        errors = []
+        for host in hosts:
+            try:
+                with urllib.request.urlopen(host + path, timeout=12) as response:
+                    data = response.read(256 * 1024 + 1)
+            except OSError as error:
+                errors.append(str(error))
+                continue
+            if hashlib.sha256(data).hexdigest() != JSON_SHA256:
+                raise ValueError('Untrusted org.json test library')
+            jar.write_bytes(data)
+            break
+        else:
+            raise OSError('Unable to fetch the pinned org.json test library: ' + '; '.join(errors))
     if hashlib.sha256(jar.read_bytes()).hexdigest() != JSON_SHA256:
         raise ValueError('Unexpected org.json test library')
     put(d,'android/content/SharedPreferences.java','''package android.content;
