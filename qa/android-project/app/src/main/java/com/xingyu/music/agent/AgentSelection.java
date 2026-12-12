@@ -13,7 +13,7 @@ import static com.xingyu.music.agent.AgentEvidence.any;
  * Data originates only in native read receipts. Visible text is never a capability. */
 final class AgentSelection {
     enum Source { QUEUE, RESULTS, CURRENT, FAVORITES }
-    enum Operation { PLAY, SAVE, CHECK, ASK }
+    enum Operation { PLAY, SAVE, CHECK, ASK, INSPECT }
     static final String FAVORITES="get_favorites", SAVE="add_to_favorites", PLAY="play_selected_track";
     static final String CHECK="核对本机收藏";
     private static final Pattern SLICE=Pattern.compile("(第|前面?)([0-9]+|[零一二两三四五六七八九十百]+)(?:个|首|曲|支|条|号|位|$)");
@@ -50,6 +50,10 @@ final class AgentSelection {
     final String reason;
     final Display previous;
     final Set<String> titles=new LinkedHashSet<>();
+    boolean picker, multiple, freshRecommendations;
+    JSONArray approvedRows(){return choiceSnapshot;}
+    private int[] chosen;
+    private JSONArray choiceSnapshot;
     private final JSONArray refs=new JSONArray();
     private final JSONArray keys=new JSONArray();
 
@@ -87,9 +91,21 @@ final class AgentSelection {
         boolean edit=any(s,"加到队","插入","插到","下第","待播第","之后","前面加","移动","挪到","移到","调到第","移除","删除","定时","分钟后","小时后","再设置","再帮我","下一首","上一首","排序","加入队列");
         Matcher slice=SLICE.matcher(s);
         boolean sliced=slice.find();
+        boolean wantsPick=any(s,"选一首","挑一首","选择一首","选几首","挑几首","选歌曲","挑歌曲","让我选","我来选","自己选","自己挑","让我挑","给我选","供我选","点选","选择面板");
         boolean favoriteRead=favorites&&any(s,"没","不在","找不到","查","看","核对","列出","有哪些","有什么","几首","多少","是否","了吗","在哪","有吗","呢","显示");
         boolean play=any(verbs,"播放","放一下","放下","我要听","我想听","想听","切到","切换到","跳到","来一首","来个","听听","帮我放","给我放","播一下","播第","听第","放第","放这","播这","来第")||verbs.endsWith("放")||verbs.endsWith("播");
-        if(favoriteRead&&!edit&&!any(s,"不要看","别看","不用看","不要查","别查","不许查")&&!any(s,"如何","怎么用")&&
+        // A request to *choose from new recommendations* authorizes discovery, not a
+        // speculative play/save of the first hit. A plain "give me choices" is read-only.
+        if(wantsPick&&any(s,"推荐","找几首新歌")&&!queue&&!edit&&!any(s,"刚才","刚刚","刚推荐","上面","搜到","搜索结果",
+                "不要推荐","别推荐","别给我推荐","不要给我推荐","不用推荐","不想推荐","不推荐","取消","举例","假如","如果","怎么","如何","为什么","撤销","移除","删除","歌单","定时")){
+            boolean explicitSave=!negative&&favorites&&any(s,"收藏","加红心","加入喜欢");
+            boolean explicitPlay=!negative&&play;
+            if(explicitSave&&explicitPlay)return ask("想播放还是收藏？请先指定一个动作。");
+            AgentSelection pick=new AgentSelection(explicitSave?Operation.SAVE:explicitPlay?Operation.PLAY:Operation.INSPECT,Source.RESULTS,0,1,null,"");
+            pick.picker=true;pick.freshRecommendations=true;pick.multiple=explicitSave&&any(s,"几首","多首");
+            return pick;
+        }
+        if(favoriteRead&&!wantsPick&&!edit&&!any(s,"不要看","别看","不用看","不要查","别查","不许查")&&!any(s,"如何","怎么用")&&
                 (query||!play)&&!any(s,"推荐几","帮我推荐","分析我","打开网页","歌单里"))
             return new AgentSelection(Operation.CHECK,Source.FAVORITES,0,0,prior,"");
         if(negative||query||edit||any(s,"歌单","加入接下来","排到","放到队","放在队","记住","记忆","偏好","搜索一下","帮我搜","再给我推荐","然后","并且","同时"))return null;
@@ -99,7 +115,8 @@ final class AgentSelection {
         if(!save&&!play)return null;
         if(sliced&&s.contains("《")&&!save)return null; // e.g. a real song entitled 《第七首》
         if(play&&favorites&&!save)return null;
-        if(!sliced&&!save)return null;
+        boolean listIntent=queue||result||prior!=null;
+        if(!sliced&&!save&&!(play&&listIntent&&(wantsPick||s.contains("《"))))return null;
         if(sliced&&s.matches(".*(?:第|前)[0-9零一二两三四五六七八九十百]+(?:首|个)?(?:和|与|、|到|至|,)[0-9零一二两三四五六七八九十百]+.*"))
             return ask("请一次指定一个序号，或连续的前几首。");
         int start=0,count=1;
@@ -112,26 +129,50 @@ final class AgentSelection {
             if(prefix)count=n;else start=n-1;
             current=false;
         }else if(s.contains("《"))named=true;
-        else if(!current)return ask("请说明要收藏哪首歌，例如刚才列表中的第几首。");
+        else if(!current&&!wantsPick&&!listIntent)return ask("请说明要收藏哪首歌，例如刚才列表中的第几首。");
         if(prior!=null&&!prior.fresh())return ask("上次列表已过期，请先重新查看列表。");
         Source source=current?Source.CURRENT:queue?Source.QUEUE:prior!=null?prior.source:!result&&play?Source.QUEUE:Source.RESULTS;
         if(result&&!queue&&(prior==null||prior.source!=Source.RESULTS))return ask("没有可核对的推荐或搜索列表，请先查看歌曲。");
         if(source==Source.RESULTS&&prior==null)return ask("没有可核对的歌曲列表。请先查看推荐、搜索结果或播放队列。");
         if(source==Source.FAVORITES)return ask("请说明是播放队列还是推荐结果中的歌曲。");
         AgentSelection pick=new AgentSelection(save?Operation.SAVE:Operation.PLAY,source,start,count,prior,"");
+        if(!sliced&&!named&&!current&&(wantsPick||save&&listIntent)){
+            pick.picker=true;pick.multiple=save&&any(s,"几首","多首","选歌曲","挑歌曲");
+        }
         if(named){
             Matcher names=TITLE.matcher(s);
             while(names.find())pick.titles.add(names.group(1));
-            if(pick.titles.isEmpty()||pick.titles.size()>20||source!=Source.RESULTS)return ask("请从刚才列出的歌曲中指定准确名称或序号。");
+            if(play&&!save&&pick.titles.size()>1)return ask("请指定要播放的其中一首，不会自动播放最后一首。");
+            if(pick.titles.isEmpty()||pick.titles.size()>20||source!=Source.RESULTS&&source!=Source.QUEUE)return ask("请从刚才列出的歌曲中指定准确名称或序号。");
         }
         return pick;
     }
 
     String writeTool(){return op==Operation.SAVE?SAVE:source==Source.QUEUE?"edit_play_queue":PLAY;}
     String writeStep(){return op==Operation.SAVE?"favorites":"play";}
+    /** Return only verifiable candidates. A successful exact reference/ordinal needs no extra tap. */
+    JSONArray options(JSONArray rows)throws Exception{
+        JSONArray options=new JSONArray();
+        if(chosen!=null||rows==null||!picker&&titles.size()!=1)return options;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if((picker||titles.contains(row.optString("title")))&&!row.optString("key").isEmpty()&&!row.optString("song_ref").isEmpty())
+                options.put(new JSONObject(row.toString()).put("track_number",i+1));
+        }
+        return picker||options.length()>1?options:new JSONArray();
+    }
+    void choose(int[] positions,JSONArray snapshot){chosen=positions.clone();choiceSnapshot=snapshot;}
+    boolean userChose(){return chosen!=null;}
+    int selectedIndex(){return chosen==null?start:chosen[0];}
     String bind(JSONArray rows)throws Exception{
         if(rows==null)return "没有可核对的歌曲列表。";
-        if(!titles.isEmpty()){
+        if(chosen!=null){
+            if(rows.length()!=choiceSnapshot.length())return "列表长度已变化，本次选择已失效，没有执行。";
+            for(int i=0;i<rows.length();i++)if(!rows.getJSONObject(i).optString("key").equals(choiceSnapshot.getJSONObject(i).optString("key")))
+                return "列表顺序已变化，本次选择已失效，没有执行。";
+            for(int i:chosen)select(rows.getJSONObject(i));
+        }else if(picker){return "没有可选择的歌曲，未执行。";}
+        else if(!titles.isEmpty()){
             for(String title:titles){
                 JSONObject match=null;
                 for(int i=0;i<rows.length();i++){
@@ -141,6 +182,9 @@ final class AgentSelection {
                     match=row;
                 }
                 if(match==null)return "列表中没有找到《"+title+"》，未修改收藏。";
+                if(source==Source.QUEUE){
+                    for(int i=0;i<rows.length();i++)if(rows.getJSONObject(i)==match){chosen=new int[]{i};break;}
+                }
                 select(match);
             }
         }else {
@@ -161,7 +205,7 @@ final class AgentSelection {
     JSONArray keys(){return keys;}
     JSONObject args()throws Exception{
         if(op==Operation.SAVE)return new JSONObject().put("song_refs",refs);
-        if(source==Source.QUEUE)return new JSONObject().put("action","play_at").put("index",start);
+        if(source==Source.QUEUE)return new JSONObject().put("action","play_at").put("index",selectedIndex());
         return new JSONObject().put("song_ref",refs.getString(0));
     }
     boolean accepts(String name,JSONObject proposed){

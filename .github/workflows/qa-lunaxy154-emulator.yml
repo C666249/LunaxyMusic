@@ -1,0 +1,50 @@
+name: Lunaxy V154 Android emulator acceptance
+on:
+  push:
+    branches: [qa/lunaxy154-android]
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Compile and provision an isolated Android 16 AVD
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'system-images;android-36;default;x86_64'
+          echo no | avdmanager create avd --name LunaxyQa --package 'system-images;android-36;default;x86_64'
+          gradle --no-daemon :app:assembleDebug
+      - name: Real UI and playback instrumentation
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/emulator/emulator" -avd LunaxyQa -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader_indirect -port 5554 > emulator.log 2>&1 &
+          trap 'kill "$!" 2>/dev/null || true' EXIT
+          adb -s emulator-5554 wait-for-device
+          for i in $(seq 1 150); do
+            [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break
+            sleep 2
+          done
+          adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+          adb -s emulator-5554 shell wm dismiss-keyguard || true
+          bash tests/android/run-v154-acceptance.sh emulator-5554 results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-36-acceptance
+          path: |
+            emulator.log
+            results/

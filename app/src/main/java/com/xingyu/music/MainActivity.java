@@ -2105,7 +2105,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if (agentVoiceListening || agentSpeechSession != null) stopAgentVoiceInput();
                 else startAgentVoiceInput();
             }
-            @Override public void onClose() { hideAgentPanel(); }
+            @Override public void onClose() {
+                if(agentRuntime!=null)agentRuntime.invalidateChoices();hideAgentPanel();
+            }
+            @Override public void onChoiceSurfaceClosed(){if(agentRuntime!=null)agentRuntime.invalidateChoices();}
             @Override public void onSettings() { showAgentSettings(); }
             @Override public void onNewConversation() { newAgentConversation(); }
             @Override public void onSelectConversation(String id) { selectAgentConversation(id); }
@@ -2274,15 +2277,18 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void sendAgentMessage(String text, boolean appendUser) {
+        sendAgentMessage(text,appendUser,null,null);
+    }
+    private void sendAgentMessage(String text, boolean appendUser, AgentRuntime.ChoiceForm form, int[] indices) {
         String clean = text == null ? "" : text.trim();
         if (clean.isEmpty()) return;
-        final String executableRequest = normalizeAgentUserCommand(clean);
+        final String executableRequest = form==null?normalizeAgentUserCommand(clean):"";
         if (agentPanel != null && appendUser) agentPanel.appendUser(clean);
         if (agentConversations != null) {
             agentConversations.addTurn(activeAgentConversationId, "user", clean);
             updateAgentConversationList();
         }
-        if (agentConfig == null || agentConfig.apiKey().trim().isEmpty()) {
+        if (form==null && !AgentRuntime.nativeQueueChoice(clean) && (agentConfig == null || agentConfig.apiKey().trim().isEmpty())) {
             if (agentPanel != null) agentPanel.showError("先在 Agent 设置中填入当前模型的 API Key。");
             main.postDelayed(this::showAgentSettings, 220L);
             return;
@@ -2293,7 +2299,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
         final String turnConversationId = activeAgentConversationId;
         if (agentPanel != null) agentPanel.beginExecution();
         final String[] pendingConsentTool = {""};
-        agentRuntime.send(executableRequest, new AgentRuntime.Listener() {
+        AgentRuntime.Listener listener=new AgentRuntime.Listener() {
+            @Override public void onChoice(AgentRuntime.ChoiceForm next){main.post(()->{
+                if(agentPanel!=null&&turnConversationId.equals(activeAgentConversationId)&&agentRuntime.ownsChoice(next)){
+                    agentPanel.setIdleStatus("等待选择 · 尚未执行");
+                    agentPanel.showChoice(next,(picked,label)->{
+                        if(turnConversationId.equals(activeAgentConversationId))sendAgentMessage(label,true,next,picked);
+                    });
+                }
+            });}
             @Override public void onStatus(String label) { main.post(() -> { if (agentPanel != null) agentPanel.setStatus(label); }); }
             @Override public void onToolStart(String toolName, String argsPreview) {
                 main.post(() -> { if (agentPanel != null) agentPanel.beginTool(toolName, argsPreview); });
@@ -2334,7 +2348,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (!pendingConsentTool[0].isEmpty()) agentPanel.markPermissionPromptReady();
                 }
             }); }
-        });
+        };
+        if(form==null)agentRuntime.send(executableRequest,listener);
+        else agentRuntime.choose(form,indices,listener);
     }
 
     private boolean agentMicGranted() {
@@ -7429,7 +7445,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if(snap==null){result.set(out.put("connected",false));return;}
                 out.put("connected",true).put("playing",snap.playing).put("preparing",playback.isPreparing())
                     .put("position_ms",snap.positionMs).put("duration_ms",snap.durationMs)
-                    .put("queue_index",snap.queueIndex).put("queue_size",snap.queueSize);
+                    .put("queue_index",snap.queueIndex).put("queue_size",snap.queueSize).put("play_mode",playback.getPlayMode());
                 if(snap.song!=null)out.put("song",new org.json.JSONObject().put("title",snap.song.title)
                     .put("artist",snap.song.artist).put("album",snap.song.album).put("source",snap.song.sourceLabel()).put("key",snap.song.key()));
                 out.put("listening_mode",agentIsImmersiveMode()).put("sleep_timer_remaining_ms",agentSleepTimerRemainingMs());
