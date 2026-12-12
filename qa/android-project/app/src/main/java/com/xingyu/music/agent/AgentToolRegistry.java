@@ -53,12 +53,14 @@ public final class AgentToolRegistry {
     private long lastQueueActionAt = 0L;
     private String lastQueueAction = "";
     private final android.content.SharedPreferences tastePrefs;
+    private final AgentLocalState localState;
 
 
     public AgentToolRegistry(Context context, AgentEnvironment env) {
         this.context = context.getApplicationContext();
         this.env = env;
         this.tastePrefs = this.context.getSharedPreferences("lunaxy_agent_taste_memory_v96", Context.MODE_PRIVATE);
+        this.localState=new AgentLocalState(this.context);
         registerDefaults();
     }
 
@@ -538,15 +540,26 @@ public final class AgentToolRegistry {
                     return ok().put("verified",true).put("field",field).put("value",value).put("saved",true);
                 });
 
-        add("get_recent_actions", "只读查看本会话最近一次可撤销队列添加操作。",
+        add("search_music_memory", "检索用户明确保存的音乐偏好和听歌习惯；本地文字匹配，空关键词列出全部。不是音频特征或向量分析。",
+                schema(new String[][]{{"query","string","音乐偏好关键词，空字符串列出"},{"limit","integer","1-20"}},new String[]{}),args->ok().put("memory",localState.search(args.optString("query",""),bounded(args.optInt("limit",10),1,20))));
+        add("remember_music_preference", "仅在用户明确要求记住音乐偏好时保存一条原意明确的记忆，不自动写入猜测。",
+                schema(new String[][]{{"note","string","用户明确表达的音乐偏好或习惯"}},new String[]{"note"}),args->ok().put("verified",true).put("memory",localState.remember(args.optString("note"))));
+        add("forget_music_memory", "删除用户明确要求忘记的一条音乐记忆，先检索获得准确id。",
+                schema(new String[][]{{"id","string","音乐记忆ID"}},new String[]{"id"}),args->localState.forget(args.optString("id"))?ok().put("verified",true):fail("未找到指定记忆").put("status","not_executed"));
+        add("get_recent_actions", "读取本地持久化的最近60次Agent操作真实回执，以及可撤销队列添加状态。",
                 schema(new String[][]{},new String[]{}),args-> ok().put("undo_available",canUndoQueue())
-                        .put("last_action",lastQueueAction).put("note","仅支持本次运行中成功记录的队列添加操作"));
+                        .put("actions",localState.array("actions")).put("last_action",localState.object("queue_undo").optString("action","")).put("note","仅在队列仍与记录一致时撤销纯添加操作"));
 
         add("undo_last_music_action", "撤销本会话最后一次Agent队列添加。当前队列如被人或其他工具改过，会安全拒绝撤销。",
                 schema(new String[][]{},new String[]{}),args-> {
-                    if(!canUndoQueue())return fail("没有可安全撤销的队列添加操作");
+                    if(!canUndoQueue())return fail("没有可安全撤销的队列添加操作").put("status","not_executed");
                     List<Song> current=env.agentQueueSnapshot();
-                    if(!sameQueue(current,pendingQueueAfter))return fail("队列已经改变，拒绝撤销以免误删用户歌曲");
+                    JSONObject undo=localState.object("queue_undo");
+                    JSONArray beforeKeys=undo.optJSONArray("before"), afterKeys=undo.optJSONArray("after");
+                    if(afterKeys==null||beforeKeys==null||!new JSONArray(queueKeys(current)).toString().equals(afterKeys.toString()))return fail("队列已经改变，拒绝撤销以免误删用户歌曲").put("status","not_executed");
+                    pendingQueueBefore=new ArrayList<>();
+                    for(int i=0;i<beforeKeys.length();i++){String key=beforeKeys.optString(i);Song found=null;for(Song song:current)if(key.equals(song.key())){found=song;break;}if(found==null)return fail("历史歌曲已不在队列").put("status","not_executed");pendingQueueBefore.add(found);}
+                    pendingQueueAfter=new ArrayList<>(current);
                     // Remove only additions; never restart the currently playing track.
                     java.util.HashMap<String,Integer> keep=new java.util.HashMap<>();
                     for(Song item:pendingQueueBefore)if(item!=null)keep.put(item.key(),keep.getOrDefault(item.key(),0)+1);
@@ -564,7 +577,7 @@ public final class AgentToolRegistry {
                     for(int i=remove.size()-1;i>=0;i--)env.agentQueueRemove(remove.get(i));
                     List<Song> after=env.agentQueueSnapshot();
                     if(!sameQueue(after,pendingQueueBefore))return fail("撤销结果未核验，保留操作记录");
-                    pendingQueueBefore=null;pendingQueueAfter=null;lastQueueAction="";lastQueueActionAt=0L;
+                    pendingQueueBefore=null;pendingQueueAfter=null;lastQueueAction="";lastQueueActionAt=0L;localState.clear("queue_undo");
                     return ok().put("verified",true).put("removed_count",remove.size()).put("queue",songsWithRefs(after,100));
                 });
 
@@ -650,14 +663,18 @@ public final class AgentToolRegistry {
     }
 
     private void noteQueueMutation(String name,List<Song> before,List<Song> after) {
-        if(before==null||after==null||after.size()<=before.size())return;
+        if(before==null||after==null||after.size()<=before.size()){localState.clear("queue_undo");return;}
+        try{localState.save("queue_undo",new JSONObject().put("action",name).put("at",System.currentTimeMillis()).put("before",new JSONArray(queueKeys(before))).put("after",new JSONArray(queueKeys(after))));}
+        catch(Exception e){android.util.Log.w("LunaxyAgent","Unable to persist undo receipt",e);localState.clear("queue_undo");}
         pendingQueueBefore=new ArrayList<>(before);
         pendingQueueAfter=new ArrayList<>(after);
         lastQueueAction=name;
         lastQueueActionAt=System.currentTimeMillis();
     }
     private boolean canUndoQueue(){
-        return pendingQueueBefore!=null&&pendingQueueAfter!=null&&System.currentTimeMillis()-lastQueueActionAt<600_000L;
+        JSONObject record=localState.object("queue_undo");
+        JSONArray before=record.optJSONArray("before"),after=record.optJSONArray("after");
+        return before!=null&&after!=null&&after.length()>before.length();
     }
     private static boolean sameQueue(List<Song> a,List<Song> b){
         if(a==null||b==null||a.size()!=b.size())return false;
@@ -692,6 +709,9 @@ public final class AgentToolRegistry {
             JSONObject result=tool.runner.run(input);
             if(isMutation(name,input)&&result.optBoolean("success",false)&&!result.optBoolean("verified",false))
                 return fail(result.optString("reason","操作未取得真实状态核验")).put("status","unconfirmed").toString();
+            if(isMutation(name,input)){
+                try{localState.recordAction(name,result);}catch(Exception historyError){android.util.Log.w("LunaxyAgent","Unable to persist action history",historyError);}
+            }
             return result.toString();
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
@@ -743,7 +763,7 @@ public final class AgentToolRegistry {
             case "play_music", "playback_control", "set_listening_mode", "set_sleep_timer",
                  "create_playlist", "rename_playlist", "delete_playlist", "add_songs_to_playlist",
                  "remove_songs_from_playlist", "reorder_playlist", "add_to_queue", "edit_play_queue",
-                 "play_playlist", "update_taste_preference", "undo_last_music_action", "open_external_browser" -> true;
+                 "play_playlist", "update_taste_preference", "remember_music_preference", "forget_music_memory", "undo_last_music_action", "open_external_browser" -> true;
             default -> false;
         };
     }

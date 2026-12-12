@@ -32,9 +32,13 @@ final class AgentEvidence {
         Set<String> out=new LinkedHashSet<>();
         if(s.contains("只允许编辑当前播放队列")){out.add("queue");return out;}
         if(s.contains("只允许向上一条指定的那一个本地歌单写入")||s.contains("只允许处理上一条已经明确列出的那几首")){out.add("playlist");return out;}
+        if(s.startsWith("不要")||s.startsWith("别")||s.startsWith("不用")||s.startsWith("不需要"))return out;
+        if(any(s,"撤销","回退")&&any(s,"上次","刚才","上一","队列","操作")){out.add("queue");return out;}
         if(queueIntent(s)&&!any(s,"怎么","如何","为什么")){
             out.add("queue");
             if(any(s,"并播放","然后播放","立即播放","直接播放"))out.add("play");
+            if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后"))out.add("timer");
+            if(any(s,"创建歌单","新建歌单","加入歌单","添加到歌单"))out.add("playlist");
             return out;
         }
         if(any(s,"查看","查询","读取","列出","显示","看看","告诉我","有哪些","有什么","是什么","什么歌","有多少首")
@@ -52,7 +56,7 @@ final class AgentEvidence {
         if(s.contains("歌单")&&any(s,"创建","新建","加入","添加","加进","写进","移除","去掉","删除","改名","重命名","重排","排序"))out.add("playlist");
         if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后")){out.add("timer");if(!any(s,"现在播放","先播放","并播放"))out.remove("control");}
         if(any(s,"沉浸模式","常规模式","沉浸听歌")&&any(s,"切换","开启","打开","关闭","设为","改为"))out.add("mode");
-        if(any(s,"记住","保存偏好","清除偏好")&&any(s,"风格","歌手","偏好","喜欢","不喜欢"))out.add("taste");
+        if(any(s,"记住","保存偏好","清除偏好","忘记","删除记忆")&&any(s,"音乐","听歌","风格","歌手","偏好","喜欢","不喜欢","习惯","记忆"))out.add("taste");
         if((s.startsWith("放")||s.startsWith("播")||s.startsWith("帮我放"))&&!any(s,"队列","不要","别放")&&out.isEmpty())out.add("play");
         if(s.startsWith("不要")||s.startsWith("别")||s.startsWith("不用")||s.startsWith("不需要"))out.clear();
         return out;
@@ -64,7 +68,7 @@ final class AgentEvidence {
             case "edit_play_queue" -> "play_at".equals(action)?"play":"queue";
             case "add_to_queue","build_smart_queue","undo_last_music_action" -> "queue";
             case "create_playlist","rename_playlist","delete_playlist","add_songs_to_playlist","remove_songs_from_playlist","reorder_playlist" -> "playlist";
-            case "set_sleep_timer" -> "timer";case "set_listening_mode" -> "mode";case "update_taste_preference" -> "taste";
+            case "set_sleep_timer" -> "timer";case "set_listening_mode" -> "mode";case "update_taste_preference","remember_music_preference","forget_music_memory" -> "taste";
             default -> "";
         };
     }
@@ -78,8 +82,14 @@ final class AgentEvidence {
         String c=category(tool,action);
         if(c.isEmpty())return true;
         if(!required(input).contains(c))return false;
+        String q=input==null?"":input.toLowerCase(Locale.ROOT);
+        if("undo_last_music_action".equals(tool))return any(q,"撤销","回退")&&!any(q,"不要撤销","别撤销");
+        if("edit_play_queue".equals(tool)&&"remove".equals(action))return any(q,"删除","移除","去掉")&&!any(q,"不要删除","别删除","不要移除");
+        if("edit_play_queue".equals(tool)&&"move".equals(action))return any(q,"移动","移到","挪到","调整","排序")&&!any(q,"不要移动","别移动");
+        if("add_to_queue".equals(tool)||"build_smart_queue".equals(tool))return !any(q,"撤销","回退","不要添加","不要加入","别加入")&&any(q,"加","插","放到","放在","排到","安排到","加入队列");
+        if("remember_music_preference".equals(tool))return any(q,"记住","保存偏好")&&!any(q,"不要记住","别记住");
+        if("forget_music_memory".equals(tool))return any(q,"忘记","清除偏好","删除记忆");
         if("playback_control".equals(tool)){
-            String q=input==null?"":input.toLowerCase(Locale.ROOT);
             if(any(q,"暂停","停止播放","pause")&&!any(q,"继续","恢复","resume"))return "pause".equals(action);
             if(any(q,"下一首","下一曲","next track"))return "next".equals(action);
             if(any(q,"上一首","上一曲"))return "previous".equals(action);

@@ -22,7 +22,7 @@ jobs:
       RELEASE_APP: LunaxyMusic
       RELEASE_SLUG: lunaxy
       RELEASE_PACKAGE: com.xingyu.music
-      BASE_VERSION_CODE: '1412'
+      BASE_VERSION_CODE: '1452'
       SIGNER_SHA256: 57ad983bf70aec4d668d2a0e6f7ea850afd0f0724f021f926372bf27b28eeddb
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +43,7 @@ jobs:
           python3 tests/Lab15DownloadProgressTest.py
           python3 tests/PlaybackChainLockTest.py
           python3 tests/V144AgentEvidenceTest.py
+          python3 tests/AgentQueueIntentAndPositionTest.py
           python3 tests/V145RangeApkDownloadTest.py
       - name: Build unsigned APK
         run: |

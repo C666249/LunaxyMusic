@@ -567,7 +567,11 @@ public final class AgentPanel extends FrameLayout {
         ensureTrace();
         String friendly = friendlyTool(name);
         activeTraceTools++;
-        if(!success)activeTraceHadFailure=true;
+        if(!success){
+            boolean rejected=false;
+            try{rejected="not_executed".equals(new JSONObject(preview).optString("status"));}catch(Exception ignored){}
+            if(!rejected)activeTraceHadFailure=true;
+        }
         String detail = compact(preview, 520);
         if ("add_songs_to_playlist".equals(name) && preview != null) {
             try {

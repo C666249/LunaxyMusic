@@ -32,13 +32,14 @@ public final class AgentRuntime {
     private final AgentModelClient client = new AgentModelClient();
     private final AgentConfigStore config;
     private final AgentToolRegistry tools;
+    private final AgentLocalState localState;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "Lunaxy-Agent"); t.setDaemon(true); return t;
     });
     private final JSONArray history = new JSONArray();
 
     public AgentRuntime(Context context, AgentConfigStore config, AgentToolRegistry tools) {
-        this.config = config; this.tools = tools;
+        this.config = config; this.tools = tools; this.localState=new AgentLocalState(context);
         JSONObject system = new JSONObject();
         try {
             system.put("role", "system");
@@ -96,7 +97,21 @@ public final class AgentRuntime {
         final String clean = input == null ? "" : input.trim();
         if (clean.isEmpty()) return null;
         AgentConfigStore.Provider provider = config.snapshot();
-        return executor.submit(() -> runTurn(clean, listener, provider));
+        return executor.submit(() -> {
+            if(clean.equals("查看上次任务")||clean.equals("查看任务进度")){
+                JSONObject saved=localState.object("task");
+                finishAnswer(clean,saved.length()==0?"没有已保存的任务记录。":"上次任务："+saved.optString("goal")+"\\n状态："+saved.optString("phase")+"\\n已收到工具回执："+saved.optInt("calls")+" 项",listener);
+                return;
+            }
+            if(clean.equals("继续上次任务")||clean.equals("恢复上次任务")){
+                JSONObject saved=localState.object("task");
+                String goal=saved.optString("goal","");
+                if(goal.isEmpty()||"done".equals(saved.optString("phase"))){finishAnswer(clean,"没有未完成的任务。",listener);return;}
+                if(saved.optBoolean("write_started",false)){finishAnswer(clean,"上次任务已经尝试写入。为防止重复操作，请先查看实际队列或歌单，并明确剩余任务。",listener);return;}
+                runTurn(goal,listener,provider);return;
+            }
+            runTurn(clean,listener,provider);
+        });
     }
 
     public void test(Listener listener) {
@@ -124,7 +139,10 @@ public final class AgentRuntime {
         java.util.Set<String> required=AgentEvidence.required(input),verified=new java.util.LinkedHashSet<>();
         int corrections=0; boolean uncertainWrite=false;
         int totalCalls=0;
+        JSONObject task=new JSONObject();
         try {
+            task.put("goal",preview(input,2000)).put("phase","running").put("calls",0).put("write_started",false);
+            localState.save("task",task);
             requireKey(provider);
             JSONArray turn = cloneArray(history);
             turn.put(new JSONObject().put("role", "user").put("content", input));
@@ -133,6 +151,7 @@ public final class AgentRuntime {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 if (Thread.currentThread().isInterrupted()) return;
                 boolean finalRound = round == MAX_TOOL_ROUNDS;
+                task.put("round",round+1);localState.save("task",task);
                 if (listener != null) listener.onStatus(round == 0 ? "正在处理" : "继续分析与执行 · 第 "+(round+1)+" 轮");
                 JSONObject message = firstMessage(finalRound ? requestFinal(turn, provider) : requestWithTools(turn, provider));
                 String content = message.isNull("content") ? "" : message.optString("content", "").trim();
@@ -141,7 +160,7 @@ public final class AgentRuntime {
                     boolean missing=!verified.containsAll(required);
                     String readable=readableReply(content);
                     boolean unsupported=receipts.isEmpty()&&AgentEvidence.claimsAction(readable);
-                    if(unsupported&&required.isEmpty()&&observedPlayback!=null){finishAnswer(input,observedPlayback,listener);return;}
+                    if(unsupported&&required.isEmpty()&&observedPlayback!=null&&fallbackAnswer==null){task.put("phase","done");localState.save("task",task);finishAnswer(input,observedPlayback,listener);return;}
                     if(!finalRound&&corrections<2&&!uncertainWrite&&(missing||unsupported||readable==null&&receipts.isEmpty())){
                         corrections++;
                         if(listener!=null)listener.onStatus("正在核验并修正回复");
@@ -150,14 +169,14 @@ public final class AgentRuntime {
                         continue;
                     }
                     if(receipts.isEmpty()&&required.isEmpty()&&fallbackAnswer!=null&&(unsupported||readable==null)){
-                        finishAnswer(input,observedPlayback!=null?observedPlayback:fallbackAnswer,listener);return;
+                        task.put("phase","done");localState.save("task",task);finishAnswer(input,fallbackAnswer,listener);return;
                     }
                     if(!receipts.isEmpty()||missing||unsupported){
-                        finishAnswer(input,evidenceAnswer(receipts,required,verified),listener);return;
+                        task.put("phase",!missing&&!uncertainWrite?"done":"needs_review");localState.save("task",task);finishAnswer(input,evidenceAnswer(receipts,required,verified),listener);return;
                     }
                     String answer=readable==null||readable.isEmpty()?fallbackAnswer:readable;
                     if(answer==null)throw new IllegalStateException("模型没有返回可显示的回答");
-                    finishAnswer(input,answer,listener);return;
+                    task.put("phase","done");localState.save("task",task);finishAnswer(input,answer,listener);return;
                 }
                 if (finalRound) throw new IllegalStateException("模型仍在请求工具，本轮已到达执行上限");
                 validateCallEnvelope(calls);
@@ -174,9 +193,13 @@ public final class AgentRuntime {
                     JSONObject parsedArgs;
                     try{parsedArgs=new JSONObject(rawArgs);}catch(Exception invalid){parsedArgs=new JSONObject();}
                     boolean mutation=AgentToolRegistry.isMutation(name,parsedArgs);
+                    if(mutation&&!uncertainWrite&&sideEffectAllowed(name,input)&&AgentEvidence.permits(name,parsedArgs.optString("action",""),input)){
+                        task.put("write_started",true).put("phase","write_in_flight");localState.save("task",task);
+                    }
                     String result=uncertainWrite&&mutation?toolError("前一步写入未核验，停止后续写入以避免重复操作"):runTool(name,rawArgs,input,completedActions);
                     JSONObject resultJson=new JSONObject(result);
                     boolean success=resultJson.optBoolean("success",false);
+                    task.put("calls",task.optInt("calls")+1).put("last_tool",name).put("last_verified",resultJson.optBoolean("verified",false)).put("phase","running");localState.save("task",task);
                     if(mutation){
                         String category=AgentEvidence.category(name,parsedArgs.optString("action",""));
                         if(success&&resultJson.optBoolean("verified",false))verified.add(category);
@@ -190,15 +213,19 @@ public final class AgentRuntime {
                             if(s!=null&&song!=null)observedPlayback=(s.optBoolean("preparing",true)?"正在加载：":s.optBoolean("playing",false)?"当前正在播放：":"当前未播放，选中歌曲：")+song.optString("title","")+" — "+song.optString("artist","");
                         }
                         String candidate = fallbackFromTool(name, resultJson);
-                        if (candidate != null && !candidate.isEmpty()) fallbackAnswer = candidate;
+                        if (candidate != null && !candidate.isEmpty()) {
+                            if(fallbackAnswer==null||"get_play_queue".equals(name)||!"get_now_playing".equals(name))fallbackAnswer=candidate;
+                        }
                     }
                     turn.put(new JSONObject().put("role", "tool").put("tool_call_id", call.getString("id"))
                             .put("content", compactToolResult(result)));
                 }
             }
         } catch (InterruptedException cancelled) {
+            try{task.put("phase","interrupted");localState.save("task",task);}catch(Exception ignored){}
             Thread.currentThread().interrupt();
         } catch (Exception error) {
+            try{task.put("phase","needs_review");localState.save("task",task);}catch(Exception ignored){}
             if (Thread.currentThread().isInterrupted()) return;
             if(!receipts.isEmpty()||!required.isEmpty())finishAnswer(input,evidenceAnswer(receipts,required,verified)+"\n\n后续模型处理未完成："+errorText(error),listener);
             else if(fallbackAnswer!=null)finishAnswer(input,fallbackAnswer,listener);
@@ -229,7 +256,7 @@ public final class AgentRuntime {
         String previous = completedActions.get(action);
         if(previous!=null)return new JSONObject(previous).put("reused_receipt",true).toString();
         String result = tools.execute(name, args);
-        completedActions.put(action, result);
+        if(!"not_executed".equals(new JSONObject(result).optString("status")))completedActions.put(action, result);
         return result;
     }
 
@@ -333,7 +360,7 @@ public final class AgentRuntime {
             case "add_to_queue","build_smart_queue","edit_play_queue","undo_last_music_action" -> "播放队列";
             case "create_playlist" -> "创建歌单";case "rename_playlist" -> "重命名歌单";case "delete_playlist" -> "删除歌单";
             case "add_songs_to_playlist" -> "添加歌曲";case "remove_songs_from_playlist" -> "移除歌曲";case "reorder_playlist" -> "调整歌单顺序";
-            case "set_sleep_timer" -> "睡眠定时";case "set_listening_mode" -> "听歌模式";case "update_taste_preference" -> "保存偏好";default -> name;
+            case "set_sleep_timer" -> "睡眠定时";case "set_listening_mode" -> "听歌模式";case "update_taste_preference","remember_music_preference" -> "保存偏好";case "forget_music_memory" -> "删除音乐记忆";default -> name;
         };
         if(!r.optBoolean("success",false)||!r.optBoolean("verified",false))return label+"：未确认完成 · "+r.optString("error","未获得实际状态核验");
         JSONObject playing=r.optJSONObject("playing");
@@ -463,7 +490,7 @@ public final class AgentRuntime {
                 + "用户要求常规/沉浸听歌模式时调用 set_listening_mode；用户要求几分钟后停止、睡眠定时时调用 set_sleep_timer，不凭空宣称已设置。"
                 + "你还可以管理 Lunaxy 已保存歌单与当前播放队列：先用 list/get/search/recommendation 获取真实对象和 song_ref，再调用创建、编辑、队列或播放歌单工具；不要编造 song_ref。"
                 + "歌词片段用 search_by_lyric，类似某首用 find_similar_songs；要批量找新歌加入接下来播放用 build_smart_queue。指定歌曲先分别搜索并核对，再一次 add_to_queue。第N个待播位置用 upcoming_number=N；某首歌之后先读取队列，找到唯一锚点，再传 after_song_ref；不要把插入误解成切歌。"
-                + "长期偏好只能在用户明确要求时通过 update_taste_preference 保存，新增偏好不能冒充真实音频BPM/律动分析。"
+                + "长期偏好仅在用户明确要求时通过 update_taste_preference 或 remember_music_preference 保存；个性化推荐可先 search_music_memory，读取的是用户明确保存的文字，不是音频特征。get_recent_actions 返回真实历史记录。"
                 + "用户要求创建歌单、编辑歌单、加歌、移除歌曲、调整队列或切歌时，直接调用对应本地工具，无需先询问或等待二次授权；自然语言中夹有歌名或歌单名也一样。"+ "对于没有由用户要求的删除或其他修改动作不要擅自进行。"
                 + "最终回答使用标准 Markdown（标题、加粗、列表、链接均可），不要把 Markdown 放进代码块，也不要转义星号。"
                 + "不要在文本回答中输出隐藏思维链。App 会自行把实际状态、工具名、参数与结果摘要可视化，因此你无需额外解释内部过程。";

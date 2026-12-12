@@ -14,6 +14,12 @@ class Check {
   ck(AgentEvidence.permits("add_to_queue","","把晴天插到轨迹后面"));
   ck(!AgentEvidence.permits("playback_control","next","添加情歌到下一首"));
   ck(AgentEvidence.required("下一首").contains("control"));
+  ck(AgentEvidence.required("添加情歌到下一首，30分钟后停止").containsAll(java.util.Set.of("queue","timer")));
+  ck(!AgentEvidence.permits("edit_play_queue","remove","添加情歌到下一首"));
+  ck(AgentEvidence.permits("undo_last_music_action","","撤销刚才的操作"));
+  ck(AgentEvidence.permits("remember_music_preference","","记住我喜欢R&B音乐"));
+  ck(!AgentEvidence.permits("remember_music_preference","","分析我喜欢什么音乐"));
+  ck(AgentEvidence.permits("forget_music_memory","","删除音乐记忆"));
   ck(AgentEvidence.required("不要加入播放队列").isEmpty());
   ck(AgentQueuePlacement.upcoming(3,2,8)==5);
   ck(AgentQueuePlacement.anchor(java.util.List.of("a","b","c"),"b")==2);
