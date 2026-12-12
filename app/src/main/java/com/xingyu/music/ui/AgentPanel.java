@@ -100,10 +100,12 @@ public final class AgentPanel extends FrameLayout {
     private String taskOutcome = "";
     private long activeTraceStartedAt;
     private int lastKeyboardInset = -1;
-    private AgentChoicePanel choicePanel;
+    private AgentChoicePanel choicePanel, retiringChoicePanel;
     public interface ChoiceSubmit { void send(int[] indices,String label); }
     public void showChoice(com.xingyu.music.agent.AgentRuntime.ChoiceForm form,ChoiceSubmit send){
-        clearChoice();
+        AgentChoicePanel previous=choicePanel!=null?choicePanel:retiringChoicePanel;
+        float continuity=previous==null?0f:previous.visibleFraction();
+        removeChoiceLayers(false);
         suggestions.animate().cancel();suggestions.setVisibility(GONE);
         final AgentChoicePanel[] handle={null};
         handle[0]=new AgentChoicePanel(getContext(),form,(indices,label)->{
@@ -117,19 +119,43 @@ public final class AgentPanel extends FrameLayout {
                 agentStars,null,transcript,null,null,LabLiquidGlassDrawable.presetValues(2)));
         else choicePanel.setBackground(Ui.transientGlass(24f,getContext()));
         bottomDock.addView(choicePanel,0,Ui.lp(-1,-2));
+        choicePanel.enter(continuity);
         choicePanel.announceForAccessibility(form.title);
     }
     private void clearChoice(){
         if(choicePanel==null)return;
-        choicePanel.animate().cancel();bottomDock.removeView(choicePanel);choicePanel=null;
-        if(lastKeyboardInset<=0){suggestions.setTranslationY(0);suggestions.setAlpha(1f);suggestions.setVisibility(VISIBLE);}
+        AgentChoicePanel outgoing=choicePanel;choicePanel=null;retiringChoicePanel=outgoing;
+        outgoing.retire(()->{
+            if(retiringChoicePanel!=outgoing)return;
+            retiringChoicePanel=null;bottomDock.removeView(outgoing);restoreSuggestionsAfterChoice();
+        });
+    }
+    private void removeChoiceLayers(boolean restoreSuggestions){
+        if(choicePanel!=null){choicePanel.stopDrawer();bottomDock.removeView(choicePanel);choicePanel=null;}
+        if(retiringChoicePanel!=null){
+            retiringChoicePanel.stopDrawer();bottomDock.removeView(retiringChoicePanel);retiringChoicePanel=null;
+        }
+        if(restoreSuggestions)restoreSuggestionsAfterChoice();
+    }
+    private void restoreSuggestionsAfterChoice(){
+        if(choicePanel==null&&retiringChoicePanel==null&&lastKeyboardInset<=0){
+            suggestions.setTranslationY(0);suggestions.setAlpha(1f);suggestions.setVisibility(VISIBLE);
+        }
     }
     private View pendingPermissionCard;
     private Runnable pendingPermissionAction;
     private TextView permissionAcceptButton;
     private String permissionAcceptLabel;
     private FrameLayout messageActionsLayer;
-    private final ViewTreeObserver.OnGlobalLayoutListener keyboardListener = this::syncKeyboardInset;
+    private boolean keyboardSyncPending;
+    private float lastDockTargetY=Float.NaN;
+    private final Rect keyboardVisibleFrame=new Rect();
+    private final int[] keyboardDockLocation=new int[2];
+    private final Runnable keyboardSyncFrame=()->{
+        keyboardSyncPending=false;
+        syncKeyboardInset();
+    };
+    private final ViewTreeObserver.OnGlobalLayoutListener keyboardListener = this::scheduleKeyboardSync;
 
     private final LabBackdropFrame transcript;
     private final StarfieldView agentStars;
@@ -270,7 +296,7 @@ public final class AgentPanel extends FrameLayout {
         FrameLayout.LayoutParams bp = Ui.frame(-1, -2, Gravity.BOTTOM);
         addView(bottomDock, bp);
         updateFogBounds(scroll.getPaddingTop(), scroll.getPaddingBottom());
-        bottomDock.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> syncKeyboardInset());
+        bottomDock.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> scheduleKeyboardSync());
 
         latestJump = new AgentLatestJumpView(context);
         // Center the latest-message affordance above the composer. The 48dp touch
@@ -425,7 +451,7 @@ public final class AgentPanel extends FrameLayout {
         super.onVisibilityChanged(changedView, visibility);
         if (changedView == this && agentStars != null){
             agentStars.setVisibility(visibility);
-            if(visibility!=VISIBLE&&callbacks!=null){clearChoice();callbacks.onChoiceSurfaceClosed();}
+            if(visibility!=VISIBLE&&callbacks!=null){removeChoiceLayers(true);callbacks.onChoiceSurfaceClosed();}
         }
     }
     public String inputText() { return input.getText() == null ? "" : input.getText().toString(); }
@@ -1036,10 +1062,16 @@ public final class AgentPanel extends FrameLayout {
         return installed;
     }
 
+    private void scheduleKeyboardSync(){
+        if(keyboardSyncPending||!isAttachedToWindow())return;
+        keyboardSyncPending=true;
+        postOnAnimation(keyboardSyncFrame);
+    }
+
     /** Keeps the floating composer above the IME while the transcript remains behind it. */
     private void syncKeyboardInset() {
         if (!isAttachedToWindow()) return;
-        Rect visible = new Rect();
+        Rect visible = keyboardVisibleFrame;
         getWindowVisibleDisplayFrame(visible);
         View rootView = getRootView();
         int full = rootView == null ? getHeight() : rootView.getHeight();
@@ -1048,7 +1080,7 @@ public final class AgentPanel extends FrameLayout {
         int threshold = Math.max(Ui.dp(getContext(), 120), Math.round(full * .16f));
         int keyboard = hidden > threshold ? hidden : 0;
         boolean open = keyboard > 0;
-        int[] dockLocation = new int[2];
+        int[] dockLocation = keyboardDockLocation;
         bottomDock.getLocationOnScreen(dockLocation);
         float unshiftedBottom = dockLocation[1] + bottomDock.getHeight() - bottomInset - bottomDock.getTranslationY();
         float overlap = open ? Math.max(0f, unshiftedBottom - visible.bottom + Ui.dp(getContext(), 8)) : 0f;
@@ -1057,21 +1089,23 @@ public final class AgentPanel extends FrameLayout {
             lastKeyboardInset = keyboard;
             setSuggestionsForIme(open);
         }
-        if (Math.abs(bottomDock.getTranslationY() - targetY) > 1f) {
+        // Retarget only for new geometry. During an active animation the current translation
+        // is not its destination, and should not repeatedly restart the same IME transition.
+        if (Float.isNaN(lastDockTargetY)||Math.abs(lastDockTargetY-targetY)>.5f) {
+            lastDockTargetY=targetY;
             bottomDock.animate().cancel();
             bottomFog.animate().cancel();
+            latestJump.animate().cancel();
             if (SpringMotion.isReducedMotion()) {
                 bottomDock.setTranslationY(targetY);
                 bottomFog.setTranslationY(targetY);
+                latestJump.setTranslationY(targetY);
             } else {
                 bottomDock.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
                 bottomFog.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
+                latestJump.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
             }
         }
-        // The latest-message affordance stays a constant gap above the floating composer.
-        latestJump.animate().cancel();
-        if (SpringMotion.isReducedMotion()) latestJump.setTranslationY(targetY);
-        else latestJump.animate().translationY(targetY).setDuration(280L).setInterpolator(SpringMotion.SOFT).start();
         int paddingTop = topInset + Ui.dp(getContext(), 82);
         int dockClearAt = bottomDock.getHeight() + Ui.dp(getContext(), 8);
         int paddingBottom = dockClearAt + Math.round(overlap);
@@ -1088,7 +1122,7 @@ public final class AgentPanel extends FrameLayout {
     }
 
     private void setSuggestionsForIme(boolean keyboardOpen) {
-        if(choicePanel!=null){suggestions.animate().cancel();suggestions.setVisibility(GONE);return;}
+        if(choicePanel!=null||retiringChoicePanel!=null){suggestions.animate().cancel();suggestions.setVisibility(GONE);return;}
         suggestions.animate().cancel();
         if (keyboardOpen) {
             if (suggestions.getVisibility() != VISIBLE) return;
@@ -1104,7 +1138,9 @@ public final class AgentPanel extends FrameLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
-        clearChoice();
+        removeChoiceLayers(true);
+        removeCallbacks(keyboardSyncFrame);
+        keyboardSyncPending=false;lastDockTargetY=Float.NaN;
         stopAnswerReveal(true);
         dismissMessageActions();
         try {

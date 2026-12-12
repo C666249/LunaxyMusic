@@ -51,7 +51,7 @@ public final class AgentToolRegistry {
     private final AgentUndoJournal journal;
     private final ThreadLocal<Prepared> prepared=new ThreadLocal<>();
     private List<String> lastQueueRead,lastFavoriteRead;
-    private int lastReadCursor=-1;
+    private int lastReadCursor=-1,lastReadMode;
     private final android.content.SharedPreferences tastePrefs;
     private final AgentLocalState localState;
 
@@ -213,7 +213,7 @@ public final class AgentToolRegistry {
                     if (!args.has("minutes") || args.optInt("minutes", -1) < 0 || args.optInt("minutes", -1) > 720)
                         return fail("minutes 需要在 0-720 之间（0=取消）");
                     int minutes = args.optInt("minutes");
-                    env.agentSetSleepTimerMinutes(minutes);
+                    if(!runWhileCurrent(()->env.agentSetSleepTimerMinutes(minutes)))return AgentUndoJournal.declined("任务已切换，未设置定时");
                     JSONObject state=env.agentPlaybackState();
                     long remaining=env.agentSleepTimerRemainingMs();
                     if(!state.optBoolean("connected",false)|| (minutes==0?remaining!=0:remaining<=0||Math.abs(remaining-minutes*60_000L)>3000L))return fail("定时器尚未核验，请检查播放器");
@@ -248,8 +248,8 @@ public final class AgentToolRegistry {
                 schema(new String[][]{{"playlist","string","歌单名称或 playlist_id"}}, new String[]{"playlist"}), args -> {
                     ImportedPlaylist playlist = findPlaylist(args.optString("playlist", ""));
                     if (playlist == null) return fail("没有找到这个歌单");
-                    List<ImportedPlaylist> updated=env.agentDeletePlaylist(playlist.id);
-                    if(updated==null||findPlaylistIn(updated,playlist.id)!=null)return fail("歌单删除未核验");
+                    if(!runWhileCurrent(()->env.agentDeletePlaylist(playlist.id)))return AgentUndoJournal.declined("选择或歌单已变化，未删除");
+                    if(findPlaylistIn(env.agentPlaylists(),playlist.id)!=null)return fail("歌单删除未核验");
                     return ok().put("verified",true).put("deleted", playlistSummary(playlist));
                 });
 
@@ -325,7 +325,7 @@ public final class AgentToolRegistry {
                     if (playlist == null) return fail("没有找到这个歌单");
                     if (playlist.songs == null || playlist.songs.isEmpty()) return fail("这个歌单没有歌曲");
                     int start = bounded(args.optInt("start_index", 0), 0, playlist.songs.size() - 1);
-                    env.agentPlayQueue(playlist.songs, start);
+                    if(!runWhileCurrent(()->env.agentPlayQueue(playlist.songs,start)))return AgentUndoJournal.declined("选择或歌单已变化，未播放");
                     JSONObject state=awaitPlayback(playlist.songs.get(start).key(),true,null,"play");
                     if(!state.optBoolean("verified",false))return state;
                     if(!sameQueue(playlist.songs,env.agentQueueSnapshot()))return fail("播放已启动但队列与目标歌单不一致");
@@ -501,8 +501,183 @@ public final class AgentToolRegistry {
     void beginMusicTurn() { beginMusicTurn(""); }
     void beginMusicTurn(String goal) {
         musicGoal=goal==null?"":goal;
-        lastQueueRead=null;lastFavoriteRead=null;lastReadCursor=-1;pendingAnchor=null;confirmedPlan=null;
+        lastQueueRead=null;lastFavoriteRead=null;lastReadCursor=-1;lastReadMode=0;pendingAnchor=null;confirmedPlan=null;
         prepared.remove();
+    }
+
+    enum ChoiceKind { TRACK, ANCHOR, POSITION, PLAYLIST }
+
+    /** Binds a target before any write-ahead record is made. Options never come from a
+     * provider message; only their captions leave this layer. The same snapshots are
+     * compared on resume and *inside* agentRunMusicEdit, after native dispatch latency. */
+    final class Destination {
+        final String tool;
+        final JSONObject original;
+        final ChoiceKind kind;
+        final String title;
+        final JSONArray options=new JSONArray();
+        private final List<String> queue;
+        private final int cursor,mode;
+        private final String selector;
+        private final List<ImportedPlaylist> lists;
+        private final AnchorChoice anchor;
+        Destination(String tool,JSONObject args,ChoiceKind kind,String title,boolean dependsOnQueue,
+                    String selector,List<ImportedPlaylist> lists,AnchorChoice anchor)throws Exception{
+            this.tool=tool; this.original=new JSONObject(args.toString()); this.kind=kind; this.title=title;
+            this.queue=dependsOnQueue&&lastQueueRead!=null?new ArrayList<>(lastQueueRead):null;
+            this.cursor=lastReadCursor;this.mode=lastReadMode;
+            this.selector=selector;this.lists=lists;this.anchor=anchor;
+            if(dependsOnQueue&&queue==null)throw new IllegalArgumentException("请先核对本轮队列");
+            if(kind==ChoiceKind.POSITION){
+                if(cursor<0||cursor>=queue.size())throw new IllegalArgumentException("没有可核对的播放位置，未改变播放状态");
+                if(mode==0)options.put(new JSONObject().put("value","next").put("label","下一首 · 紧接当前曲目"));
+                options.put(new JSONObject().put("value","end").put("label",mode==0?"队尾 · 放在列表最后":"队尾 · 保持现有播放模式"));
+            }else if(kind==ChoiceKind.PLAYLIST){
+                for(int i=0;i<lists.size();i++){
+                    ImportedPlaylist p=lists.get(i);
+                    String source=switch(p.source.toLowerCase(Locale.ROOT)){
+                        case "local" -> "本地";case "wy","netease" -> "网易云";case "qq" -> "QQ 音乐";
+                        case "kw" -> "酷我";case "kg" -> "酷狗";default -> "导入";
+                    };
+                    // The ordinal distinguishes even identically named lists of equal size.
+                    options.put(new JSONObject().put("label",p.name+" · "+source+" · "+p.songs.size()+" 首 · 第 "+(i+1)+" 个"));
+                }
+            }else if(kind==ChoiceKind.ANCHOR){
+                for(int i=0;i<anchor.options.length();i++)options.put(anchor.options.get(i));
+            }
+        }
+        boolean usesQueue(){return queue!=null;}
+        boolean current(){
+            if(queue!=null){
+                if(!queue.equals(queueKeys(env.agentQueueSnapshot())))return false;
+                if("add_to_queue".equals(tool)){
+                    JSONObject state=env.agentPlaybackState();
+                    if(cursor!=state.optInt("queue_index",-1)||mode!=state.optInt("play_mode",0))return false;
+                }
+            }
+            if(lists!=null){
+                List<ImportedPlaylist> actual=playlistMatches(selector,false);
+                if(lists.size()!=actual.size())return false;
+                for(int i=0;i<lists.size();i++){
+                    ImportedPlaylist a=lists.get(i),b=actual.get(i);
+                    if(!a.id.equals(b.id)||!a.name.equals(b.name)||!a.source.equals(b.source)
+                            ||a.importedAt!=b.importedAt||!sameQueue(a.songs,b.songs))return false;
+                }
+            }
+            return true;
+        }
+        JSONObject resolve(int row)throws Exception{
+            if(kind!=null&&(row<0||row>=options.length()))throw new IllegalArgumentException("选择不在本轮候选范围内");
+            if(kind==ChoiceKind.POSITION){
+                // Drop ALL provider positional defaults. A chosen tail must not be
+                // silently overridden by a provider's guessed index or anchor.
+                return new JSONObject().put("song_refs",original.getJSONArray("song_refs"))
+                        .put("position",options.getJSONObject(row).getString("value"));
+            }
+            JSONObject resolved=new JSONObject(original.toString());
+            if(lists!=null)resolved.put("playlist",lists.get(kind==null?0:row).id);
+            return resolved;
+        }
+        JSONObject expectedAnchor(int row)throws Exception{
+            return expectedConfirmedQueueAnchor(original,options.getJSONObject(row),musicGoal,anchor.snapshot);
+        }
+        JSONObject commitAnchor(int row)throws Exception{
+            return confirmedQueueAnchor(original,options.getJSONObject(row),musicGoal,anchor.snapshot,currentChoiceGuard());
+        }
+    }
+
+    private static final Pattern NAMED_LIST=Pattern.compile(
+            "歌单\\s*(?:名为|叫作?|是|为)?\\s*[《「“]([^》」”]+)[》」”]|[《「“]([^》」”]+)[》」”]\\s*(?:这个|的)?歌单");
+    private static final Pattern RENAME_TO=Pattern.compile("(?:改名|重命名)(?:为|成|叫)?\\s*[《「“]([^》」”]+)[》」”]");
+    private String targetSelector(String tool,JSONObject args){
+        String suggested=args.optString("playlist","").trim();
+        if("rename_playlist".equals(tool)){
+            String next=args.optString("new_name","").trim();
+            Matcher requested=RENAME_TO.matcher(musicGoal);
+            if(next.isEmpty()||(requested.find()?!requested.group(1).trim().equals(next):!musicGoal.contains(next)))
+                throw new IllegalArgumentException("新歌单名与请求不一致");
+        }
+        Matcher named=NAMED_LIST.matcher(musicGoal);
+        if(named.find())return named.group(1)==null?named.group(2).trim():named.group(1).trim();
+        // A provider ID is only a search hint. It never selects one duplicate on
+        // behalf of the user; a missing target gets a native list, not a guess.
+        String targetText=musicGoal.split("(?:重命名|改名)(?:为|成|叫)",2)[0];
+        if(!suggested.isEmpty()&&targetText.contains(suggested))return suggested;
+        String exact="";
+        for(ImportedPlaylist list:env.agentPlaylists()){
+            if(list==null||list.name.isEmpty())continue;
+            if(targetText.contains("歌单"+list.name)||targetText.contains(list.name+"歌单")){
+                if(!exact.isEmpty()&&!exact.equals(list.name))return "";
+                exact=list.name;
+            }
+        }
+        return exact;
+    }
+    private List<ImportedPlaylist> playlistMatches(String selector,boolean freeze){
+        List<ImportedPlaylist> matches=new ArrayList<>();
+        java.util.Set<String> ids=new java.util.HashSet<>();
+        for(ImportedPlaylist p:env.agentPlaylists()){
+            if(p==null||p.id.trim().isEmpty())continue;
+            if(!ids.add(p.id))throw new IllegalArgumentException("歌单标识重复，无法安全选择");
+            if(!selector.isEmpty()&&!selector.equalsIgnoreCase(p.name)&&!selector.equals(p.id))continue;
+            matches.add(freeze?new ImportedPlaylist(p.id,p.name,p.source,p.songs,p.importedAt):p);
+        }
+        if(matches.size()>100)throw new IllegalArgumentException("候选歌单过多，请指定准确名称");
+        return matches;
+    }
+
+    /** Null kind means the user's goal already fixes the destination. In that case
+     * keep the stamp for commit, without showing a redundant confirmation. */
+    Destination destination(String tool,JSONObject args,boolean fromQueue,ChoiceKind refresh)throws Exception{
+        if(!"add_to_queue".equals(tool)&&!(tool.endsWith("playlist")&&args.has("playlist")&&isMutation(tool,args)))return null;
+        String error=validateArguments(tools.get(tool).parameters,args);
+        if(error!=null)throw new IllegalArgumentException(error);
+        if(!"add_to_queue".equals(tool)){
+            String selector=targetSelector(tool,args);
+            List<ImportedPlaylist> lists=playlistMatches(selector,true);
+            if(lists.isEmpty())throw new IllegalArgumentException("没有找到指定歌单，未执行操作");
+            if(selector.isEmpty()&&"delete_playlist".equals(tool))throw new IllegalArgumentException("删除前请明确指定歌单");
+            boolean pick=refresh==ChoiceKind.PLAYLIST||selector.isEmpty()||lists.size()>1;
+            String label=switch(tool){
+                case "rename_playlist" -> "选择要改名的歌单";case "remove_songs_from_playlist" -> "选择要移除歌曲的歌单";
+                case "delete_playlist" -> "选择要删除的歌单";case "play_playlist" -> "选择要播放的歌单";
+                case "reorder_playlist" -> "选择要调整顺序的歌单";default -> "选择要加入的歌单";
+            };
+            return new Destination(tool,args,pick?ChoiceKind.PLAYLIST:null,label,fromQueue,selector,lists,null);
+        }
+        List<Song> before=env.agentQueueSnapshot();
+        checkQueueRead(before);
+        List<Song> selected=checkedRefs(args,"song_refs",20);
+        if(lastReadCursor<0||lastReadCursor>=before.size())throw new IllegalArgumentException("请先确认当前曲目，未改变播放状态");
+        for(Song song:selected)if(before.get(lastReadCursor).key().equals(song.key()))
+            throw new IllegalArgumentException("不能把当前曲目加到待播位置");
+        AgentQueuePlacement.Intent want=AgentQueuePlacement.interpret(musicGoal,titles(before));
+        if(want.kind==AgentQueuePlacement.Kind.UNSPECIFIED)
+            return new Destination(tool,args,ChoiceKind.POSITION,"选择加入队列的位置",true,null,null,null);
+        if(want.kind==AgentQueuePlacement.Kind.NAMED_AFTER||want.kind==AgentQueuePlacement.Kind.NAMED_BEFORE){
+            List<Integer> matches=matchingAnchors(before,want);
+            if(matches.size()>1||refresh==ChoiceKind.ANCHOR){
+                boolean after=want.kind==AgentQueuePlacement.Kind.NAMED_AFTER;
+                pendingAnchor=new AnchorChoice(musicGoal,args,before,matches,after);
+                return new Destination(tool,args,ChoiceKind.ANCHOR,after?"在哪一首歌后面插入":"在哪一首歌前面插入",true,null,null,pendingAnchor);
+            }
+        }
+        return new Destination(tool,args,null,"",true,null,null,null);
+    }
+    private static List<Integer> matchingAnchors(List<Song> before,AgentQueuePlacement.Intent want){
+        List<Integer> matches=new ArrayList<>(),qualified=new ArrayList<>();
+        for(int i=0;i<before.size();i++){
+            Song row=before.get(i);
+            if(AgentQueuePlacement.sameTitle(want.title,row.title)){
+                matches.add(i);
+                if(AgentQueuePlacement.namesArtist(want.qualifier,row.artist))qualified.add(i);
+            }
+        }
+        if(!qualified.isEmpty())return qualified;
+        if(AgentQueuePlacement.explicitlyNamesArtist(want.qualifier))
+            throw new IllegalArgumentException("队列中没有与指定歌手和曲名都一致的锚点，未修改");
+        if(matches.isEmpty())throw new IllegalArgumentException("当前队列中找不到指定锚点");
+        return matches;
     }
 
     private static final class Prepared {
@@ -567,6 +742,7 @@ public final class AgentToolRegistry {
     private JSONObject finishMusicEdit(AgentUndoJournal.Plan p)throws Exception{
         if(Thread.currentThread().isInterrupted())throw new InterruptedException();
         String name=p.tool;
+        if(p.currentChoice==null)p.currentChoice=currentChoiceGuard();
         JSONObject result=journal.commit(p);
         if(!result.optBoolean("verified",false))return result;
         if(p.list==null){
@@ -596,6 +772,12 @@ public final class AgentToolRegistry {
     void choiceGuard(java.util.function.BooleanSupplier guard){if(guard==null)choiceGuard.remove();else choiceGuard.set(guard);}
     private java.util.function.BooleanSupplier currentChoiceGuard(){
         java.util.function.BooleanSupplier guard=choiceGuard.get();return guard==null?()->true:guard;
+    }
+    private boolean runWhileCurrent(Runnable edit){
+        java.util.function.BooleanSupplier active=currentChoiceGuard();
+        boolean[] invoked={false};
+        env.agentRunMusicEdit(()->{if(active.getAsBoolean()){invoked[0]=true;edit.run();}});
+        return invoked[0];
     }
     boolean favoritesContain(JSONArray keys){
         List<String> saved=queueKeys(env.agentStoredFavorites());
@@ -629,7 +811,7 @@ public final class AgentToolRegistry {
     private JSONObject readQueue() throws Exception {
         List<Song> songs=env.agentQueueSnapshot();
         lastQueueRead=queueKeys(songs);
-        JSONObject playback=env.agentPlaybackState();lastReadCursor=playback.optInt("queue_index",-1);
+        JSONObject playback=env.agentPlaybackState();lastReadCursor=playback.optInt("queue_index",-1);lastReadMode=playback.optInt("play_mode",0);
         return ok().put("queue",songsWithRefs(songs,100)).put("playback",playback);
     }
 
@@ -788,18 +970,7 @@ public final class AgentToolRegistry {
                 rejectSelectedAnchor(selected,before.get(want.number-1));
             }
             case NAMED_AFTER,NAMED_BEFORE -> {
-                List<Integer> matches=new ArrayList<>(),qualified=new ArrayList<>();
-                for(int i=0;i<before.size();i++) {
-                    Song row=before.get(i);
-                    if(AgentQueuePlacement.sameTitle(want.title,row.title)){
-                        matches.add(i);
-                        if(AgentQueuePlacement.namesArtist(want.qualifier,row.artist))qualified.add(i);
-                    }
-                }
-                if(!qualified.isEmpty())matches=qualified;
-                else if(AgentQueuePlacement.explicitlyNamesArtist(want.qualifier))
-                    throw new IllegalArgumentException("队列中没有与指定歌手和曲名都一致的锚点，未修改");
-                if(matches.isEmpty())throw new IllegalArgumentException("当前队列中找不到指定锚点");
+                List<Integer> matches=matchingAnchors(before,want);
                 int i;
                 if(choiceIndex!=null&&matches.contains(choiceIndex))i=choiceIndex;
                 else if(matches.size()>1 && !smart){
@@ -963,6 +1134,8 @@ public final class AgentToolRegistry {
             String problem = validateArguments(tool.parameters, input);
             if (problem != null) return fail(problem).put("status","not_executed").toString();
             if (Thread.currentThread().isInterrupted()) return fail("本轮已取消").toString();
+            if(isMutation(name,input)&&!currentChoiceGuard().getAsBoolean())
+                return AgentUndoJournal.declined("对象或任务已变化，未执行").toString();
             JSONObject result=tool.runner.run(input);
             if(isMutation(name,input)&&result.optBoolean("success",false)&&!result.optBoolean("verified",false))
                 return fail(result.optString("reason","操作未取得真实状态核验")).put("status","unconfirmed").toString();

@@ -22,7 +22,13 @@ final class AgentEvidence {
         throw new IllegalStateException("模型结束状态与响应内容不一致，未执行指令");
     }
     static boolean any(String s,String... terms){for(String t:terms)if(s.contains(t))return true;return false;}
+    // A queue can be a source, not an edit target. Remove only the playlist transfer
+    // clause before testing for an additional, independently requested queue edit.
+    private static String withoutPlaylistTransfer(String s){
+        return s.replaceAll("(?:添加到|添加进|加入|加进|加到|放到|插入|写进)(?:我的)?(?:歌单|《[^》]+》歌单)","歌单");
+    }
     static boolean queueIntent(String s){
+        s=withoutPlaylistTransfer(s);
         return any(s,"添加","加入","加进","插入","插到","插在","加到","加在","加几首","加一首","加两首","加三首","加这","加那","加首","放到","放在","排到","安排到","挪到","移到","移动","删除","移除","调整","撤销")
             && any(s,"播放列表","播放队列","待播","队列","接下来","下一首","下几首","后面","之前","之后","前面","下第","下两首","下三首","下四首","下五首","第几首","待播位置","队尾")
             && !any(s,"不要添加","别添加","不要加入","别加入","不要插入","别插入","不要删除","别删除");
@@ -68,9 +74,12 @@ final class AgentEvidence {
                 &&!any(s,"下一首后","下一首前","下一首播放","下一首之后"))out.add("control");
             else if(!any(s,"播放队列","待播队列","接下来播放","稍后播放")||any(s,"并播放","然后播放","立即播放","直接播放","播放第一首"))out.add("play");
         }
-        if(any(s,"加入","添加","加进","插入","移到","移动","调整","编辑","删除","移除","去掉","撤销")&&any(s,"队列","接下来播放","待播","下一首后","下一首前"))out.add("queue");
+        if(any(withoutPlaylistTransfer(s),"加入","添加","加进","插入","移到","移动","调整","编辑","删除","移除","去掉","撤销")
+                &&any(s,"队列","接下来播放","待播","下一首后","下一首前"))out.add("queue");
         if(s.contains("歌单")&&any(s,"创建","新建","加入","添加","加进","写进","移除","去掉","删除","改名","重命名","重排","排序"))out.add("playlist");
         if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后")){out.add("timer");if(!any(s,"现在播放","先播放","并播放"))out.remove("control");}
+        if(out.contains("playlist")&&!any(s.replace("播放队列","").replace("播放列表","").replace("停止播放",""),
+                "播放","帮我放","想听","切到","放首"))out.remove("play");
         if(any(s,"沉浸模式","常规模式","沉浸听歌")&&any(s,"切换","开启","打开","关闭","设为","改为"))out.add("mode");
         if(!memoryQuery(s)&&!any(s,"不要记住","别记住","不用记住","不要忘记","别忘记","不要删除","别删除","别忘掉","不要保存","不要清除")
                 && (any(s,"记住","记下","保存偏好","清除偏好","忘记","忘掉","删除记忆","删除音乐记忆")&&any(s,"音乐","听歌","风格","歌手","偏好","喜欢","不喜欢","习惯","记忆","听","推荐","规则")))out.add("taste");

@@ -39,6 +39,7 @@ final class AgentTask {
     private final Set<String> knownQueue=new LinkedHashSet<>();
     boolean awaiting, rejected, failed;
     private boolean hasExplicitFollowUp;
+    private String sourceRef;
     private final int desiredCount;
     private final int requestedMinutes;
 
@@ -47,7 +48,8 @@ final class AgentTask {
         selection=reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
         this.desiredCount=number(input,"([0-9]{1,3}|[一二三四五六七八九十两])\\s*首(?:类似|相似|推荐|新歌|没听过|未听过)");
-        this.requestedMinutes=minutes(input);
+        this.requestedMinutes=minutes(java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC)
+                .replaceAll("[《「“][^》」”]*[》」”]",""));
         state=new JSONObject().put("id",UUID.randomUUID().toString()).put("goal",input)
                 .put("phase","running").put("steps",steps).put("dependencies",edges)
                 .put("receipts",events).put("calls",0).put("in_flight",new JSONObject());
@@ -55,13 +57,14 @@ final class AgentTask {
         else if(selection.op==AgentSelection.Operation.ASK){awaiting=true;need("确认歌曲");}
         else {
             if(selection.freshRecommendations){need(DISCOVER);enable(REC);}
-            if(selection.source==AgentSelection.Source.QUEUE||selection.source==AgentSelection.Source.CURRENT){
+            if(selection.source==AgentSelection.Source.QUEUE||selection.source==AgentSelection.Source.CURRENT||selection.op==AgentSelection.Operation.PLACE){
                 need(QUEUE_VIEW);enable(QUEUE);
             }
             if(selection.op==AgentSelection.Operation.CHECK||selection.op==AgentSelection.Operation.SAVE){need(AgentSelection.CHECK);enable(AgentSelection.FAVORITES);}
-            if(selection.op==AgentSelection.Operation.SAVE||selection.op==AgentSelection.Operation.PLAY){
+            if(selection.op==AgentSelection.Operation.SAVE||selection.op==AgentSelection.Operation.PLAY||selection.routing()){
                 need(selection.writeStep(),QUEUE_VIEW,AgentSelection.CHECK);
                 enable(selection.writeTool());
+                if(selection.withTimer){need("timer",selection.writeStep());enable(TIMER);}
             }
         }
         state.put("resumable",hasWrites() || required.size()>2);
@@ -122,7 +125,8 @@ final class AgentTask {
         if(any(text,"历史操作","最近操作","操作历史","操作记录","上次操作","最近的操作")){
             need(ACTIVITY);enable("get_recent_actions");
         }
-        if(writes.contains("queue") || any(text,"播放队列","待播队列","接下来的歌","播放列表","待播位置","队列里")){
+        if(writes.contains("queue") || any(text,"播放队列","待播队列","接下来的歌","播放列表","待播位置","队列里")
+                ||writes.contains("playlist")&&text.contains("队列")){
             need(QUEUE_VIEW);enable(QUEUE);
             if(writes.contains("queue")){
                 need("queue",QUEUE_VIEW,DISCOVER,HISTORY,ANALYZE);
@@ -199,19 +203,31 @@ final class AgentTask {
         if(!ready(k))return false;
         if(!AgentToolRegistry.isMutation(name,args))return true;
         if(!required.contains(k)||verified.contains(k)||state.optJSONObject("in_flight").has(k))return false;
-        if(selection!=null)return selection.accepts(name,args);
+        if(selection!=null)return TIMER.equals(name)?selection.withTimer:selection.accepts(name,args);
         if(!AgentEvidence.permits(name,args.optString("action",""),goal))return false;
         return true;
     }
     String checkTarget(String name,JSONObject args) {
         if(name.equals(TIMER)){
-            if(requestedMinutes<0||requestedMinutes>720||args.optInt("minutes",-1)!=requestedMinutes)
+            if(requestedMinutes<0||requestedMinutes>720||requestedMinutes==0&&!any(goal,"取消定时","取消睡眠","取消原定时","关闭定时器")
+                    ||args.optInt("minutes",-1)!=requestedMinutes)
                 return "请核对定时分钟数，不能扩大或替换原指令";
         }
         if(name.equals("set_listening_mode") && !("immersive".equals(args.optString("mode"))==goal.contains("沉浸")))return "听歌模式与目标不一致";
+        if(selection==null&&(name.equals("add_songs_to_playlist")||name.equals("remove_songs_from_playlist")||name.equals("reorder_playlist"))){
+            JSONArray refs=args.optJSONArray(name.equals("reorder_playlist")?"ordered_song_refs":"song_refs");
+            if(refs!=null)for(int i=0;i<refs.length();i++){
+                String ref=refs.optString(i,"");
+                if(!availableRefs.contains(ref)&&!knownQueue.contains(ref))return "歌单编辑需要本轮真实的歌曲引用";
+            }
+            if(name.equals("add_songs_to_playlist")&&sourceRef!=null
+                    &&(refs==null||refs.length()!=1||!sourceRef.equals(refs.optString(0))))
+                return "歌曲与本轮指定的队列来源不一致";
+        }
         if(name.equals("add_to_queue")){
             JSONArray refs=args.optJSONArray("song_refs");
             if(refs==null||refs.length()==0)return "没有已核对的歌曲引用";
+            if(selection!=null)return selection.accepts(name,args)?"":"请重新核对选中的歌曲";
             if(desiredCount>0&&refs.length()!=desiredCount)return "歌曲数量与目标不一致，需要 "+desiredCount+" 首";
             for(int i=0;i<refs.length();i++){
                 String key=refs.optString(i,"");
@@ -284,7 +300,16 @@ final class AgentTask {
         boolean confirmed=result.optBoolean("success",false)&&(!write||result.optBoolean("verified",false));
         boolean notExecuted="not_executed".equals(status)||"waiting_confirmation".equals(status);
         if(confirmed&&!write){
-            if(name.equals(QUEUE))knownQueue.clear();
+            if(name.equals(QUEUE)){
+                knownQueue.clear();
+                if(selection==null&&sourceRef==null){
+                    int source=AgentQueuePlacement.sourceNumber(goal);
+                    if(source>0){
+                        JSONObject row=result.getJSONArray("queue").optJSONObject(source-1);
+                        sourceRef=row==null?"":row.optString("song_ref","");
+                    }
+                }
+            }
             if(selection==null&&!hasWrites()&&required.contains(k)){
                 if(name.equals(QUEUE)){
                     displayed=new AgentSelection.Display(AgentSelection.Source.QUEUE,result.getJSONArray("queue"));
