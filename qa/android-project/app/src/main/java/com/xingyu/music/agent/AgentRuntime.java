@@ -100,7 +100,7 @@ public final class AgentRuntime {
         return executor.submit(() -> {
             if(clean.equals("查看上次任务")||clean.equals("查看任务进度")){
                 JSONObject saved=localState.object("task");
-                finishAnswer(clean,saved.length()==0?"没有已保存的任务记录。":"上次任务："+saved.optString("goal")+"\\n状态："+saved.optString("phase")+"\\n已收到工具回执："+saved.optInt("calls")+" 项",listener);
+                finishAnswer(clean,saved.length()==0?"没有已保存的任务记录。":"上次任务："+saved.optString("goal")+"\n状态："+saved.optString("phase")+"\n已收到工具回执："+saved.optInt("calls")+" 项",listener);
                 return;
             }
             if(clean.equals("继续上次任务")||clean.equals("恢复上次任务")){
@@ -204,7 +204,7 @@ public final class AgentRuntime {
                         String category=AgentEvidence.category(name,parsedArgs.optString("action",""));
                         if(success&&resultJson.optBoolean("verified",false))verified.add(category);
                         else if(!"not_executed".equals(resultJson.optString("status")))uncertainWrite=true;
-                        receipts.add(actionReceipt(name,resultJson));
+                        if(!"not_executed".equals(resultJson.optString("status")))receipts.add(actionReceipt(name,resultJson));
                     }
                     if(listener!=null)listener.onToolResult(name,success,preview(result,900));
                     if (success) {
