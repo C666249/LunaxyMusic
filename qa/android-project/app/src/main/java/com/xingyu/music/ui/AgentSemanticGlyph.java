@@ -13,6 +13,7 @@ final class AgentSemanticGlyph extends View {
         ink.setStyle(Paint.Style.STROKE);ink.setStrokeWidth(1.65f);ink.setStrokeCap(Paint.Cap.ROUND);ink.setStrokeJoin(Paint.Join.ROUND);ink.setColor(Ui.TEXT_2);
         String t=tool==null?"":tool;
         if(t.startsWith("search")||t.equals("web_search")||t.equals("find_similar_songs")){path.addCircle(10,10,8,Path.Direction.CW);line(16,16,21,21);}
+        else if(t.contains("favorites")){path.moveTo(12,20);path.cubicTo(1,13,1,6,6,5);path.cubicTo(9,4,11,6,12,8);path.cubicTo(13,6,15,4,18,5);path.cubicTo(23,6,23,13,12,20);}
         else if(t.contains("delete")||t.contains("remove")||t.startsWith("forget")){line(3,6,21,6);line(9,6,9,3,15,3,15,6);line(6,6,7,21,17,21,18,6);line(10,10,10,17);line(14,10,14,17);}
         else if(t.startsWith("undo")){path.moveTo(3,10);path.lineTo(13,10);path.cubicTo(21,10,21,22,13,22);line(3,10,8,5);line(3,10,8,15);}
         else if(t.contains("timer")){path.moveTo(18,8);path.cubicTo(18,0,6,0,6,8);path.cubicTo(6,15,3,15,3,17);path.lineTo(21,17);path.cubicTo(21,15,18,15,18,8);line(10,21,14,21);}

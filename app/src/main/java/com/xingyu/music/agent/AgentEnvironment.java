@@ -12,6 +12,10 @@ import java.util.List;
 public interface AgentEnvironment {
     List<Song> agentRecent();
     List<Song> agentFavorites();
+    default List<Song> agentStoredFavorites(){return agentFavorites();}
+    default void agentSaveFavorites(List<Song> ordered,List<Song> added){
+        throw new IllegalArgumentException("当前环境不能保存收藏");
+    }
     List<ImportedPlaylist> agentPlaylists();
     RecommendationEngine.PersonalizationInsights agentInsights();
     /** Read-only compact listening evidence; optional bridge keeps older environments compatible. */

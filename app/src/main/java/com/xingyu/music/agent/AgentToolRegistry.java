@@ -50,7 +50,7 @@ public final class AgentToolRegistry {
     private int nextSongRef = 1;
     private final AgentUndoJournal journal;
     private final ThreadLocal<Prepared> prepared=new ThreadLocal<>();
-    private List<String> lastQueueRead;
+    private List<String> lastQueueRead,lastFavoriteRead;
     private final android.content.SharedPreferences tastePrefs;
     private final AgentLocalState localState;
 
@@ -264,6 +264,22 @@ public final class AgentToolRegistry {
         add("reorder_playlist", "重排已保存歌单。ordered_song_refs 给出希望排在最前面的完整顺序；未列出的歌曲会保持原相对顺序追加在后面。",
                 schema(new String[][]{{"playlist","string","歌单名称或 playlist_id"},{"ordered_song_refs","array:string","来自 get_playlist 的 song_ref 顺序"}}, new String[]{"playlist","ordered_song_refs"}), args -> runEdit("reorder_playlist",args));
 
+        add("get_favorites","核对本机收藏，不是同名歌单。",schema(new String[][]{},new String[]{}),args->{
+            List<Song> rows=env.agentStoredFavorites();
+            lastFavoriteRead=queueKeys(rows);
+            return ok().put("source","local_favorites").put("total",rows.size()).put("tracks",songsWithRefs(rows,20));
+        });
+        add("add_to_favorites","按已展示顺序收藏真实歌曲，不得重复、替换或猜测。",
+                schema(new String[][]{{"song_refs","array:string","仅限本次指定的引用，最多20首"}},new String[]{"song_refs"}),
+                this::saveFavorites);
+        add("play_selected_track","直接播放已核对的歌曲，不重新搜索。",
+                schema(new String[][]{{"song_ref","string","本次指定的真实歌曲引用"}},new String[]{"song_ref"}),args->{
+            Song song=songRefs.get(args.getString("song_ref"));
+            if(song==null)return AgentUndoJournal.declined("歌曲引用已过期");
+            env.agentPlaySong(song);
+            JSONObject state=awaitPlayback(song.key(),true,null,"play");
+            return state.optBoolean("verified",false)?state.put("playing",songWithRef(song)):state;
+        });
         add("get_play_queue", "读取最新队列及 song_ref。编辑序号或按锚点插入前，必须先在本轮读取。",
                 schema(new String[][]{}, new String[]{}), args -> readQueue());
 
@@ -290,7 +306,9 @@ public final class AgentToolRegistry {
                     });
                     JSONObject state=awaitPlayback(before.get(index).key(),true,null,"play");
                     if(!state.optBoolean("verified",false))return state;
-                    return ok().put("verified",true).put("action","play_at").put("playing",state.optJSONObject("playback").optJSONObject("song")).put("playback",state.optJSONObject("playback"));
+                    if(state.getJSONObject("playback").optInt("queue_index",-1)!=index)
+                        return fail("实际播放序号和目标不一致").put("status","unconfirmed");
+                    return ok().put("verified",true).put("action","play_at").put("track_number",index+1).put("playing",state.optJSONObject("playback").optJSONObject("song")).put("playback",state.optJSONObject("playback"));
                 });
 
         add("play_playlist", "用某个已保存歌单直接替换当前播放队列并开始播放。仅在用户明确要求播放/切换到该歌单时调用。",
@@ -475,7 +493,7 @@ public final class AgentToolRegistry {
     void beginMusicTurn() { beginMusicTurn(""); }
     void beginMusicTurn(String goal) {
         musicGoal=goal==null?"":goal;
-        lastQueueRead=null;
+        lastQueueRead=null;lastFavoriteRead=null;
         prepared.remove();
     }
 
@@ -554,6 +572,34 @@ public final class AgentToolRegistry {
         if("undo_last_music_action".equals(tool))return journal.undo();
         if(tool.endsWith("playlist"))return preparePlaylist(tool,args);
         return prepareQueue(tool,args);
+    }
+
+    boolean favoritesContain(JSONArray keys){
+        List<String> saved=queueKeys(env.agentStoredFavorites());
+        if(keys==null||keys.length()==0)return false;
+        for(int i=0;i<keys.length();i++)if(!saved.contains(keys.optString(i)))return false;
+        return true;
+    }
+    private JSONObject saveFavorites(JSONObject args)throws Exception{
+        List<Song> selected=checkedRefs(args,"song_refs",20);
+        List<Song> before=env.agentStoredFavorites();
+        if(!queueKeys(before).equals(lastFavoriteRead))return AgentUndoJournal.declined("收藏已变化，请先重新核对");
+        List<Song> added=new ArrayList<>(),after=new ArrayList<>();
+        for(Song song:selected)if(!lastFavoriteRead.contains(song.key()))added.add(song);
+        after.addAll(added);after.addAll(before);
+        boolean[] applied={false};
+        env.agentRunMusicEdit(()->{
+            if(!sameQueue(before,env.agentStoredFavorites()))return;
+            if(lastQueueRead!=null&&!lastQueueRead.equals(queueKeys(env.agentQueueSnapshot())))return;
+            if(!added.isEmpty())env.agentSaveFavorites(after,added);
+            applied[0]=true;
+        });
+        if(!applied[0])return AgentUndoJournal.declined("收藏或来源列表已变化，未写入");
+        if(!sameQueue(after,env.agentStoredFavorites()))
+            return fail("未能从本机收藏核验全部曲目和顺序").put("status","unconfirmed");
+        return ok().put("verified",true).put("source","local_favorites").put("requested",selected.size())
+                .put("added_count",added.size()).put("existing_count",selected.size()-added.size())
+                .put("tracks",songsWithRefs(selected,20));
     }
 
     private JSONObject readQueue() throws Exception {
@@ -818,7 +864,7 @@ public final class AgentToolRegistry {
     static boolean isMutation(String name, JSONObject args) {
         return switch (name) {
             case "build_smart_queue" -> args.optBoolean("apply", false);
-            case "play_music", "playback_control", "set_listening_mode", "set_sleep_timer",
+            case "play_selected_track", "add_to_favorites", "play_music", "playback_control", "set_listening_mode", "set_sleep_timer",
                  "create_playlist", "rename_playlist", "delete_playlist", "add_songs_to_playlist",
                  "remove_songs_from_playlist", "reorder_playlist", "add_to_queue", "edit_play_queue",
                  "play_playlist", "update_taste_preference", "remember_music_preference", "forget_music_memory", "undo_last_music_action", "open_external_browser" -> true;

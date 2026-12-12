@@ -1,5 +1,5 @@
 from pathlib import Path
-import tempfile, subprocess
+import sys, tempfile, subprocess
 root=Path(__file__).resolve().parents[1]
 p=root/'app/src/main/java/com/xingyu/music/agent'
 with tempfile.TemporaryDirectory() as d:
@@ -31,3 +31,8 @@ class Check {
     subprocess.run(['javac','-encoding','UTF-8','-d',d,str(p/'AgentEvidence.java'),str(p/'AgentQueuePlacement.java'),str(f)],check=True)
     subprocess.run(['java','-cp',d,'com.xingyu.music.agent.Check'],check=True)
 print('PASS: Agent read/write intent and queue positions')
+
+# This entry is already run before building a signed Stable APK. Preserve the
+# existing workflow and require behavior-level checks for the native hotfix.
+for suite in ('V152AgentPullTest.py', 'V152MusicUndoTest.py', 'V152AgentRuntimeTest.py', 'V153ToolTraceTest.py'):
+    subprocess.run([sys.executable, str(root/'tests'/suite)], check=True, timeout=120)

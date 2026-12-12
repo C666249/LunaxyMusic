@@ -17,12 +17,21 @@ public class FakeMusicEnv implements AgentEnvironment {
     public int writes, queueReads, playbackChanges, playlistWrites;
     public long timer;
     public boolean ignoreMove;
-    public List<Song> agentFavorites(){return List.of(playing);}
+    public final List<Song> favorites=new ArrayList<>();
+    public int favoriteWrites, searchCalls;
+    public boolean discardFavorites;
+    public long playPosition;
+    public List<Song> agentFavorites(){return new ArrayList<>(favorites);}
+    public void agentSaveFavorites(List<Song> ordered,List<Song> added){
+        favoriteWrites++;
+        if(discardFavorites)return;
+        favorites.clear();favorites.addAll(ordered);
+    }
     public List<Song> agentRecent(){return List.of(playing);}
     public List<ImportedPlaylist> agentPlaylists(){return List.of(saved);}
     public RecommendationEngine.PersonalizationInsights agentInsights(){return new RecommendationEngine.PersonalizationInsights();}
     public List<Song> agentRecommendations(String mode,int limit){return discoveries.subList(0,Math.min(limit,discoveries.size()));}
-    public List<Song> agentSearchCatalog(String query,int limit){return discoveries;}
+    public List<Song> agentSearchCatalog(String query,int limit){searchCalls++;return discoveries;}
     public List<ImportedPlaylist> agentCreatePlaylist(String name){throw new AssertionError("create");}
     public List<ImportedPlaylist> agentDeletePlaylist(String id){throw new AssertionError("delete");}
     public List<ImportedPlaylist> agentRenamePlaylist(String id,String name){
@@ -50,7 +59,7 @@ public class FakeMusicEnv implements AgentEnvironment {
     }
     public JSONObject agentPlaybackState(){
         return new JSONObject().put("connected",true).put("playing",true).put("preparing",false)
-              .put("queue_index",queue.indexOf(playing)).put("queue_size",queue.size())
+              .put("position_ms",playPosition+=100L).put("queue_index",queue.indexOf(playing)).put("queue_size",queue.size())
               .put("song",new JSONObject().put("title",playing.title).put("key",playing.key()));
     }
     public List<Song> agentQueueSnapshot(){queueReads++;return new ArrayList<>(queue);}

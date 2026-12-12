@@ -1171,59 +1171,44 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void finishAgentPull() {
         agentTwoFingerWake.reset();
-        agentWakeConsumesGesture = false;
+        // Do not leak a trailing MOVE/UP to a child we already cancelled.
+        // A new DOWN always starts a fresh stream, even after a lost UP.
         agentPull.finish();
     }
 
     private boolean dispatchAgentPull(MotionEvent event, boolean reordering) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            if (agentPull.isDragging()) finishAgentPull();
-            // Don't pass a partial sequence to a child if the panel vanishes before UP.
+            // A touch begun in transit must not hit either surface mid-stream.
             agentWakeConsumesGesture = agentPull.isSettling();
         }
-        boolean allowed = !reordering && agentPanel != null
-                && (agentPanel.getVisibility() != View.VISIBLE || agentPull.isDragging() || agentPull.isClosing())
+        if (agentWakeConsumesGesture) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                agentWakeConsumesGesture = false;
+            return true;
+        }
+        boolean allowed = !reordering && agentPanel != null && !agentPull.ownsPanel()
+                && agentPanel.getVisibility() != View.VISIBLE
                 && (modalOverlay == null || modalOverlay.getVisibility() != View.VISIBLE)
                 && (onboardingOverlay == null || onboardingOverlay.getVisibility() != View.VISIBLE)
                 && (contextCoachOverlay == null || contextCoachOverlay.getVisibility() != View.VISIBLE)
                 && !playerClosing && !miniPlayerMorphDragging
                 && activePlayerHeroAnimator == null && activePlaylistSharedAnimator == null;
-        float density = getResources().getDisplayMetrics().density;
-        switch (agentTwoFingerWake.observe(event, density, allowed)) {
-            case CLAIM:
-                if (!agentWakeConsumesGesture) {
-                    MotionEvent cancel = MotionEvent.obtain(event);
-                    cancel.setAction(MotionEvent.ACTION_CANCEL);
-                    try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
-                }
-                agentWakeConsumesGesture = true;
-                prepareAgentPanel();
-                View source = playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE
-                        ? playerOverlay : safeLayer;
-                agentPull.begin(agentPanel, source, density);
-                agentPull.drag(agentTwoFingerWake.travelDp());
-                break;
-            case TRACK:
-                agentPull.drag(agentTwoFingerWake.travelDp());
-                break;
-            case OPEN:
-                // Focus the surface, never its editor; a cancelled peek leaves the old IME alone.
-                agentPanel.setFocusableInTouchMode(true);
-                agentPanel.requestFocus();
-                dismissPullKeyboard();
-                agentPull.settle(true, agentTwoFingerWake.velocityDpPerMs());
-                break;
-            case RETRACT:
-                agentPull.settle(false, 0f);
-                break;
-            default:
-                break;
-        }
-        boolean consumed = agentWakeConsumesGesture;
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
-            agentWakeConsumesGesture = false;
-        return consumed;
+        if (!agentTwoFingerWake.observe(event, getResources().getDisplayMetrics().density, allowed))
+            return false;
+
+        // One match, one child cancellation, one entry. No subsequent pointer
+        // position (including a late pinch or reversal) can retract the page.
+        agentWakeConsumesGesture = true;
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        try { super.dispatchTouchEvent(cancel); } finally { cancel.recycle(); }
+        prepareAgentPanel();
+        View source = playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE
+                ? playerOverlay : safeLayer;
+        agentPull.open(agentPanel, source);
+        dismissPullKeyboard();
+        return true;
     }
 
     private void dismissPullKeyboard() {
@@ -2198,7 +2183,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         prepareAgentPanel();
         if (agentPull.ownsPanel()) {
             agentTwoFingerWake.reset();
-            agentPull.settle(true, 0f);
+            agentPull.settle(true);
             return;
         }
         final boolean reduced = SpringMotion.isReducedMotion();
@@ -2239,7 +2224,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 agentPanel.clearFocus();
                 dismissPullKeyboard();
             }
-            if (!agentPull.isClosing()) agentPull.settle(false, 0f);
+            agentPull.settle(false);
             return;
         }
         final boolean reduced = SpringMotion.isReducedMotion();
@@ -7030,6 +7015,28 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     @Override public List<Song> agentRecent() { return new ArrayList<>(history); }
     @Override public List<Song> agentFavorites() { return new ArrayList<>(favorites); }
+    @Override public List<Song> agentStoredFavorites() {
+        LibraryStore current=store;
+        if(current==null)throw new IllegalStateException("收藏库尚未就绪");
+        synchronized(current){
+            // LibraryStore's legacy decoder swallows failures. Never overwrite a partial list.
+            try {
+                String raw=getSharedPreferences("xingyu_library_v3",MODE_PRIVATE).getString("favorites","[]");
+                JSONArray persisted=new JSONArray(raw);
+                List<Song> rows=current.favorites();
+                if(rows.size()!=persisted.length())throw new IllegalStateException("收藏数据不完整");
+                return rows;
+            } catch(org.json.JSONException invalid){throw new IllegalStateException("无法读取本机收藏",invalid);}
+        }
+    }
+    @Override public void agentSaveFavorites(List<Song> ordered,List<Song> added){
+        // Called inside agentRunMusicEdit on the main thread; never toggle an existing favorite off.
+        store.setFavoriteOrder(ordered);
+        favorites=new ArrayList<>(agentStoredFavorites());
+        if(personalizationStore!=null)for(Song song:added)
+            personalizationStore.recordLibraryEvent(song,PersonalizationStore.FAVORITE_ADD);
+        if(tab==3)main.post(()->{if(tab==3&&!isFinishing()&&!isDestroyed())renderTab();});
+    }
     @Override public List<ImportedPlaylist> agentPlaylists() {
         LibraryStore current = store;
         if (current != null) {

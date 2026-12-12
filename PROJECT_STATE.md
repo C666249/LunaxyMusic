@@ -1,3 +1,10 @@
+# Lunaxy Stable V153 · device-reported Agent hotfix
+
+- Base is the verified V152 Stable source `b566a5fdb9c3a5c6517130f94c1d7eda8608d531` (1522); target 153-stable / 1532 with the same package, fixed Stable signer and update transport.
+- V152's gesture treated a partial drag as a live page mount. A qualifying pull followed by finger divergence and release could retract it entirely. V153 removes drag-driven visual state and uses one committed top entry instead.
+- V152 could route a queue ordinal to the catalog and mark “已收藏” complete without a Favorites tool. The V153 regression scope is actual queue evidence, verified selection and Favorites read/write, and no mutation-success receipt from model prose alone.
+- Physical gesture, covering installation and real configured model response still require acceptance. See [release notes](RELEASE_NOTES_V153.md).
+
 # Lunaxy Stable V152 candidate
 
 - Stable source baseline: `3586d0df697a66366301dda91c5265b999a0dfd8` (1512); candidate package `com.xingyu.music`, version `152-stable` / `1522`.

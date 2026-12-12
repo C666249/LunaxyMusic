@@ -6,7 +6,7 @@ from v152_registry_fixture import fixture, AGENT, ROOT, put, run
 with tempfile.TemporaryDirectory() as wd:
     d=Path(wd)
     sources,jar=fixture(d)
-    sources.extend([AGENT/'AgentRuntime.java', AGENT/'AgentTask.java', ROOT/'tests/FakeMusicEnv.java', ROOT/'tests/AgentReplay152.java'])
+    sources.extend([AGENT/'AgentRuntime.java', AGENT/'AgentTask.java', AGENT/'AgentSelection.java', ROOT/'tests/FakeMusicEnv.java', ROOT/'tests/AgentReplay152.java', ROOT/'tests/AgentReplay153.java'])
     put(d,'com/xingyu/music/agent/AgentConfigStore.java','''package com.xingyu.music.agent;
 class AgentConfigStore {
   record Provider(String apiKey,String model,String name){}
@@ -27,3 +27,4 @@ class AgentModelClient {
   }
 }''')
     run(d,sources,jar,'com.xingyu.music.agent.AgentReplay152')
+    run(d,sources,jar,'com.xingyu.music.agent.AgentReplay153')

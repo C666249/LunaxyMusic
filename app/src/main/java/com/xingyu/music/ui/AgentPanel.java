@@ -554,7 +554,7 @@ public final class AgentPanel extends FrameLayout {
 
     public void beginTool(String name, String args) {
         ensureTrace();
-        String friendly = friendlyTool(name);
+        String friendly = friendlyTool(name, args);
         orb.setPhase(AgentOrbView.Phase.TOOL);
         appendTraceLine("↻ " + friendly);
         activeTrace.startToolStep(name, friendly, args);
@@ -563,7 +563,7 @@ public final class AgentPanel extends FrameLayout {
 
     public void finishTool(String name, boolean success, String preview) {
         ensureTrace();
-        String friendly = friendlyTool(name);
+        String friendly = friendlyTool(name, preview);
         activeTraceTools++;
         AgentToolOutcome state = AgentToolOutcome.fromReceipt(success, preview);
         appendTraceLine("• " + friendly + " · " + state.label);
@@ -1077,6 +1077,15 @@ public final class AgentPanel extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
+    private static String friendlyTool(String name, String receiptOrArgs) {
+        if ("edit_play_queue".equals(name) && receiptOrArgs != null) {
+            try {
+                if ("play_at".equals(new JSONObject(receiptOrArgs).optString("action"))) return "播放队列指定位置";
+            } catch (Exception ignored) {}
+        }
+        return friendlyTool(name);
+    }
+
     private static String friendlyTool(String name) {
         if ("get_recent_listens".equals(name)) return "读取最近常听";
         if ("get_taste_profile".equals(name)) return "分析口味画像";
@@ -1098,6 +1107,9 @@ public final class AgentPanel extends FrameLayout {
         if ("set_sleep_timer".equals(name)) return "设置睡眠定时";
         if ("get_listening_mode".equals(name)) return "读取听歌模式";
         if ("set_listening_mode".equals(name)) return "切换听歌模式";
+        if ("get_favorites".equals(name)) return "读取本机收藏";
+        if ("add_to_favorites".equals(name)) return "加入收藏";
+        if ("play_selected_track".equals(name)) return "播放已选歌曲";
         if ("play_music".equals(name)) return "寻找并播放";
         if ("get_now_playing".equals(name)) return "读取正在播放";
         if ("playback_control".equals(name)) return "控制播放器";

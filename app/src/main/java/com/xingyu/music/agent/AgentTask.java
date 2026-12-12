@@ -26,6 +26,9 @@ final class AgentTask {
     private static final String[] PLAYLIST_WRITES={"create_playlist","rename_playlist","delete_playlist",
             "add_songs_to_playlist","remove_songs_from_playlist","reorder_playlist"};
     final String goal;
+    final AgentSelection selection;
+    AgentSelection.Display displayed;
+    int currentIndex=-1;
     final JSONObject state;
     final Set<String> required=new LinkedHashSet<>(), verified=new LinkedHashSet<>();
     final List<String> receipts=new ArrayList<>();
@@ -39,14 +42,27 @@ final class AgentTask {
     private final int desiredCount;
     private final int requestedMinutes;
 
-    AgentTask(String input) throws Exception {
+    AgentTask(String input) throws Exception {this(input,null,false);}
+    AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites) throws Exception {
+        selection=reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
         this.desiredCount=number(input,"([0-9]{1,3}|[一二三四五六七八九十两])\\s*首(?:类似|相似|推荐|新歌|没听过|未听过)");
         this.requestedMinutes=minutes(input);
         state=new JSONObject().put("id",UUID.randomUUID().toString()).put("goal",input)
                 .put("phase","running").put("steps",steps).put("dependencies",edges)
                 .put("receipts",events).put("calls",0).put("in_flight",new JSONObject());
-        derive(input);
+        if(selection==null)derive(input);
+        else if(selection.op==AgentSelection.Operation.ASK){awaiting=true;need("确认歌曲");}
+        else {
+            if(selection.source==AgentSelection.Source.QUEUE||selection.source==AgentSelection.Source.CURRENT){
+                need(QUEUE_VIEW);enable(QUEUE);
+            }
+            if(selection.op!=AgentSelection.Operation.PLAY){need(AgentSelection.CHECK);enable(AgentSelection.FAVORITES);}
+            if(selection.op!=AgentSelection.Operation.CHECK){
+                need(selection.writeStep(),QUEUE_VIEW,AgentSelection.CHECK);
+                enable(selection.writeTool());
+            }
+        }
         state.put("resumable",hasWrites() || required.size()>2);
     }
     private static int number(String s,String pattern) {
@@ -132,7 +148,7 @@ final class AgentTask {
         if(writes.contains("control")){need("control");enable("playback_control","get_now_playing");}
         if(writes.contains("timer")){need("timer");enable(TIMER);}
         if(writes.contains("mode")){need("mode");enable("set_listening_mode");}
-        if(any(text,"在播放","在放","现在听","播放状态","播到哪","正在听","当前歌曲","当前曲目","现在放","现在播")&&!writes.contains("play")){
+        if(any(text.replace("播放列表","").replace("播放队列",""),"在播放","在放","现在听","播放状态","播到哪","正在听","当前歌曲","当前曲目","现在放","现在播")&&!writes.contains("play")){
             need(CURRENT);enable("get_now_playing");
         }
         if(any(text,"联网","网上","网页","榜单","新闻","网站","链接","浏览器")){
@@ -149,7 +165,7 @@ final class AgentTask {
         }
     }
     static boolean writeStep(String k){
-        return Arrays.asList("queue","control","play","timer","mode","taste","playlist",OPEN).contains(k)
+        return Arrays.asList("favorites","queue","control","play","timer","mode","taste","playlist",OPEN).contains(k)
                 || Arrays.asList(PLAYLIST_WRITES).contains(k);
     }
     boolean hasWrites(){for(String k:required)if(writeStep(k))return true;return false;}
@@ -164,7 +180,7 @@ final class AgentTask {
         return switch(name){
             case RECENT -> HISTORY;case PROFILE -> ANALYZE;case REC,"find_similar_songs" -> DISCOVER;
             case LOOKUP,"search_by_lyric" -> LOOKUP_TRACK;case MEMORY -> RECALL;case TASTE -> READ_PREF;
-            case QUEUE -> QUEUE_VIEW;case "get_now_playing" -> CURRENT;
+            case AgentSelection.FAVORITES -> AgentSelection.CHECK;case QUEUE -> QUEUE_VIEW;case "get_now_playing" -> CURRENT;
             case "get_playlist","list_playlists","audit_playlist" -> LIST_VIEW;
             case "get_recent_actions" -> ACTIVITY;case "web_search" -> NETWORK;case "open_external_browser" -> OPEN;
             default -> Arrays.asList(PLAYLIST_WRITES).contains(name)?name:AgentEvidence.category(name,args.optString("action"));
@@ -181,6 +197,7 @@ final class AgentTask {
         if(!ready(k))return false;
         if(!AgentToolRegistry.isMutation(name,args))return true;
         if(!required.contains(k)||verified.contains(k)||state.optJSONObject("in_flight").has(k))return false;
+        if(selection!=null)return selection.accepts(name,args);
         if(!AgentEvidence.permits(name,args.optString("action",""),goal))return false;
         return true;
     }
@@ -267,6 +284,13 @@ final class AgentTask {
         boolean notExecuted="not_executed".equals(status)||"waiting_confirmation".equals(status);
         if(confirmed&&!write){
             if(name.equals(QUEUE))knownQueue.clear();
+            if(selection==null&&!hasWrites()&&required.contains(k)){
+                if(name.equals(QUEUE)){
+                    displayed=new AgentSelection.Display(AgentSelection.Source.QUEUE,result.getJSONArray("queue"));
+                    currentIndex=result.getJSONObject("playback").optInt("queue_index",-1);
+                }else if((DISCOVER.equals(k)||LOOKUP_TRACK.equals(k))&&result.has("tracks"))
+                    displayed=new AgentSelection.Display(AgentSelection.Source.RESULTS,result.getJSONArray("tracks"));
+            }
             track(result.optJSONArray("queue"),knownQueue);
             track(result.optJSONArray("tracks"),availableRefs);
             if(DISCOVER.equals(k))track(result.optJSONArray("tracks"),candidates);
@@ -307,6 +331,11 @@ final class AgentTask {
                 receipts.add("保留上次已核验的"+label(k)+"，未重复写入");
             }
         }
+        if(selection!=null&&(verified.contains(selection.writeStep())||state.getJSONObject("in_flight").has(selection.writeStep()))){
+            for(String k:new String[]{QUEUE_VIEW,AgentSelection.CHECK})if(required.contains(k)){
+                verified.add(k);steps.getJSONObject(k).put("state","verified");
+            }
+        }
         if(verified.contains("queue")||state.getJSONObject("in_flight").has("queue")){
             for(String key:new String[]{QUEUE_VIEW,DISCOVER,HISTORY,ANALYZE})if(required.contains(key)&&
                     "verified".equals(prior.getJSONObject("steps").getJSONObject(key).optString("state"))){
@@ -323,7 +352,7 @@ final class AgentTask {
         return rejected?"rejected":"failed";
     }
     static String label(String k){return switch(k){
-        case "play" -> "播放音乐";case "queue" -> "播放队列";case "control" -> "播放控制";
+        case "favorites" -> "收藏歌曲";case "play" -> "播放音乐";case "queue" -> "播放队列";case "control" -> "播放控制";
         case "taste" -> "音乐偏好";case "timer" -> "睡眠定时";case "mode" -> "听歌模式";
         case "create_playlist" -> "创建歌单";case "rename_playlist" -> "歌单改名";
         case "delete_playlist" -> "删除歌单";case "add_songs_to_playlist" -> "添加歌单歌曲";

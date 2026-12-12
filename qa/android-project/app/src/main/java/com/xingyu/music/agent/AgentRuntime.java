@@ -38,6 +38,8 @@ public final class AgentRuntime {
         Thread t = new Thread(r, "Lunaxy-Agent"); t.setDaemon(true); return t;
     });
     private final JSONArray history = new JSONArray();
+    private AgentSelection.Display displayed;
+    private JSONArray lastFavoriteKeys;
 
     public AgentRuntime(Context context, AgentConfigStore config, AgentToolRegistry tools) {
         this.config = config; this.tools = tools; this.localState=new AgentLocalState(context);
@@ -56,6 +58,7 @@ public final class AgentRuntime {
         final String snapshot = visibleTurns == null ? "[]" : visibleTurns.toString();
         executor.submit(() -> {
             try {
+                displayed=null;lastFavoriteKeys=null;
                 while (history.length() > 1) history.remove(1);
                 JSONArray rows = new JSONArray(snapshot);
                 int start = Math.max(0, rows.length() - 12);
@@ -141,7 +144,8 @@ public final class AgentRuntime {
         AgentTask task=null;
         String fallback=null;
         try {
-            task=new AgentTask(input);
+            task=new AgentTask(input,previous==null?displayed:null,previous!=null&&previous.getJSONObject("in_flight").has("favorites"));
+            if(task.selection==null){displayed=null;lastFavoriteKeys=null;}
             tools.beginMusicTurn(input);
             if(previous!=null)task.resume(previous);
             if(task.hasUncertain()){
@@ -157,6 +161,9 @@ public final class AgentRuntime {
                 memoryTurn(task,listener);return;
             }
             if(previous!=null&&task.complete()){end(task,listener,nativeAnswer(task));return;}
+            if(task.selection!=null){
+                selectionTurn(task,listener,provider,previous!=null);return;
+            }
             requireKey(provider);
             if(task.needsPlanner()){
                 if(listener!=null)listener.onStatus("正在规划任务步骤");
@@ -268,6 +275,14 @@ public final class AgentRuntime {
     }
     private void end(AgentTask task,Listener listener,String answer)throws Exception{
         checkActive();
+        if(task.displayed!=null&&task.complete()&&!task.hasWrites()){
+            // Publish exactly the ordered rows that a future ordinal will address. Never bind
+            // an arbitrary assistant-written list to the provider's hidden retrieval order.
+            if(task.required.size()==1){
+                displayed=task.displayed;
+                answer=displayed.render(displayed.rows.length(),task.currentIndex);
+            }
+        }
         String status=task.outcome();
         localState.checkpoint(task.state.put("phase","completed".equals(status)?"done":status));
         if(listener!=null)listener.onTaskOutcome(status);
@@ -286,6 +301,67 @@ public final class AgentRuntime {
         if(task.state.has("reason"))out.append("\n").append(task.state.optString("reason"));
         return out.length()==0?"没有执行未获授权的操作。":out.toString().trim();
     }
+    private void selectionTurn(AgentTask task,Listener listener,AgentConfigStore.Provider provider,boolean resuming)throws Exception{
+        AgentSelection pick=task.selection;
+        if(pick.op==AgentSelection.Operation.ASK||resuming){
+            task.awaiting=true;task.state.put("resumable",false);
+            end(task,listener,resuming?"不能沿用旧列表的序号，请重新查看列表并指定歌曲。":pick.reason);return;
+        }
+        if(pick.op==AgentSelection.Operation.CHECK){
+            JSONObject got=dispatch(task,AgentSelection.FAVORITES,"{}",listener,false);
+            if(!task.complete()){end(task,listener,nativeAnswer(task));return;}
+            AgentSelection.Display view=new AgentSelection.Display(AgentSelection.Source.FAVORITES,got.getJSONArray("tracks"));
+            String prefix=lastFavoriteKeys==null?"":tools.favoritesContain(lastFavoriteKeys)?
+                    "刚才指定的 "+lastFavoriteKeys.length()+" 首都在本机收藏中。\n":"本机收藏里没有找齐刚才指定的歌曲，没有自动补写。\n";
+            end(task,listener,prefix+view.render(got.getInt("total"),-1));return;
+        }
+        JSONArray rows;
+        if(pick.source==AgentSelection.Source.QUEUE||pick.source==AgentSelection.Source.CURRENT){
+            JSONObject got=dispatch(task,AgentTask.QUEUE,"{}",listener,false);
+            if(!got.optBoolean("success")){end(task,listener,nativeAnswer(task));return;}
+            rows=got.getJSONArray("queue");
+            if(pick.source==AgentSelection.Source.CURRENT){
+                int index=got.getJSONObject("playback").optInt("queue_index",-1);
+                JSONObject song=got.getJSONObject("playback").optJSONObject("song");
+                if(index<0||index>=rows.length()||song==null||!song.optString("key").equals(rows.getJSONObject(index).optString("key"))){
+                    task.awaiting=true;end(task,listener,"没有核对到当前歌曲，未修改收藏。");return;
+                }
+                rows=new JSONArray().put(rows.get(index));
+            }
+        }else rows=pick.previous.rows;
+        String refusal=pick.bind(rows);
+        if(!refusal.isEmpty()){
+            task.awaiting=true;task.state.put("resumable",false);
+            end(task,listener,refusal);return;
+        }
+        if(pick.op==AgentSelection.Operation.SAVE){
+            lastFavoriteKeys=pick.keys();
+            if(!dispatch(task,AgentSelection.FAVORITES,"{}",listener,false).optBoolean("success")){
+                end(task,listener,nativeAnswer(task));return;
+            }
+        }
+        JSONObject args=pick.args();
+        // Named multi-object requests can use provider reasoning. It may select only
+        // the exact native identities explicitly named by the user; no ids from chat.
+        if(!pick.titles.isEmpty()){
+            JSONArray messages=new JSONArray().put(new JSONObject().put("role","system").put("content",
+                    systemPrompt()+"仅从本次真实列表按用户指定顺序选择歌曲，不扩充数量："+rows))
+                    .put(new JSONObject().put("role","user").put("content",task.goal));
+            JSONObject reply=firstMessage(requestWithTools(messages,provider,task.definitions(tools.openAiDefinitions())));
+            checkActive();
+            JSONArray calls=reply.optJSONArray("tool_calls");
+            if(calls!=null&&calls.length()>0){
+                validateCallEnvelope(calls);
+                if(calls.length()!=1){task.awaiting=true;end(task,listener,"工具请求与选曲数量不符，没有写入。");return;}
+                JSONObject fn=calls.getJSONObject(0).getJSONObject("function");
+                dispatch(task,fn.getString("name"),fn.optString("arguments",""),listener,false);
+                end(task,listener,nativeAnswer(task));return;
+            }
+        }
+        dispatch(task,pick.writeTool(),args.toString(),listener,false);
+        end(task,listener,nativeAnswer(task));
+    }
+
     private void memoryTurn(AgentTask task,Listener l)throws Exception{
         if(task.recallOnly()){
             JSONObject fixed=dispatch(task,AgentTask.TASTE,"{}",l,false);
@@ -321,6 +397,7 @@ public final class AgentRuntime {
     private boolean matches(JSONObject pending)throws Exception{
         JSONObject expect=pending.getJSONObject("expected");
         if(expect.length()==0)return false;
+        if(expect.has("favorite_keys"))return tools.favoritesContain(expect.getJSONArray("favorite_keys"));
         if(expect.has("minutes")){
             int n=expect.getInt("minutes");
             long now=System.currentTimeMillis(),remaining=tools.timerRemainingForReview();
@@ -382,6 +459,8 @@ public final class AgentRuntime {
         }else{
             if(mutation){
                 JSONObject expected=expected(name,args);
+                if(AgentSelection.SAVE.equals(name)&&task.selection!=null)
+                    expected.put("favorite_keys",task.selection.keys());
                 checkActive();
                 task.startWrite(name,args,expected,localState);
             }
@@ -504,7 +583,8 @@ public final class AgentRuntime {
     }
     private static String actionReceipt(String name,JSONObject r){
         String label=switch(name){
-            case "play_music","play_playlist" -> "播放音乐";case "playback_control" -> "播放器控制";
+            case AgentSelection.SAVE -> "收藏歌曲";
+            case AgentSelection.PLAY,"play_music","play_playlist" -> "播放音乐";case "playback_control" -> "播放器控制";
             case "add_to_queue","build_smart_queue","edit_play_queue","undo_last_music_action" -> "播放队列";
             case "create_playlist" -> "创建歌单";case "rename_playlist" -> "重命名歌单";case "delete_playlist" -> "删除歌单";
             case "add_songs_to_playlist" -> "添加歌曲";case "remove_songs_from_playlist" -> "移除歌曲";case "reorder_playlist" -> "调整歌单顺序";
@@ -512,7 +592,8 @@ public final class AgentRuntime {
         };
         if(!r.optBoolean("success",false)||!r.optBoolean("verified",false))return label+"：未确认完成 · "+r.optString("error","未获得实际状态核验");
         JSONObject playing=r.optJSONObject("playing");
-        if(playing!=null)return "已核验正在播放 **"+playing.optString("title","")+"** — "+playing.optString("artist","");
+        if(AgentSelection.SAVE.equals(name)&&r.has("added_count"))return "已核验本机收藏 "+r.optInt("requested")+" 首（新增 "+r.optInt("added_count")+" 首，原有 "+r.optInt("existing_count")+" 首）";
+        if(playing!=null)return "已核验正在播放 "+(r.has("track_number")?"第 "+r.optInt("track_number")+" 首 ":"")+"**"+playing.optString("title","")+"** — "+playing.optString("artist","");
         JSONObject playlist=r.optJSONObject("playlist");
         String detail=playlist==null?"":" · "+playlist.optString("name","");
         if(r.has("added_count"))detail+=" · 新增 "+r.optInt("added_count",0)+" 首";

@@ -55,6 +55,8 @@ final class AgentEvidence {
             if(any(s,"创建歌单","新建歌单","加入歌单","添加到歌单"))out.add("playlist");
             return out;
         }
+        if(any(s,"播放列表","播放队列","播放清单","待播队列","队列里")&&
+                !any(s.replace("播放列表","").replace("播放队列","").replace("播放清单",""),"播放","帮我放","放第","想听","切到","暂停","下一首","上一首","切换","移到","加入","添加","设置","定时"))return out;
         if(any(s,"查看","查询","读取","列出","显示","看看","告诉我","有哪些","有什么","是什么","什么歌","有多少首")
             && !any(s,"并播放","然后播放","并加入","然后加入","帮我播放","给我播放","创建","新建","删除","移除","添加","加入","插入","调整","切换","设置"))return out;
         if(any(s,"继续","接着放","恢复","下一曲","上一曲")&&s.length()<=4){out.add("control");return out;}
@@ -78,7 +80,8 @@ final class AgentEvidence {
     }
     static String category(String name,String action){
         return switch(name){
-            case "play_music","play_playlist" -> "play";
+            case "play_music","play_playlist","play_selected_track" -> "play";
+            case "add_to_favorites" -> "favorites";
             case "playback_control" -> "control";
             case "edit_play_queue" -> "play_at".equals(action)?"play":"queue";
             case "add_to_queue","build_smart_queue","undo_last_music_action" -> "queue";
@@ -89,7 +92,9 @@ final class AgentEvidence {
     }
     static boolean claimsAction(String s){
         if(s==null)return false;
-        return s.matches("(?s).*(?:已经|已为你|已帮你|已成功|成功|已开始|已完成)[^。！？\\n]{0,12}(?:播放|放歌|放上|切换|切歌|暂停|创建|新建|添加|加入|删除|移除|设置|调整|保存|撤销).*")
+        return s.matches("(?s).*(?:已(?:经|为你|帮你|成功|全部|都)?[^。！？\\n]{0,18}(?:收藏|存入|保存|标红心|点亮红心)|(?:收藏|保存|加到收藏|加入收藏)(?:了|成功|完成|好啦|好了|完毕)|已在收藏).*")
+                ||s.matches("(?s).*(?:让我|我来|我先|我会|我马上|我现在|正在)(?:帮你|给你)?(?:检查|核对|查询|查看|确认|读取|添加|收藏)[^。！？\\n]{0,30}(?:收藏|列表|歌曲|队列)[。！.]*$")
+                ||s.matches("(?s).*(?:已经|已为你|已帮你|已成功|成功|已开始|已完成)[^。！？\\n]{0,12}(?:播放|放歌|放上|切换|切歌|暂停|创建|新建|添加|加入|删除|移除|设置|调整|保存|撤销).*")
                 ||s.matches("(?s).*(?:已播放|已暂停|已切换|已创建|已添加|已设置|已删除|已加入|已移除|正在为你播放|正在播放)[^。！？\\n]*")
                 ||s.matches("(?s).*(?:播放|切歌|暂停|创建歌单|添加歌曲|设置定时)[^。！？\\n]{0,12}(?:成功|完成|好了).*");
     }
