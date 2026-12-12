@@ -42,6 +42,7 @@ public final class AgentTraceCard extends LinearLayout {
     private final ArrayList<TextView> detailRows = new ArrayList<>();
     private final ArrayList<String> detailLines = new ArrayList<>();
     private boolean expanded;
+    private String currentLabel = "";
     private ValueAnimator disclosureAnimator;
     private int disclosureGeneration;
 
@@ -110,13 +111,20 @@ public final class AgentTraceCard extends LinearLayout {
     }
 
     /** Finish the latest matching running row; same tool may be called more than once. */
-    public void finishToolStep(String toolName, boolean success, String resultPreview) {
+    public boolean finishToolStep(String toolName, boolean success, String resultPreview) {
         for (int i = toolSteps.size() - 1; i >= 0; i--) {
             AgentToolTimelineRow step = toolSteps.get(i);
             if (!step.isFinished() && step.toolName().equals(toolName == null ? "" : toolName)) {
                 step.finish(success, resultPreview);
-                return;
+                return true;
             }
+        }
+        return false;
+    }
+
+    public void endPendingTools() {
+        for (AgentToolTimelineRow step : toolSteps) {
+            if (!step.isFinished()) step.finishInterrupted();
         }
     }
 
@@ -129,6 +137,7 @@ public final class AgentTraceCard extends LinearLayout {
     public void setExpanded(boolean value) {
         if (expanded == value && (value == (detailWrap.getVisibility() == VISIBLE))) return;
         expanded = value;
+        describe();
         animateDisclosure(value);
     }
 
@@ -320,6 +329,11 @@ public final class AgentTraceCard extends LinearLayout {
         } else if (state == State.DONE) lattice.setDone(label);
         else if (state == State.FAILED) lattice.setError(label);
         else lattice.setIdle(label);
-        setContentDescription(label + (expanded ? "，已展开" : "，点击展开详情"));
+        currentLabel = label;
+        describe();
+    }
+
+    private void describe() {
+        setContentDescription(currentLabel + (expanded ? "，已展开，点击收起" : "，点击展开详情"));
     }
 }

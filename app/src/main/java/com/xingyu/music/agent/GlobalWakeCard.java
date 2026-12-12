@@ -15,6 +15,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.xingyu.music.ui.AgentOrbView;
+import com.xingyu.music.ui.AgentPanel;
+import com.xingyu.music.ui.AgentWorkReceipt;
 import com.xingyu.music.ui.AgentToolTimelineRow;
 import com.xingyu.music.ui.LatticeLoaderView;
 import com.xingyu.music.ui.SpringMotion;
@@ -52,6 +54,8 @@ public final class GlobalWakeCard {
     private Runnable onClose;
     private Runnable dismissTask;
     private boolean attached;
+    private AgentWorkReceipt receipt = new AgentWorkReceipt();
+    private String outcome = "";
     private int generation;
 
     public GlobalWakeCard(Context ctx, Runnable onClose) {
@@ -89,6 +93,8 @@ public final class GlobalWakeCard {
         {
             cancelDismiss();
             if (attached) removeWindow();
+            receipt = new AgentWorkReceipt();
+            outcome = "";
             generation++;
             root = new HeightCappedCard(context);
             root.setOrientation(LinearLayout.VERTICAL);
@@ -213,8 +219,10 @@ public final class GlobalWakeCard {
     public void toolStart(String name, String args) { post(() -> {
         if (!attached) return;
         orb.setPhase(AgentOrbView.Phase.TOOL);
-        status.setText("正在执行工具 · " + name);
-        AgentToolTimelineRow row = new AgentToolTimelineRow(context, name, name, args);
+        String label = AgentPanel.toolDisplayName(name, args);
+        status.setText("正在执行工具 · " + label);
+        receipt.beginTool();
+        AgentToolTimelineRow row = new AgentToolTimelineRow(context, name, label, args);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
         p.topMargin = dp(5);
         timeline.addView(row, p);
@@ -227,20 +235,47 @@ public final class GlobalWakeCard {
             View item = timeline.getChildAt(i);
             if (item instanceof AgentToolTimelineRow) {
                 AgentToolTimelineRow row = (AgentToolTimelineRow) item;
-                if (!row.isFinished() && row.toolName().equals(name)) { row.finish(success, output); break; }
+                if (!row.isFinished() && row.toolName().equals(name)) {
+                    row.finish(success, output);
+                    receipt.toolResult(name, success, output);
+                    break;
+                }
             }
         }
         scrollToLatest();
     }); }
+    public void taskProgress(String stepsJson) { post(() -> {
+        if (attached) receipt.progress(stepsJson);
+    }); }
+
+    public void taskOutcome(String terminal) { post(() -> {
+        if (attached) outcome = terminal;
+    }); }
+
+    private void endPendingTools() {
+        if (timeline == null) return;
+        for (int i = 0; i < timeline.getChildCount(); i++) {
+            if (timeline.getChildAt(i) instanceof AgentToolTimelineRow row && !row.isFinished())
+                row.finishInterrupted();
+        }
+    }
+
     public void result(String result) { post(() -> {
         if (!attached) return;
-        loader.setDone("已完成");
-        orb.setPhase(AgentOrbView.Phase.IDLE);
-        status.setText("执行完成");
-        addText(result == null ? "已完成" : result, false);
+        endPendingTools();
+        AgentWorkReceipt.Result resolved = receipt.resolve(outcome, false);
+        switch (resolved.tone) {
+            case VERIFIED -> loader.setDone(resolved.label);
+            case FAILED -> loader.setError(resolved.label);
+            default -> loader.setIdle(resolved.label);
+        }
+        orb.setPhase(resolved.tone == AgentWorkReceipt.Tone.FAILED ? AgentOrbView.Phase.ERROR : AgentOrbView.Phase.IDLE);
+        status.setText(resolved.label);
+        if (result != null && !result.trim().isEmpty()) addText(result, false);
     }); }
     public void error(String error) { post(() -> {
         if (!attached) return;
+        endPendingTools();
         loader.setError("失败 · 可再次唤醒");
         orb.setPhase(AgentOrbView.Phase.ERROR);
         status.setText("此轮未完成");

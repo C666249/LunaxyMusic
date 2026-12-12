@@ -56,6 +56,7 @@ final class AgentTask {
         if(selection==null)derive(AgentEvidence.intentText(input));
         else if(selection.op==AgentSelection.Operation.ASK){awaiting=true;need("确认歌曲");}
         else {
+            if(selection.byTitle)enable(LOOKUP);
             if(selection.freshRecommendations){need(DISCOVER);enable(REC);}
             if(selection.source==AgentSelection.Source.QUEUE||selection.source==AgentSelection.Source.CURRENT||selection.op==AgentSelection.Operation.PLACE){
                 need(QUEUE_VIEW);enable(QUEUE);
@@ -191,7 +192,7 @@ final class AgentTask {
     boolean fixedMemoryWrite(){return required.size()==1&&required.contains("taste")&&!any(goal,"默认曲风","避开歌手","清除偏好");}
     void markReadFailure(){failed=true;}
     boolean useHistory(){return required.isEmpty()||hasExplicitFollowUp&&!any(goal,"分析我最近","类似的新歌","我最近常听");}
-    boolean complete(){return verified.containsAll(required)&&!hasUncertain();}
+    boolean complete(){return !required.isEmpty()&&events.length()>0&&verified.containsAll(required)&&!hasUncertain();}
     boolean hasUncertain(){return state.optJSONObject("in_flight").length()>0;}
     boolean needsPlanner(){return required.size()>=3||hasWrites()&&required.size()>=2 && !required.contains(QUEUE_VIEW);}
     String stepFor(String name,JSONObject args){
@@ -209,10 +210,54 @@ final class AgentTask {
         if(deps!=null)for(int i=0;i<deps.length();i++)if(!verified.contains(deps.optString(i)))return false;
         return true;
     }
+    // A valid proposal narrows sequencing; it cannot add a tool or grant a
+    // permission. Auxiliary reads (lookup, recheck) remain available. Skip
+    // exhausted branches so an independent, ready goal can still run.
+    String nextStep(){
+        JSONArray ordered=state.optJSONArray("proposal");
+        if(ordered!=null)for(int i=0;i<ordered.length();i++){
+            JSONObject item=ordered.optJSONObject(i);
+            String key=item==null?"":item.optString("stage","");
+            if(required.contains(key)&&!verified.contains(key)&&ready(key)
+                    &&!state.optJSONObject("in_flight").has(key)&&!exhausted(key))return key;
+        }
+        for(String key:required)if(!verified.contains(key)&&ready(key)
+                &&!state.optJSONObject("in_flight").has(key)&&!exhausted(key))return key;
+        return "";
+    }
+    /** A model can stall after reading a fully specified source and destination.
+     * This recovery is restricted to a complete, single ordinal instruction,
+     * never a guessed title, a multi-target request or an earlier chat list. */
+    boolean boundQueueMove(){
+        if(selection!=null||required.size()!=2||!required.contains(QUEUE_VIEW)||!required.contains("queue")
+                ||hasUncertain()||verified.contains("queue")||!allowed.contains("add_to_queue"))return false;
+        String raw=java.text.Normalizer.normalize(goal,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        if(AgentQueuePlacement.sourceNumber(raw)<=0||!raw.matches(
+                "^(?:把|将|从|请把|帮我把)(?:当前|我的)?(?:播放)?(?:队列|列表)(?:中的|里的|中|里|的)?第[0-9零〇一二两三四五六七八九十百]+(?:首|个|曲)(?:歌曲|歌)?"
+                +"(?:加到|放到|加在|放在|插到|插在|排在|排到)(?:接下来(?:要播)?|待播|下|播放队列|队列)?(?:的)?第[0-9零〇一二两三四五六七八九十百]+(?:首|个(?:位置)?|位(?:置)?|曲)[。!]?$"))return false;
+        try{
+            AgentQueuePlacement.Kind kind=AgentQueuePlacement.interpret(raw,java.util.Collections.emptyList()).kind;
+            return kind==AgentQueuePlacement.Kind.UPCOMING||kind==AgentQueuePlacement.Kind.FINAL;
+        }catch(IllegalArgumentException invalid){return false;}
+    }
+    JSONObject boundQueueArgs()throws Exception{
+        if(!boundQueueMove()||!verified.contains(QUEUE_VIEW)||sourceRef==null||sourceRef.isEmpty()
+                ||!knownQueue.contains(sourceRef)||!permitted("add_to_queue",new JSONObject()))return null;
+        return new JSONObject().put("song_refs",new JSONArray().put(sourceRef));
+    }
+    private boolean exhausted(String key){
+        JSONObject step=steps.optJSONObject(key);
+        return step!=null&&step.optInt("attempts",0)>=3;
+    }
+    private boolean inPlan(String key){
+        if(exhausted(key))return false;
+        if(!state.has("proposal")||!writeStep(key))return true;
+        return nextStep().equals(key);
+    }
     boolean permitted(String name,JSONObject args){
         if(!allowed.contains(name))return false;
         String k=stepFor(name,args);
-        if(!ready(k))return false;
+        if(!ready(k)||!inPlan(k))return false;
         if(!AgentToolRegistry.isMutation(name,args))return true;
         if(!required.contains(k)||verified.contains(k)||state.optJSONObject("in_flight").has(k))return false;
         if(selection!=null)return TIMER.equals(name)?selection.withTimer:selection.accepts(name,args);
@@ -240,6 +285,8 @@ final class AgentTask {
             JSONArray refs=args.optJSONArray("song_refs");
             if(refs==null||refs.length()==0)return "没有已核对的歌曲引用";
             if(selection!=null)return selection.accepts(name,args)?"":"请重新核对选中的歌曲";
+            if(sourceRef!=null&&(sourceRef.isEmpty()||refs.length()!=1||!sourceRef.equals(refs.optString(0))))
+                return "歌曲与本轮指定的队列来源不一致";
             if(desiredCount>0&&refs.length()!=desiredCount)return "歌曲数量与目标不一致，需要 "+desiredCount+" 首";
             for(int i=0;i<refs.length();i++){
                 String key=refs.optString(i,"");
@@ -261,11 +308,57 @@ final class AgentTask {
             JSONObject item=all.getJSONObject(i);String name=item.getJSONObject("function").getString("name");
             if(!allowed.contains(name))continue;
             String k=stepFor(name,new JSONObject());
+            if(!inPlan(k))continue;
             if(writeStep(k)&&(!ready(k)||verified.contains(k)||state.optJSONObject("in_flight").has(k)))continue;
             if(DISCOVER.equals(k)&&!ready(k))continue;
             out.put(item);
         }
         return out;
+    }
+    /** No-tool turns may ask the model to parse human language, never to
+     * authorize a write. The proposal must echo the actual object and amount
+     * from this turn; all native references are resolved only after consent. */
+    String interpretPrompt(){
+        return "你是 Lunaxy 的意图解析器。仅解释本轮真实用户消息，绝不执行。普通聊天直接回答，不能声称已执行、正在操作或承诺稍后完成。"
+                +"若询问自己的音乐喜好，返回 {\"kind\":\"intent\",\"action\":\"preferences\"}。"
+                +"若要求将具体歌曲安排在当前曲目往后第 N 首，返回 {\"kind\":\"intent\",\"action\":\"queue_insert\",\"title\":\"原文歌名\",\"upcoming\":3}，数字来自原文。"
+                +"只返回单个 JSON，不给出歌曲 ID、工具调用或任何权限。拒绝、假设、查询或多项操作不能转换成这一写入。";
+    }
+    AgentTask interpretation(String content)throws Exception{
+        if(!required.isEmpty()||content==null||content.length()>1600||!content.trim().startsWith("{"))return null;
+        org.json.JSONTokener parser=new org.json.JSONTokener(content);
+        Object parsed=parser.nextValue();
+        if(parser.nextClean()!=0||!(parsed instanceof JSONObject proposal)||!"intent".equals(proposal.optString("kind")))return null;
+        String raw=java.text.Normalizer.normalize(goal,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        String plain=AgentEvidence.intentText(raw);
+        if(AgentEvidence.blocked(plain)||any(plain,"不","别","如果","只是","举例","取消","没让","禁止","拒绝","不要","暂时","假设","并且","随后","然后","同时","再设置","删除","移除"))return null;
+        String action=proposal.optString("action","");
+        String canonical;
+        if("preferences".equals(action)&&proposal.length()==2){
+            if(!plain.contains("我")||!any(plain,"歌曲","音乐","曲风","听","口味","喜好","风格","偏爱","偏好","喜欢"))return null;
+            canonical="你记住了我哪些音乐偏好";
+        }else if("queue_insert".equals(action)&&proposal.length()==4){
+            if(any(plain,"为什么","如何","怎么","是否","吗","?","哪首","举例","能否","歌单","定时","收藏","改名","推荐","查找"))return null;
+            if(!(proposal.opt("title") instanceof String title)||title.isEmpty()||title.length()>120||
+                    title.matches("(?s).*[《》「」“”\\p{Cntrl}].*"))return null;
+            String object=java.text.Normalizer.normalize(title,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+            if(object.isEmpty()||!raw.contains(object))return null;
+            Matcher names=Pattern.compile("[《「“]([^》」”]+)[》」”]").matcher(raw);
+            if(names.find()&&(!names.group(1).equals(object)||names.find()))return null;
+            if(!(proposal.opt("upcoming") instanceof Number n))return null;
+            int offset=n.intValue();
+            if(offset<1||offset>100||offset!=n.doubleValue())return null;
+            String remaining=raw.replace(object,"").replaceAll("[《》「」“”]","");
+            Matcher ordinal=Pattern.compile("第([0-9]{1,3}|[零〇一二两三四五六七八九十百]{1,6})(?:首|个|位|曲)").matcher(remaining);
+            if(!ordinal.find()||AgentQueuePlacement.ordinal(ordinal.group(1))!=offset||ordinal.find())return null;
+            canonical="把《"+object+"》排在待播第"+offset+"首";
+        }else return null;
+        AgentTask result=new AgentTask(canonical);
+        result.state.put("id",state.getString("id")).put("choice_reply",goal).put("resumable",false);
+        if("preferences".equals(action))return result.recallOnly()?result:null;
+        if(result.selection==null||!result.selection.byTitle||result.required.size()!=2)return null;
+        result.state.put("proposed",true);
+        return result;
     }
     String planPrompt(){
         return "只根据本条用户目标规划，不执行。返回 JSON {\"steps\":[{\"stage\":\"候选目标\",\"tool\":\"候选工具名\",\"purpose\":\"具体目标\"}]}。"
@@ -289,7 +382,7 @@ final class AgentTask {
     }
     String brief(){
         Set<String> left=new LinkedHashSet<>(required);left.removeAll(verified);
-        return "当前目标："+goal+"；已核验："+verified+"；待完成："+left+"；依赖："+edges+
+        return "当前目标："+goal+"；下一可执行步骤："+nextStep()+"；已核验："+verified+"；待完成："+left+"；依赖："+edges+
                 "；计划："+state.optString("proposal","按待完成目标逐一执行")+"。只执行本轮任务，已核验的写入或状态不明的步骤不可重复。";
     }
     void startWrite(String name,JSONObject args,JSONObject expected,AgentLocalState store)throws Exception{
@@ -309,8 +402,9 @@ final class AgentTask {
         String k=stepFor(name,args);
         boolean write=AgentToolRegistry.isMutation(name,args);
         String status=result.optString("status","");
-        boolean confirmed=result.optBoolean("success",false)&&(!write||result.optBoolean("verified",false));
         boolean notExecuted="not_executed".equals(status)||"waiting_confirmation".equals(status);
+        boolean confirmed=!blocked&&!notExecuted&&result.optBoolean("success",false)
+                &&result.optBoolean("verified",!write)&&!"unconfirmed".equals(status)&&!"failed".equals(status);
         if(confirmed&&!write){
             if(name.equals(QUEUE)){
                 knownQueue.clear();
@@ -350,7 +444,9 @@ final class AgentTask {
         if(write&&(confirmed||notExecuted))state.getJSONObject("in_flight").remove(k);
         if(!confirmed){awaiting|="waiting_confirmation".equals(status);rejected|=notExecuted;failed|=!notExecuted;}
         if(required.contains(k)&&!verified.contains(k)){
-            steps.getJSONObject(k).put("state",value).put("tool",name);
+            JSONObject step=steps.getJSONObject(k);
+            step.put("state",value).put("tool",name);
+            if(!"waiting_confirmation".equals(status))step.put("attempts",step.optInt("attempts",0)+1);
             if(confirmed)verified.add(k);
         }
     }
@@ -381,9 +477,22 @@ final class AgentTask {
             }
         }
     }
+    JSONObject publicSteps()throws Exception {
+        JSONObject summary=new JSONObject();
+        for(String key:required){
+            JSONObject step=steps.getJSONObject(key);
+            JSONObject out=new JSONObject().put("write",writeStep(key)).put("state",
+                    awaiting&&!verified.contains(key)&&ready(key)?"waiting_confirmation":
+                    "in_flight".equals(step.optString("state"))?"dispatched":step.optString("state","pending"));
+            if(step.has("tool")&&allowed.contains(step.getString("tool")))out.put("tool",step.getString("tool"));
+            summary.put(label(key),out);
+        }
+        return summary;
+    }
     String outcome(){
         if(state.optBoolean("choice_pending"))return "waiting_confirmation";
-        if(complete())return required.isEmpty()&&failed?"failed":"completed";
+        if(complete())return "completed";
+        if(required.isEmpty()&&!failed&&!rejected&&!awaiting&&state.optBoolean("answered"))return "answered";
         if(awaiting)return "waiting_confirmation";
         if(hasUncertain()&&verified.stream().noneMatch(AgentTask::writeStep))return "unverified";
         if(!verified.isEmpty())return "partial";

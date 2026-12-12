@@ -96,7 +96,8 @@ public final class AgentPanel extends FrameLayout {
     private boolean listening;
     private AgentTraceCard activeTrace;
     private final StringBuilder activeTraceDetail = new StringBuilder();
-    private int activeTraceTools;
+    private AgentWorkReceipt receipt;
+    private AgentReceiptPanel receiptPanel;
     private String taskOutcome = "";
     private long activeTraceStartedAt;
     private int lastKeyboardInset = -1;
@@ -345,6 +346,9 @@ public final class AgentPanel extends FrameLayout {
         clearPermissionPrompt();
         messages.removeAllViews();
         activeTrace = null;
+        receipt = null;
+        receiptPanel = null;
+        taskOutcome = "";
         activeTraceDetail.setLength(0);
         orb.setPhase(AgentOrbView.Phase.IDLE);
         subtitle.setText("Listen · Discover · Act");
@@ -466,7 +470,14 @@ public final class AgentPanel extends FrameLayout {
         }, 120L);
     }
 
+    private boolean busyWithTurn() {
+        if (activeTrace == null) return false;
+        Toast.makeText(getContext(), "上一条还在处理，输入内容已保留", Toast.LENGTH_SHORT).show();
+        return true;
+    }
+
     private void submit() {
+        if (busyWithTurn()) return;
         String text = inputText().trim();
         if (text.isEmpty()) return;
         input.setText("");
@@ -488,6 +499,11 @@ public final class AgentPanel extends FrameLayout {
 
     /** The supplied lattice is created directly beneath the prompt that caused the work. */
     public void beginExecution() {
+        if (activeTrace != null) {
+            // A superseded turn must not keep its running rows or ticker alive.
+            taskOutcome = "cancelled";
+            finishTaskTrace(false, null);
+        }
         stopAnswerReveal(true);
         agentRunning = true;
         latestJump.setRunning(true);
@@ -496,11 +512,12 @@ public final class AgentPanel extends FrameLayout {
         clearPermissionPrompt();
         orb.setPhase(AgentOrbView.Phase.THINKING);
         subtitle.setText("Thinking · Tools stay observable");
-        activeTraceTools = 0;
+        receipt = new AgentWorkReceipt();
+        receiptPanel = null;
         taskOutcome = "";
         activeTraceStartedAt = android.os.SystemClock.elapsedRealtime();
         activeTraceDetail.setLength(0);
-        activeTraceDetail.append("• 已收到请求\n• 正在判断需要读取的数据或执行的能力");
+        activeTraceDetail.append("• 已收到请求");
         activeTrace = new AgentTraceCard(getContext(), "处理过程", "正在理解请求", activeTraceDetail.toString(), AgentTraceCard.State.RUNNING);
         LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
         lp.topMargin = Ui.dp(getContext(), 3);
@@ -614,43 +631,60 @@ public final class AgentPanel extends FrameLayout {
         ensureTrace();
         String friendly = friendlyTool(name, args);
         orb.setPhase(AgentOrbView.Phase.TOOL);
-        appendTraceLine("↻ " + friendly);
+        receipt.beginTool();
         activeTrace.startToolStep(name, friendly, args);
         activeTrace.update(AgentTraceCard.State.RUNNING, "处理过程", "正在执行 · " + friendly, activeTraceDetail.toString());
     }
 
     public void finishTool(String name, boolean success, String preview) {
-        ensureTrace();
+        if (activeTrace == null) return;
+        boolean matched = activeTrace.finishToolStep(name, success, preview);
+        if (!matched) return; // duplicate, late or unrelated callback
         String friendly = friendlyTool(name, preview);
-        activeTraceTools++;
         AgentToolOutcome state = AgentToolOutcome.fromReceipt(success, preview);
+        receipt.record(name, state);
         appendTraceLine("• " + friendly + " · " + state.label);
-        activeTrace.finishToolStep(name, success, preview);
         String label = friendly + " · " + state.label;
         orb.setPhase(AgentOrbView.Phase.THINKING);
         activeTrace.update(AgentTraceCard.State.RUNNING, "处理过程", label, activeTraceDetail.toString());
     }
 
+    /** Native goal snapshots are independent from chat prose and raw tool attempts. */
+    public void setTaskProgress(String stepsJson) {
+        if (activeTrace == null || receipt == null) return;
+        receipt.progress(stepsJson);
+        if (!receipt.needsPanel()) {
+            if (receiptPanel != null) messages.removeView(receiptPanel);
+            receiptPanel = null;
+            return;
+        }
+        if (receiptPanel == null) {
+            receiptPanel = new AgentReceiptPanel(getContext(), receipt);
+            LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+            lp.setMargins(Ui.dp(getContext(), 6), Ui.dp(getContext(), 6),
+                    Ui.dp(getContext(), 10), Ui.dp(getContext(), 6));
+            messages.addView(receiptPanel, lp);
+        }
+        receiptPanel.render(null);
+    }
+
     public void setTaskOutcome(String status) {
-        taskOutcome = status == null ? "" : status;
+        if (activeTrace != null) taskOutcome = status == null ? "" : status;
     }
 
     private void finishTaskTrace(boolean error, String errorMessage) {
-        AgentTraceCard.State state = AgentTraceCard.State.INFO;
-        String summary;
-        switch (taskOutcome) {
-            case "completed": summary = "任务完成"; state = AgentTraceCard.State.DONE; break;
-            case "partial": summary = "部分完成 · 查看回执"; break;
-            case "unverified": summary = "已发出操作 · 待核验"; break;
-            case "rejected": summary = "操作未执行"; break;
-            case "waiting_confirmation": summary = "等待确认"; break;
-            case "cancelled": summary = "已取消"; break;
-            case "failed": summary = "任务失败 · 查看回执"; state = AgentTraceCard.State.FAILED; break;
-            default:
-                summary = error ? safeSummary(errorMessage, "任务失败") : "回复结束";
-                if (error) state = AgentTraceCard.State.FAILED;
-        }
-        completeExecution(state, summary);
+        if (activeTrace == null || receipt == null) return;
+        AgentWorkReceipt.Result result = receipt.resolve(taskOutcome, error);
+        AgentTraceCard.State state = switch (result.tone) {
+            case VERIFIED -> AgentTraceCard.State.DONE;
+            case FAILED -> AgentTraceCard.State.FAILED;
+            default -> AgentTraceCard.State.INFO;
+        };
+        activeTrace.endPendingTools();
+        if (receiptPanel != null) receiptPanel.render(result.label);
+        if (receipt.started() == 0) appendTraceLine("• 本轮未调用工具");
+        appendTraceLine("• " + result.label);
+        completeExecution(state, result.label);
     }
 
     public void showError(String message) {
@@ -674,12 +708,16 @@ public final class AgentPanel extends FrameLayout {
     private void completeExecution(AgentTraceCard.State state, String summary) {
         if (activeTrace == null) return;
         long elapsed = Math.max(0L, android.os.SystemClock.elapsedRealtime() - activeTraceStartedAt);
-        String finalSummary = safeSummary(summary, "处理结束")
-                + " · " + activeTraceTools + " 项工具 · " + String.format(Locale.ROOT, "%.1fs", elapsed / 1000f);
+        String finalSummary = safeSummary(summary, "处理结束");
+        if (receipt.started() > 0) finalSummary += " · " + receipt.started() + " 次工具调用";
+        // The lattice already owns its timer on success/error.
+        if (state == AgentTraceCard.State.INFO)
+            finalSummary += " · " + String.format(Locale.ROOT, "%.1fs", elapsed / 1000f);
         activeTrace.update(state, "处理过程", finalSummary, activeTraceDetail.toString());
         activeTrace = null;
+        receipt = null;
+        receiptPanel = null;
         activeTraceDetail.setLength(0);
-        activeTraceTools = 0;
         taskOutcome = "";
     }
 
@@ -948,7 +986,7 @@ public final class AgentPanel extends FrameLayout {
             TextView chip = Ui.pill(context, label, i == 1 ? Ui.PURPLE : Ui.CYAN);
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 12), 0);
-            chip.setOnClickListener(v -> { setInputText(label); submit(); });
+            chip.setOnClickListener(v -> { if (!busyWithTurn()) { setInputText(label); submit(); } });
             LinearLayout.LayoutParams lp = Ui.lp(-2, Ui.dp(context, 34));
             if (i > 0) lp.leftMargin = Ui.dp(context, 7);
             row.addView(chip, lp);
@@ -1147,6 +1185,10 @@ public final class AgentPanel extends FrameLayout {
             if (getViewTreeObserver().isAlive()) getViewTreeObserver().removeOnGlobalLayoutListener(keyboardListener);
         } catch (Exception ignored) { }
         super.onDetachedFromWindow();
+    }
+
+    public static String toolDisplayName(String name, String args) {
+        return friendlyTool(name, args);
     }
 
     private static String friendlyTool(String name, String receiptOrArgs) {

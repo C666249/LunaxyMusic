@@ -36,7 +36,7 @@ public final class AgentToolTimelineRow extends LinearLayout {
     private final AgentStatusMorphView statusIcon;
     private final TextView statusLabel;
     private final TextView durationLabel;
-    private final LinearLayout details;
+    private final LinearLayout head, details;
     private final ArrayList<TextView> codeRows = new ArrayList<>();
     private final String args;
     private String result = "执行中，等待工具返回…";
@@ -52,7 +52,7 @@ public final class AgentToolTimelineRow extends LinearLayout {
         setOrientation(VERTICAL);
         setPadding(Ui.dp(context, 6), 0, Ui.dp(context, 6), 0);
 
-        LinearLayout head = Ui.row(context);
+        head = Ui.row(context);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setPadding(Ui.dp(context, 2), Ui.dp(context, 4), 0, Ui.dp(context, 4));
         AgentSemanticGlyph semantic=new AgentSemanticGlyph(context,name);
@@ -84,7 +84,7 @@ public final class AgentToolTimelineRow extends LinearLayout {
         addView(details, bodyLp);
 
         head.setClickable(true);
-        head.setContentDescription("工具 " + statusLabel.getText() + "，运行中，点击展开详情");
+        describe();
         head.setOnClickListener(v -> setExpanded(!expanded));
     }
 
@@ -103,17 +103,29 @@ public final class AgentToolTimelineRow extends LinearLayout {
     public boolean isFinished() { return finished; }
 
     public void finish(boolean success, String resultPreview) {
+        settle(AgentToolOutcome.fromReceipt(success, resultPreview), resultPreview);
+    }
+
+    public void finishInterrupted() {
+        settle(AgentToolOutcome.UNVERIFIED, "未收到工具结果，无法核验");
+    }
+
+    private void settle(AgentToolOutcome state, String resultPreview) {
         if (finished) return;
         finished = true;
-        AgentToolOutcome state = AgentToolOutcome.fromReceipt(success, resultPreview);
         statusIcon.finish(state);
         long duration = Math.max(0L, SystemClock.elapsedRealtime() - startedAt);
         durationLabel.setText(String.format(Locale.ROOT, "%s · %.1fs", state.label, duration / 1000f));
         result = scrub(resultPreview, 950);
         if (result.isEmpty()) result = state.label + "（无附加输出）";
         codeRows.get(3).setText("返回结果\n" + result);
-        setContentDescription(state.label + " · " + statusLabel.getText());
+        describe();
         if (expanded) details.requestLayout();
+    }
+
+    private void describe() {
+        head.setContentDescription("工具 " + statusLabel.getText() + "，" + durationLabel.getText()
+                + (expanded ? "，点击收起" : "，点击展开详情"));
     }
 
     private static String scrub(String text, int limit) {
@@ -127,7 +139,7 @@ public final class AgentToolTimelineRow extends LinearLayout {
     public void setExpanded(boolean open) {
         if (expanded == open) return;
         expanded = open;
-        setContentDescription("工具 " + statusLabel.getText() + (open ? "，点击收起" : "，点击展开详情"));
+        describe();
         if (SpringMotion.isReducedMotion()) {
             details.setVisibility(open ? VISIBLE : GONE);
             ViewGroup.LayoutParams lp = details.getLayoutParams();

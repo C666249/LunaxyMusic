@@ -31,6 +31,7 @@ public final class LatticeLoaderView extends LinearLayout {
 
     private final Grid grid;
     private final TextView label;
+    private String targetLabel = "";
     private final TextView timer;
     private State state = State.IDLE;
     private long startedAt;
@@ -135,6 +136,8 @@ public final class LatticeLoaderView extends LinearLayout {
     }
 
     private void transitionLabel(String text) {
+        if (text.equals(targetLabel)) return;
+        targetLabel = text;
         label.animate().cancel();
         if (SpringMotion.isReducedMotion()) {
             label.setText(text); label.setAlpha(1f); label.setTranslationY(0f); return;
@@ -148,7 +151,7 @@ public final class LatticeLoaderView extends LinearLayout {
 
     private void updateA11y() {
         String suffix = state == State.WORKING ? "，处理中" : state == State.DONE ? "，已完成" : state == State.ERROR ? "，失败" : "";
-        setContentDescription(label.getText() + suffix);
+        setContentDescription(targetLabel + suffix);
     }
 
     @Override protected void onDetachedFromWindow() {

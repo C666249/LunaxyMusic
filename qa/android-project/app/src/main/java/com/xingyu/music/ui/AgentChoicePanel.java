@@ -45,14 +45,18 @@ final class AgentChoicePanel extends LinearLayout {
         LinearLayout actions=Ui.row(c);addView(actions,Ui.lp(-1,-2));
         TextView cancel=action(c,"取消"),apply=action(c,"确认选择");
         actions.addView(cancel,new LinearLayout.LayoutParams(0,rowH,1));actions.addView(apply,new LinearLayout.LayoutParams(0,rowH,1));
-        apply.setTextColor(Ui.CYAN);apply.setEnabled(false);apply.setAlpha(.45f);
+        int cap=form.multiple?(form.expectedCount>0?Math.min(form.expectedCount,20):20):1;
+        apply.setTextColor(Ui.CYAN);
+        apply.setMaxLines(1);
+        apply.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        updateApply(apply,form);
         list.setAdapter(new BaseAdapter(){
             public int getCount(){return form.labels.size();}
             public Object getItem(int i){return form.labels.get(i);}
             public long getItemId(int i){return i;}
             public View getView(int i,View old,ViewGroup parent){
                 Row row=old instanceof Row?(Row)old:new Row(c);
-                row.bind(i,form.labels.get(i),selected.contains(i),false);return row;
+                row.bind(i,form.labels.get(i),orderOf(i),form.multiple,false);return row;
             }
         });
         list.setOnItemClickListener((parent,view,i,id)->{
@@ -60,20 +64,45 @@ final class AgentChoicePanel extends LinearLayout {
             if(form.multiple&&selected.contains(i))selected.remove(i);
             else{
                 if(!form.multiple)selected.clear();
-                if(selected.size()<20)selected.add(i);
+                if(selected.size()>=cap){
+                    android.widget.Toast.makeText(c,"最多选择 "+cap+" 首，先取消一首再换选",android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                selected.add(i);
             }
             for(int j=0;j<list.getChildCount();j++)if(list.getChildAt(j) instanceof Row row)
-                row.bind(row.position,form.labels.get(row.position),selected.contains(row.position),true);
-            apply.setEnabled(!selected.isEmpty());apply.setAlpha(selected.isEmpty()?.45f:1f);
-            apply.setText(form.multiple&&!selected.isEmpty()?"确认选择（"+selected.size()+"）":"确认选择");
+                row.bind(row.position,form.labels.get(row.position),orderOf(row.position),form.multiple,true);
+            updateApply(apply,form);
         });
         cancel.setOnClickListener(v->{if(!settled){settled=true;submit.send(null,"取消选择");}});
         apply.setOnClickListener(v->{
-            if(settled||selected.isEmpty())return;settled=true;
+            if(settled||!validCount(form))return;settled=true;
             int[] indices=new int[selected.size()];int n=0;for(int at:selected)indices[n++]=at;
             submit.send(indices,indices.length==1?"选择："+form.labels.get(indices[0]):"已选择 "+indices.length+" 首歌曲");
         });
         addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->applyReveal(revealFraction));
+    }
+
+    private boolean validCount(AgentRuntime.ChoiceForm form) {
+        return !selected.isEmpty() && selected.size()<=20
+                && (form.expectedCount<=0 || selected.size()==form.expectedCount);
+    }
+
+    private void updateApply(TextView apply, AgentRuntime.ChoiceForm form) {
+        boolean ready=validCount(form);
+        apply.setEnabled(ready);
+        apply.setAlpha(ready?1f:.5f);
+        String count=form.expectedCount>0?selected.size()+"/"+form.expectedCount:Integer.toString(selected.size());
+        apply.setText(form.multiple&&(form.expectedCount>0||!selected.isEmpty())?"确认选择（"+count+"）":"确认选择");
+    }
+
+    private int orderOf(int position) {
+        int rank=0;
+        for(int index:selected) {
+            rank++;
+            if(index==position)return rank;
+        }
+        return 0;
     }
 
     float visibleFraction() { return revealFraction; }
@@ -135,14 +164,24 @@ final class AgentChoicePanel extends LinearLayout {
         t.setFocusable(true);t.setFocusableInTouchMode(false);Ui.applyRipple(t,0x3375aadf);return t;
     }
     private static final class Row extends LinearLayout{
-        final TextView label;final Mark mark;int position;
+        final TextView label,rank;final Mark mark;int position;
         Row(Context c){super(c);setGravity(Gravity.CENTER_VERTICAL);
             setLayoutParams(new android.widget.AbsListView.LayoutParams(-1,Ui.dp(c,48)));
             label=Ui.text(c,"",13,Ui.TEXT,false);label.setMaxLines(2);label.setEllipsize(TextUtils.TruncateAt.END);
-            mark=new Mark(c);addView(label,new LinearLayout.LayoutParams(0,-2,1));addView(mark,Ui.lp(Ui.dp(c,26),Ui.dp(c,26)));
+            mark=new Mark(c);addView(label,new LinearLayout.LayoutParams(0,-2,1));
+            rank=Ui.text(c,"",12,Ui.CYAN,true);rank.setGravity(Gravity.CENTER);
+            rank.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(rank,Ui.lp(Ui.dp(c,24),-2));addView(mark,Ui.lp(Ui.dp(c,26),Ui.dp(c,26)));
         }
-        void bind(int i,String text,boolean chosen,boolean animate){
-            position=i;label.setText(text);setActivated(chosen);setContentDescription(text+(chosen?"，已选":"，未选"));mark.drawTo(chosen,animate);
+        void bind(int i,String text,int order,boolean multiple,boolean animate){
+            position=i;
+            boolean chosen=order>0;
+            if(!text.contentEquals(label.getText()))label.setText(text);
+            rank.setVisibility(multiple?VISIBLE:GONE);
+            rank.setText(chosen&&multiple?Integer.toString(order):"");
+            setActivated(chosen);
+            setContentDescription(text+(!chosen?"，未选":multiple?"，已选，第 "+order+" 首":"，已选"));
+            mark.drawTo(chosen,animate);
         }
     }
     /** Reversible ink, one shape, including a no-animation accessibility path. */
