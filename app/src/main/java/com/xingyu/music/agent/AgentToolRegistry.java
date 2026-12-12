@@ -51,6 +51,7 @@ public final class AgentToolRegistry {
     private final AgentUndoJournal journal;
     private final ThreadLocal<Prepared> prepared=new ThreadLocal<>();
     private List<String> lastQueueRead,lastFavoriteRead;
+    private int lastReadCursor=-1;
     private final android.content.SharedPreferences tastePrefs;
     private final AgentLocalState localState;
 
@@ -276,7 +277,9 @@ public final class AgentToolRegistry {
                 schema(new String[][]{{"song_ref","string","本次指定的真实歌曲引用"}},new String[]{"song_ref"}),args->{
             Song song=songRefs.get(args.getString("song_ref"));
             if(song==null)return AgentUndoJournal.declined("歌曲引用已过期");
-            env.agentPlaySong(song);
+            java.util.function.BooleanSupplier live=currentChoiceGuard();boolean[] applied={false};
+            env.agentRunMusicEdit(()->{if(live.getAsBoolean()){env.agentPlaySong(song);applied[0]=true;}});
+            if(!applied[0])return AgentUndoJournal.declined("选择已过期，未播放");
             JSONObject state=awaitPlayback(song.key(),true,null,"play");
             return state.optBoolean("verified",false)?state.put("playing",songWithRef(song)):state;
         });
@@ -289,6 +292,7 @@ public final class AgentToolRegistry {
                         {"insert_index","integer","可选：0-based 插入位置，0=最前，等于队列长度=队尾"},
                         {"after_track_number","integer","可选：插在第几首后面，1-based"},
                         {"before_track_number","integer","可选：插在第几首前面，1-based"},
+                        {"final_track_number","integer","绝对位置：插入后整份队列的第几首（1-based），与待播序号不同"},
                         {"upcoming_number","integer","相对当前曲目的第N个待播位置，1=下一首"},
                         {"after_song_ref","string","从 get_play_queue 获得的锚点歌曲引用，插在该曲之后"}}, new String[]{"song_refs"}), args -> runEdit("add_to_queue",args));
 
@@ -300,10 +304,14 @@ public final class AgentToolRegistry {
                     checkQueueRead(before);
                     int index=args.optInt("index",-1);
                     if(index<0||index>=before.size())return AgentUndoJournal.declined("index 超出队列范围");
+                    java.util.function.BooleanSupplier live=currentChoiceGuard();boolean[] applied={false};
                     env.agentRunMusicEdit(()->{
+                        if(!live.getAsBoolean())return;
                         if(!sameQueue(before,env.agentQueueSnapshot()))throw new IllegalArgumentException("队列已变化，请重新读取");
+                        applied[0]=true;
                         env.agentQueuePlayAt(index);
                     });
+                    if(!applied[0])return AgentUndoJournal.declined("选择已失效，未播放");
                     JSONObject state=awaitPlayback(before.get(index).key(),true,null,"play");
                     if(!state.optBoolean("verified",false))return state;
                     if(state.getJSONObject("playback").optInt("queue_index",-1)!=index)
@@ -493,7 +501,7 @@ public final class AgentToolRegistry {
     void beginMusicTurn() { beginMusicTurn(""); }
     void beginMusicTurn(String goal) {
         musicGoal=goal==null?"":goal;
-        lastQueueRead=null;lastFavoriteRead=null;
+        lastQueueRead=null;lastFavoriteRead=null;lastReadCursor=-1;pendingAnchor=null;confirmedPlan=null;
         prepared.remove();
     }
 
@@ -501,6 +509,7 @@ public final class AgentToolRegistry {
         final String signature;
         final AgentUndoJournal.Plan plan;
         final String rejection;
+        JSONObject choice;
         Prepared(String signature,AgentUndoJournal.Plan plan,String rejection){
             this.signature=signature;this.plan=plan;this.rejection=rejection;
         }
@@ -529,6 +538,7 @@ public final class AgentToolRegistry {
             prepared.set(new Prepared(signature,p,null));
             return expected;
         }catch(InterruptedException e){ Thread.currentThread().interrupt();throw e; }
+        catch(AnchorChoice choice){pendingAnchor=choice;Prepared cached=new Prepared(signature,null,choice.getMessage());cached.choice=choice.reply();prepared.set(cached);return new JSONObject();}
         catch(Exception e){
             prepared.set(new Prepared(signature,null,e.getMessage()==null?"无法核实编辑目标":e.getMessage()));
             return new JSONObject();
@@ -543,21 +553,27 @@ public final class AgentToolRegistry {
         prepared.remove();
         AgentUndoJournal.Plan p;
         if(candidate!=null&&signature.equals(candidate.signature)) {
-            if(candidate.plan==null)return AgentUndoJournal.declined(candidate.rejection);
+            if(candidate.plan==null)return candidate.choice!=null?candidate.choice:AgentUndoJournal.declined(candidate.rejection);
             p=candidate.plan;
         } else {
             try { p=prepare(name,args); }
             catch(InterruptedException e){Thread.currentThread().interrupt();throw e;}
+            catch(AnchorChoice choice){pendingAnchor=choice;return choice.reply();}
             catch(Exception e){return AgentUndoJournal.declined(e.getMessage());}
         }
         if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+        return finishMusicEdit(p);
+    }
+    private JSONObject finishMusicEdit(AgentUndoJournal.Plan p)throws Exception{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+        String name=p.tool;
         JSONObject result=journal.commit(p);
         if(!result.optBoolean("verified",false))return result;
         if(p.list==null){
             List<String> expected=queueKeys(p.after);
             List<Song> after=env.agentQueueSnapshot();
             if(!expected.equals(queueKeys(after)))return fail("提交后队列再次变化，请先重新核实").put("status","unconfirmed");
-            lastQueueRead=expected;
+            lastQueueRead=expected;lastReadCursor=p.active;
             result.put("queue",songsWithRefs(after,100));
         }else{
             ImportedPlaylist after=findPlaylistIn(env.agentPlaylists(),p.list.id);
@@ -574,6 +590,13 @@ public final class AgentToolRegistry {
         return prepareQueue(tool,args);
     }
 
+    // The worker hands a single-use generation guard to the native commit. A close/new
+    // conversation while the main looper is busy must still be noticed inside the edit.
+    private final ThreadLocal<java.util.function.BooleanSupplier> choiceGuard=new ThreadLocal<>();
+    void choiceGuard(java.util.function.BooleanSupplier guard){if(guard==null)choiceGuard.remove();else choiceGuard.set(guard);}
+    private java.util.function.BooleanSupplier currentChoiceGuard(){
+        java.util.function.BooleanSupplier guard=choiceGuard.get();return guard==null?()->true:guard;
+    }
     boolean favoritesContain(JSONArray keys){
         List<String> saved=queueKeys(env.agentStoredFavorites());
         if(keys==null||keys.length()==0)return false;
@@ -587,9 +610,10 @@ public final class AgentToolRegistry {
         List<Song> added=new ArrayList<>(),after=new ArrayList<>();
         for(Song song:selected)if(!lastFavoriteRead.contains(song.key()))added.add(song);
         after.addAll(added);after.addAll(before);
+        java.util.function.BooleanSupplier live=currentChoiceGuard();
         boolean[] applied={false};
         env.agentRunMusicEdit(()->{
-            if(!sameQueue(before,env.agentStoredFavorites()))return;
+            if(!live.getAsBoolean()||!sameQueue(before,env.agentStoredFavorites()))return;
             if(lastQueueRead!=null&&!lastQueueRead.equals(queueKeys(env.agentQueueSnapshot())))return;
             if(!added.isEmpty())env.agentSaveFavorites(after,added);
             applied[0]=true;
@@ -605,7 +629,8 @@ public final class AgentToolRegistry {
     private JSONObject readQueue() throws Exception {
         List<Song> songs=env.agentQueueSnapshot();
         lastQueueRead=queueKeys(songs);
-        return ok().put("queue",songsWithRefs(songs,100)).put("playback",env.agentPlaybackState());
+        JSONObject playback=env.agentPlaybackState();lastReadCursor=playback.optInt("queue_index",-1);
+        return ok().put("queue",songsWithRefs(songs,100)).put("playback",playback);
     }
 
     private List<Song> checkedRefs(JSONObject args,String field,int max) {
@@ -634,10 +659,72 @@ public final class AgentToolRegistry {
         }
     }
 
-    private AgentUndoJournal.Plan prepareQueue(String tool,JSONObject args) throws Exception {
+    // This challenge is created only by native queue preflight, never from assistant prose.
+    // Selected source refs, the full ordered queue, and permitted occurrences are frozen for
+    // this turn. Confirmation consumes the challenge even if it fails its second read.
+    private final class AnchorChoice extends IllegalArgumentException {
+        final String goal,argsSignature;
+        final JSONArray options=new JSONArray(),snapshot=new JSONArray();
+        final List<String> keys;
+        final long created=System.nanoTime();
+        AnchorChoice(String goal,JSONObject args,List<Song> queue,List<Integer> matches,boolean after)throws Exception{
+            super("队列中有多条同名记录，请点选具体的锚点");this.goal=goal;argsSignature=canonicalArguments(args);keys=queueKeys(queue);
+            if(queue.size()>500||matches.size()>30)throw new IllegalArgumentException("同名候选过多，或队列过长，请明确指定队列序号");
+            for(Song s:queue)snapshot.put(new JSONObject().put("key",s.key()));
+            for(int i:matches)options.put(songWithRef(queue.get(i)).put("track_number",i+1));
+        }
+        JSONObject reply()throws Exception{return AgentUndoJournal.declined(getMessage()).put("choice_kind","queue_anchor").put("options",options).put("choice_queue",snapshot);}
+    }
+    private AnchorChoice pendingAnchor;
+    private static int countMatchingKeys(List<Song> before,java.util.Set<String> moving){int n=0;for(Song s:before)if(moving.contains(s.key()))n++;return n;}
+    private static List<String> titles(List<Song> songs){List<String> out=new ArrayList<>();for(Song s:songs)out.add(s.title);return out;}
+    private static void rejectSelectedAnchor(List<Song> selected,Song anchor){for(Song s:selected)if(anchor.key().equals(s.key()))throw new IllegalArgumentException("不能移动锚点本身");}
+    private int checkedChoice(JSONObject args,JSONObject option,String goal,JSONArray queue)throws Exception{
+        AnchorChoice choice=pendingAnchor;
+        if(choice==null||System.nanoTime()-choice.created>5L*60*1000000000L||!choice.goal.equals(goal)||!musicGoal.equals(goal)
+                ||!canonicalArguments(args).equals(choice.argsSignature)||queue==null||queue.length()!=choice.keys.size())
+            throw new IllegalArgumentException("选项已失效，请重新读取队列");
+        for(int i=0;i<queue.length();i++)if(!choice.keys.get(i).equals(queue.getJSONObject(i).optString("key")))throw new IllegalArgumentException("来源快照不一致");
+        if(!choice.keys.equals(queueKeys(env.agentQueueSnapshot())))throw new IllegalArgumentException("队列已变化，旧选项未执行");
+        for(int i=0;i<choice.options.length();i++){
+            JSONObject allowed=choice.options.getJSONObject(i);
+            if(allowed.getInt("track_number")==option.optInt("track_number",-1)&&allowed.getString("key").equals(option.optString("key"))
+                    &&allowed.getString("song_ref").equals(option.optString("song_ref")))return allowed.getInt("track_number")-1;
+        }
+        throw new IllegalArgumentException("选项不在本轮可用锚点中");
+    }
+    private AgentUndoJournal.Plan confirmedPlan;
+    JSONObject expectedConfirmedQueueAnchor(JSONObject args,JSONObject option,String goal,JSONArray queue)throws Exception{
+        confirmedPlan=null;
+        try{
+            int i=checkedChoice(args,option,goal,queue);
+            confirmedPlan=prepareQueue("add_to_queue",args,i);
+            return confirmedPlan.expected();
+        }catch(IllegalArgumentException stale){return new JSONObject();}
+    }
+    JSONObject confirmedQueueAnchor(JSONObject args,JSONObject option,String goal,JSONArray queue)throws Exception{
+        return confirmedQueueAnchor(args,option,goal,queue,()->true);
+    }
+    JSONObject confirmedQueueAnchor(JSONObject args,JSONObject option,String goal,JSONArray queue,java.util.function.BooleanSupplier current)throws Exception{
+        AgentUndoJournal.Plan p=confirmedPlan;
+        try{
+            int i=checkedChoice(args,option,goal,queue);
+            if(p==null)p=prepareQueue("add_to_queue",args,i);
+            else if(!p.confirmationKey.equals(i+":"+canonicalArguments(args)))return AgentUndoJournal.declined("确认选项与计划不一致");
+            p.currentChoice=current;
+            JSONObject result=finishMusicEdit(p);
+            try{localState.recordAction("add_to_queue",result);}catch(Exception historyError){android.util.Log.w("LunaxyAgent","Unable to persist action history",historyError);}
+            return result;
+        }catch(IllegalArgumentException stale){return AgentUndoJournal.declined(stale.getMessage());}
+        finally{pendingAnchor=null;confirmedPlan=null;}
+    }
+
+    private AgentUndoJournal.Plan prepareQueue(String tool,JSONObject args) throws Exception {return prepareQueue(tool,args,null);}
+    private AgentUndoJournal.Plan prepareQueue(String tool,JSONObject args,Integer choiceIndex) throws Exception {
         List<Song> before=env.agentQueueSnapshot();
-        int cursor=env.agentPlaybackState().optInt("queue_index",-1);
+        JSONObject playback=env.agentPlaybackState();int cursor=playback.optInt("queue_index",-1);
         AgentUndoJournal.Plan p=new AgentUndoJournal.Plan(tool,before,cursor,null);
+        if(choiceIndex!=null)p.confirmationKey=choiceIndex+":"+canonicalArguments(args);
         if("edit_play_queue".equals(tool)){
             checkQueueRead(before);
             String action=args.optString("action","").toLowerCase(Locale.ROOT).trim();
@@ -669,37 +756,107 @@ public final class AgentToolRegistry {
                 .put("added",songsWithRefs(selected,selected.size()));
         }
         int explicit=0;
-        for(String key:new String[]{"insert_index","after_track_number","before_track_number","upcoming_number","after_song_ref"})
+        for(String key:new String[]{"insert_index","after_track_number","before_track_number","upcoming_number","after_song_ref","final_track_number"})
             if(args.has(key))explicit++;
         if(explicit>1)throw new IllegalArgumentException("只能指定一种插入位置");
         if(args.has("insert_index")&&args.optInt("insert_index")<0
                 ||args.has("before_track_number")&&args.optInt("before_track_number")<1
                 ||args.has("after_track_number")&&args.optInt("after_track_number")<1
+                ||args.has("final_track_number")&&args.optInt("final_track_number")<1
                 ||args.has("upcoming_number")&&args.optInt("upcoming_number")<1)
             throw new IllegalArgumentException("位置序号无效");
-        if(explicit>0&&args.has("position")&&!"index".equalsIgnoreCase(args.optString("position")))
+        AgentQueuePlacement.Intent want=AgentQueuePlacement.interpret(musicGoal,titles(before));
+        if(explicit>0&&args.has("position")&&!"index".equalsIgnoreCase(args.optString("position"))
+                &&want.kind==AgentQueuePlacement.Kind.UNSPECIFIED)
             throw new IllegalArgumentException("插入位置冲突，请只指定一种位置");
-        int slot,upcoming=args.optInt("upcoming_number",0);
-        if(args.has("after_song_ref")){
-            checkQueueRead(before);
-            List<Song> anchors=resolveSongRefs(new JSONArray().put(args.getString("after_song_ref")),1);
-            if(anchors.size()!=1)throw new IllegalArgumentException("锚点引用无效，请先读取当前队列");
-            confirmAnchor(anchors.get(0),before);
-            String key=anchors.get(0).key();
-            for(Song song:selected)if(key.equals(song.key()))throw new IllegalArgumentException("不能移动锚点本身");
-            slot=AgentQueuePlacement.anchor(queueKeys(before),key);
-        }else if(upcoming>0){
-            slot=AgentQueuePlacement.upcoming(upcoming,cursor,before.size());
-        }else{
-            slot=AgentQueuePlacement.resolve(args.optString("position","next"),args.optInt("insert_index",-1),
-                    args.optInt("after_track_number",0),args.optInt("before_track_number",0),before.size());
-            if(slot>=0)checkQueueRead(before);
-            if(slot==-1)upcoming=1;
+        if(!musicGoal.isEmpty())checkQueueRead(before);
+        int sourceNumber=AgentQueuePlacement.sourceNumber(musicGoal);
+        if(sourceNumber>0&&(sourceNumber>before.size()||selected.size()!=1||!before.get(sourceNumber-1).key().equals(selected.get(0).key())))
+            throw new IllegalArgumentException("来源曲目与用户指定的队列序号不一致，未修改");
+        int slot=-1,upcoming=0,finalNumber=0;
+        String position=args.optString("position","next").toLowerCase(Locale.ROOT);
+        // Only use model placement when no destination was independently identified. A default
+        // "next"/"end" never overrides an explicit destination in the current user's turn.
+        switch(want.kind){
+            case NEXT -> {slot=-1;upcoming=1;}
+            case END -> slot=-2;
+            case UPCOMING -> upcoming=want.number;
+            case FINAL -> finalNumber=want.number;
+            case AFTER,BEFORE -> {
+                if(want.number>before.size())throw new IllegalArgumentException("锚点序号超出当前队列");
+                slot=want.kind==AgentQueuePlacement.Kind.AFTER?want.number:want.number-1;
+                rejectSelectedAnchor(selected,before.get(want.number-1));
+            }
+            case NAMED_AFTER,NAMED_BEFORE -> {
+                List<Integer> matches=new ArrayList<>(),qualified=new ArrayList<>();
+                for(int i=0;i<before.size();i++) {
+                    Song row=before.get(i);
+                    if(AgentQueuePlacement.sameTitle(want.title,row.title)){
+                        matches.add(i);
+                        if(AgentQueuePlacement.namesArtist(want.qualifier,row.artist))qualified.add(i);
+                    }
+                }
+                if(!qualified.isEmpty())matches=qualified;
+                else if(AgentQueuePlacement.explicitlyNamesArtist(want.qualifier))
+                    throw new IllegalArgumentException("队列中没有与指定歌手和曲名都一致的锚点，未修改");
+                if(matches.isEmpty())throw new IllegalArgumentException("当前队列中找不到指定锚点");
+                int i;
+                if(choiceIndex!=null&&matches.contains(choiceIndex))i=choiceIndex;
+                else if(matches.size()>1 && !smart){
+                    throw new AnchorChoice(musicGoal,args,before,matches,want.kind==AgentQueuePlacement.Kind.NAMED_AFTER);
+                }else if(matches.size()>1)throw new IllegalArgumentException("当前队列有多首同名锚点，请从实际队列指定序号");
+                else i=matches.get(0);
+                Song real=before.get(i);
+                if(choiceIndex==null && args.has("after_song_ref")){
+                    Song supplied=songRefs.get(args.optString("after_song_ref"));
+                    if(supplied==null||!real.key().equals(supplied.key()))throw new IllegalArgumentException("模型的锚点与指定歌曲不一致，请重新核对");
+                }
+                rejectSelectedAnchor(selected,real);
+                slot=want.kind==AgentQueuePlacement.Kind.NAMED_AFTER?i+1:i;
+            }
+            default -> {
+                if(args.has("after_song_ref")){
+                    checkQueueRead(before);
+                    List<Song> anchors=resolveSongRefs(new JSONArray().put(args.getString("after_song_ref")),1);
+                    if(anchors.size()!=1)throw new IllegalArgumentException("锚点引用无效，请先读取当前队列");
+                    confirmAnchor(anchors.get(0),before);rejectSelectedAnchor(selected,anchors.get(0));
+                    slot=AgentQueuePlacement.anchor(queueKeys(before),anchors.get(0).key());
+                }else if(args.has("upcoming_number"))upcoming=args.getInt("upcoming_number");
+                else if(args.has("final_track_number"))finalNumber=args.getInt("final_track_number");
+                else{
+                    if(args.optInt("after_track_number",0)>before.size()||args.optInt("before_track_number",0)>before.size())throw new IllegalArgumentException("锚点序号超出当前队列");
+                    slot=AgentQueuePlacement.resolve(position,args.optInt("insert_index",-1),
+                            args.optInt("after_track_number",0),args.optInt("before_track_number",0),before.size());
+                    if(slot>=0)checkQueueRead(before);
+                    if(slot==-1)upcoming=1;
+                }
+            }
+        }
+        if(upcoming>0){
+            if(lastQueueRead!=null&&lastReadCursor!=cursor)throw new IllegalArgumentException("正在播放的曲目已变化，请先重读队列再按待播位置插入");
+            int mode=playback.optInt("play_mode",0);
+            if(mode!=0)throw new IllegalArgumentException(mode==1?"当前是随机播放，待播顺序不固定；未更改队列或模式。可先切到顺序播放，或指定列表绝对位置。":"当前是单曲循环，无法保证待播顺序；未更改队列或模式。可先切到顺序播放，或指定列表绝对位置。");
+            p.requiredPlayMode=mode;
+        }
+        if(finalNumber>0){
+            java.util.Set<String> moving=new java.util.HashSet<>(queueKeys(selected));
+            int keepCount=0;slot=before.size();
+            for(int i=0;i<before.size();i++){
+                if(moving.contains(before.get(i).key()))continue;
+                if(keepCount++==finalNumber-1){slot=i;break;}
+            }
+            if(finalNumber>before.size()-countMatchingKeys(before,moving)+1)throw new IllegalArgumentException("目标最终位置超出队列，未改动");
         }
         p.place(selected,slot<0?before.size():slot,upcoming);
-        p.receipt.put("position",slot==-1?"next":slot==-2?"end":"index")
-            .put("insert_index",AgentUndoJournal.indexOf(p.after,selected.get(0).key()))
-            .put("added_count",p.after.size()-p.before.size());
+        int first=AgentUndoJournal.indexOf(p.after,selected.get(0).key());
+        // Independent postconditions for the user's actual coordinate and the entire batch.
+        if(upcoming>0&&first-p.active!=upcoming||finalNumber>0&&first+1!=finalNumber)throw new IllegalArgumentException("目标位置核对失败，未改动队列");
+        for(int i=0;i<selected.size();i++)if(first+i>=p.after.size()||!p.after.get(first+i).key().equals(selected.get(i).key()))throw new IllegalArgumentException("批量歌曲顺序不符，未改动队列");
+        p.receipt.put("position",upcoming>0?"upcoming":slot==-2?"end":"index")
+            .put("insert_index",first).put("first_track_number",first+1).put("last_track_number",first+selected.size())
+            .put("current_track_number",p.active+1).put("added_count",p.after.size()-p.before.size())
+            .put("placed_count",selected.size());
+        if(first>p.active)p.receipt.put("first_upcoming_number",first-p.active);
         return p;
     }
 

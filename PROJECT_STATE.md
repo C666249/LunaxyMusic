@@ -1,3 +1,8 @@
+# Lunaxy Stable V154 · 队列落点与朦胧玻璃选择面板
+
+- 基线为 V153 Stable `8f4cc8169abebb003bb444e54f78ae927412807c`（1532），目标 154-stable / 1542；原包名、签名和更新通道不变。
+- V153 重现「接下来的第三首」排成下一首却仍返回成功。详见 [V154 发布说明](RELEASE_NOTES_V154.md)。
+
 # Lunaxy Stable V153 · device-reported Agent hotfix
 
 - Base is the verified V152 Stable source `b566a5fdb9c3a5c6517130f94c1d7eda8608d531` (1522); target 153-stable / 1532 with the same package, fixed Stable signer and update transport.

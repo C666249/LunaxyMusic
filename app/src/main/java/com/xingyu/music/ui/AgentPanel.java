@@ -56,6 +56,7 @@ public final class AgentPanel extends FrameLayout {
         void onSend(String text);
         void onVoice();
         void onClose();
+        default void onChoiceSurfaceClosed() {}
         void onSettings();
         void onPlaySongLink(Song song);
         void onNewConversation();
@@ -99,6 +100,30 @@ public final class AgentPanel extends FrameLayout {
     private String taskOutcome = "";
     private long activeTraceStartedAt;
     private int lastKeyboardInset = -1;
+    private AgentChoicePanel choicePanel;
+    public interface ChoiceSubmit { void send(int[] indices,String label); }
+    public void showChoice(com.xingyu.music.agent.AgentRuntime.ChoiceForm form,ChoiceSubmit send){
+        clearChoice();
+        suggestions.animate().cancel();suggestions.setVisibility(GONE);
+        final AgentChoicePanel[] handle={null};
+        handle[0]=new AgentChoicePanel(getContext(),form,(indices,label)->{
+            if(choicePanel!=handle[0])return;
+            clearChoice();send.send(indices,label);
+        });
+        choicePanel=handle[0];subtitle.setText("等待选择 · 请点选下方选项");
+        // The same locally-owned 24dp/preset-2 optical layer as presentLabUpdatePanel;
+        // sample this screen's stars and sibling transcript only, never controls or the lens itself.
+        if(android.os.Build.VERSION.SDK_INT>=33)choicePanel.setBackground(new LabLiquidGlassDrawable(choicePanel,24f,
+                agentStars,null,transcript,null,null,LabLiquidGlassDrawable.presetValues(2)));
+        else choicePanel.setBackground(Ui.transientGlass(24f,getContext()));
+        bottomDock.addView(choicePanel,0,Ui.lp(-1,-2));
+        choicePanel.announceForAccessibility(form.title);
+    }
+    private void clearChoice(){
+        if(choicePanel==null)return;
+        choicePanel.animate().cancel();bottomDock.removeView(choicePanel);choicePanel=null;
+        if(lastKeyboardInset<=0){suggestions.setTranslationY(0);suggestions.setAlpha(1f);suggestions.setVisibility(VISIBLE);}
+    }
     private View pendingPermissionCard;
     private Runnable pendingPermissionAction;
     private TextView permissionAcceptButton;
@@ -106,6 +131,7 @@ public final class AgentPanel extends FrameLayout {
     private FrameLayout messageActionsLayer;
     private final ViewTreeObserver.OnGlobalLayoutListener keyboardListener = this::syncKeyboardInset;
 
+    private final LabBackdropFrame transcript;
     private final StarfieldView agentStars;
     private final LinearLayout header;
     private final AgentHeaderFog headerFog;
@@ -141,7 +167,7 @@ public final class AgentPanel extends FrameLayout {
         messages.setPadding(Ui.dp(context, 4), 0, Ui.dp(context, 4), Ui.dp(context, 8));
         scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
         scroll.setPadding(0, Ui.dp(context, 82), 0, Ui.dp(context, 126));
-        LabBackdropFrame transcript = new LabBackdropFrame(context);
+        transcript = new LabBackdropFrame(context);
         transcript.addView(scroll, Ui.frame(-1, -1, Gravity.FILL));
         addView(transcript, Ui.frame(-1, -1, Gravity.FILL));
         messages.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
@@ -289,6 +315,7 @@ public final class AgentPanel extends FrameLayout {
     public void showConversation(List<AgentConversationStore.Turn> turns) {
         stopAnswerReveal(false);
         dismissMessageActions();
+        clearChoice();
         clearPermissionPrompt();
         messages.removeAllViews();
         activeTrace = null;
@@ -396,7 +423,10 @@ public final class AgentPanel extends FrameLayout {
 
     @Override protected void onVisibilityChanged(View changedView, int visibility) {
         super.onVisibilityChanged(changedView, visibility);
-        if (changedView == this && agentStars != null) agentStars.setVisibility(visibility);
+        if (changedView == this && agentStars != null){
+            agentStars.setVisibility(visibility);
+            if(visibility!=VISIBLE&&callbacks!=null){clearChoice();callbacks.onChoiceSurfaceClosed();}
+        }
     }
     public String inputText() { return input.getText() == null ? "" : input.getText().toString(); }
 
@@ -422,6 +452,7 @@ public final class AgentPanel extends FrameLayout {
     public void appendUser(String text) {
         stopAnswerReveal(true);
         dismissMessageActions();
+        clearChoice();
         clearPermissionPrompt();
         addBubble(text, true);
         // A new message is an explicit request to return to the current conversation edge.
@@ -435,6 +466,7 @@ public final class AgentPanel extends FrameLayout {
         agentRunning = true;
         latestJump.setRunning(true);
         updateLatestJumpVisibility();
+        clearChoice();
         clearPermissionPrompt();
         orb.setPhase(AgentOrbView.Phase.THINKING);
         subtitle.setText("Thinking · Tools stay observable");
@@ -784,6 +816,7 @@ public final class AgentPanel extends FrameLayout {
     }
 
     public void showPermissionPrompt(String title, String description, String actionLabel, Runnable action) {
+        clearChoice();
         clearPermissionPrompt();
         pendingPermissionAction = action;
         permissionAcceptLabel = actionLabel == null || actionLabel.trim().isEmpty() ? "继续执行" : actionLabel.trim();
@@ -823,7 +856,8 @@ public final class AgentPanel extends FrameLayout {
         allow.setOnClickListener(v -> {
             if (!allow.isEnabled()) return;
             Runnable pending = pendingPermissionAction;
-            clearPermissionPrompt();
+            clearChoice();
+        clearPermissionPrompt();
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             if (pending != null) pending.run();
         });
@@ -1054,6 +1088,7 @@ public final class AgentPanel extends FrameLayout {
     }
 
     private void setSuggestionsForIme(boolean keyboardOpen) {
+        if(choicePanel!=null){suggestions.animate().cancel();suggestions.setVisibility(GONE);return;}
         suggestions.animate().cancel();
         if (keyboardOpen) {
             if (suggestions.getVisibility() != VISIBLE) return;
@@ -1069,6 +1104,7 @@ public final class AgentPanel extends FrameLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
+        clearChoice();
         stopAnswerReveal(true);
         dismissMessageActions();
         try {

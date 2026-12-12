@@ -34,5 +34,6 @@ print('PASS: Agent read/write intent and queue positions')
 
 # This entry is already run before building a signed Stable APK. Preserve the
 # existing workflow and require behavior-level checks for the native hotfix.
-for suite in ('V152AgentPullTest.py', 'V152MusicUndoTest.py', 'V152AgentRuntimeTest.py', 'V153ToolTraceTest.py'):
+for suite in ('V152AgentPullTest.py', 'V152MusicUndoTest.py', 'V152AgentRuntimeTest.py', 'V153ToolTraceTest.py',
+              'V154QueuePlacementTest.py', 'V154ChoicePanelTest.py', 'ChannelIdentityRegressionTest.py', 'V152StableReleaseManifestTest.py'):
     subprocess.run([sys.executable, str(root/'tests'/suite)], check=True, timeout=120)

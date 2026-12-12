@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 GRADLE = (ROOT / 'app/build.gradle.kts').read_text(encoding='utf-8')
@@ -16,8 +17,11 @@ if 'applicationId = "com.xingyu.music.beta1"' in GRADLE:
     print('PASS: V92.9.22 Beta69 identity isolation')
 else:
     assert 'applicationId = "com.xingyu.music"' in GRADLE
-    assert ('versionName = "119-stable"' in GRADLE and 'versionCode = 1192' in GRADLE) or ('versionName = "117-stable"' in GRADLE and 'versionCode = 1172' in GRADLE) or ('versionName = "116-stable"' in GRADLE and 'versionCode = 1162' in GRADLE) or ('versionName = "106-stable"' in GRADLE and 'versionCode = 1062' in GRADLE or ('versionName = "107-stable"' in GRADLE and 'versionCode = 1072' in GRADLE or 'versionName = "110-stable"' in GRADLE and 'versionCode = 1102' in GRADLE) or 'versionName = "110-stable"' in GRADLE and 'versionCode = 1102' in GRADLE)
+    stable_versions = re.findall(r'^\s*versionName\s*=\s*"([1-9][0-9]*)-stable"\s*$', GRADLE, re.M)
+    stable_codes = re.findall(r'^\s*versionCode\s*=\s*([0-9]+)\s*$', GRADLE, re.M)
+    assert len(stable_versions) == len(stable_codes) == 1, (stable_versions, stable_codes)
+    assert int(stable_codes[0]) == 10 * int(stable_versions[0]) + 2, (stable_versions, stable_codes)
     assert '<string name="app_name">Lunaxy Music</string>' in STRINGS
     assert '@drawable/icon_stardust_beta' not in MANIFEST
     assert '@drawable/icon_stardust_beta' not in THEME31
-    print('PASS: V92.9.22 Stable identity')
+    print('PASS: Stable application identity and version/channel pairing')

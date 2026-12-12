@@ -43,4 +43,88 @@ public final class AgentQueuePlacement {
         if (slot < 0 || slot > queueSize) throw new IllegalArgumentException("插入位置超出当前队列范围（共 " + queueSize + " 首）");
         return slot;
     }
+
+    /** A destination describes a gap relative to a specific occurrence, or a final ordinal.
+     * Numbers inside song titles and source selections are not destination evidence. */
+    enum Kind { UNSPECIFIED, NEXT, END, UPCOMING, FINAL, AFTER, BEFORE, NAMED_AFTER, NAMED_BEFORE }
+    static final class Intent {
+        final Kind kind; final int number; final String title,qualifier;
+        Intent(Kind k,int n,String t,String q){kind=k;number=n;title=t;qualifier=q;}
+    }
+    private static final String NUM="([0-9]{1,6}|[零〇一二两三四五六七八九十百千]{1,8})";
+    private static final String UNIT="(?:首|个(?:位置)?|位(?:置)?|曲|项)";
+    private static final java.util.regex.Pattern UPC=java.util.regex.Pattern.compile(
+        "(?:下(?:面的)?|待播(?:队列|列表)?(?:里|中|的)?|接下来(?:的)?|从(?:当前|这首)(?:歌曲|歌|曲目)?(?:往后数|向后数|起往后)|(?:当前|这首)(?:歌|曲目)?(?:之后|后面|后))(?:排在|排到|排|的)?第"+NUM+UNIT);
+    private static final java.util.regex.Pattern GAP=java.util.regex.Pattern.compile(
+        "第"+NUM+UNIT+"(?:歌曲|歌)?(?:的)?(后面|后边|之后|后|前面|前边|之前|前)");
+    private static final java.util.regex.Pattern FIN=java.util.regex.Pattern.compile(
+        "(?:(?:插|放|排|加|移|调|挪)(?:入|进|到|在|为|成|至)?(?:播放)?(?:队列|列表|清单)?(?:的|中|里)?|(?:播放)?(?:队列|列表)(?:的|中|里)?|位置(?:是|为))第"+NUM+UNIT);
+    private static final java.util.regex.Pattern QUOTED=java.util.regex.Pattern.compile("[《「“]([^》」”]+)[》」”](?:的)?(后面|后边|之后|后|前面|前边|之前|前)");
+    private static final java.util.regex.Pattern SOURCE_ONE=java.util.regex.Pattern.compile("^(?:把|将|从|请把|帮我把)(?:当前|我的)?(?:播放)?(?:队列|列表)(?:中的|里的|中|里|的)?第"+NUM+UNIT+"(?:歌曲|歌)?(?=(?:放到|放在|加到|加进|加在|加入|添加|插到|插在|排到|排在|挪到|移到))");
+    static int sourceNumber(String raw){java.util.regex.Matcher m=SOURCE_ONE.matcher(norm(raw));return m.find()?ordinal(m.group(1)):-1;}
+    private static String norm(String s){return java.text.Normalizer.normalize(s==null?"":s,java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("\\s+","");}
+    private static int ordinal(String s){
+        if(s.matches("[0-9]+"))return Integer.parseInt(s);
+        s=s.replace('两','二').replace('〇','零');
+        if(!s.matches("(?:[一二三四五六七八九]千)?(?:零?[一二三四五六七八九]百)?(?:零?[一二三四五六七八九]?十)?(?:零?[一二三四五六七八九])?")||s.isEmpty())throw new IllegalArgumentException("队列序号不明确");
+        int sum=0,digit=0;for(char c:s.toCharArray()){int d="零一二三四五六七八九".indexOf(c);if(d>=0)digit=d;else{int unit=c=='十'?10:c=='百'?100:1000;sum+=(digit==0?1:digit)*unit;digit=0;}}return sum+digit;
+    }
+    private static Intent gap(String dir,String title,String prefix){return new Intent(dir.startsWith("后")||dir.equals("之后")?Kind.NAMED_AFTER:Kind.NAMED_BEFORE,0,title,prefix);}
+    static Intent interpret(String raw,java.util.List<String> queueTitles){
+        String text=norm(raw);
+        java.util.List<Intent> found=new java.util.ArrayList<>();
+        java.util.regex.Matcher quoted=QUOTED.matcher(text);
+        while(quoted.find())found.add(gap(quoted.group(2),quoted.group(1),text.substring(0,quoted.start())));
+        String plain=text.replaceAll("[《「“][^》」”]*[》」”]","名称");
+        // “把队列第2首放到第5首” has one source ordinal and one destination, not two targets.
+        plain=SOURCE_ONE.matcher(plain).replaceFirst("");
+        java.util.regex.Matcher m=UPC.matcher(plain);
+        while(m.find())found.add(new Intent(Kind.UPCOMING,ordinal(m.group(1)),"",""));
+        // The suffix of "接下来的第三首" is not an additional absolute destination.
+        plain=UPC.matcher(plain).replaceAll("相对落点");
+        m=GAP.matcher(plain);while(m.find())found.add(new Intent(m.group(2).startsWith("后")||m.group(2).equals("之后")?Kind.AFTER:Kind.BEFORE,ordinal(m.group(1)),"",""));
+        plain=GAP.matcher(plain).replaceAll("序号锚点");
+        m=FIN.matcher(plain);while(m.find())found.add(new Intent(Kind.FINAL,ordinal(m.group(1)),"",""));
+        if(found.isEmpty()){
+            // Match an actual queue title immediately adjoining the relation, not a model-invented anchor.
+            // Longest exact suffix at a given occurrence wins (e.g. 神话 / 美丽的神话).
+            java.util.Map<Integer,Intent> matches=new java.util.HashMap<>();
+            for(String t:queueTitles){
+                String title=norm(t);if(title.isEmpty())continue;
+                m=java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(title)+"(?:的)?(后面|后边|之后|后|前面|前边|之前|前)").matcher(plain);
+                while(m.find()){
+                    Intent old=matches.get(m.end());
+                    if(old==null||old.title.length()<title.length())matches.put(m.end(),gap(m.group(1),title,plain.substring(0,m.start())));
+                }
+            }
+            found.addAll(matches.values());
+        }
+        if(found.isEmpty()){
+            if(plain.matches(".*(?:队尾|队列末尾|列表末尾|队列最后|列表最后|放在最后|放到最后|排在最后|排到最后|放最后).*"))return new Intent(Kind.END,0,"","");
+            if(plain.matches(".*(?:下一首|下一个播放|紧接着(?:播|放)|当前(?:曲目|歌曲|这首歌)(?:之后|后面)).*"))return new Intent(Kind.NEXT,1,"","");
+            if(plain.matches(".*(?:到|在|入).{1,38}(?:后面|之后|前面|之前).*"))
+                throw new IllegalArgumentException("没有在最新队列中找到明确的锚点，请指定歌名和歌手或队列序号");
+            return new Intent(Kind.UNSPECIFIED,0,"","");
+        }
+        Intent first=found.get(0);for(Intent other:found)
+            if(first.kind!=other.kind||first.number!=other.number||!first.title.equals(other.title))
+                throw new IllegalArgumentException("存在多个队列落点，请先指定一个位置");
+        if(first.kind!=Kind.NAMED_AFTER&&first.kind!=Kind.NAMED_BEFORE&&first.number<1)throw new IllegalArgumentException("队列序号必须从 1 开始");
+        return first;
+    }
+    static boolean sameTitle(String a,String b){return norm(a).equals(norm(b));}
+    static boolean explicitlyNamesArtist(String prefix){
+        // e.g. “加到陈奕迅的《…》后面” is NOT authority to use another artist's recording.
+        // A possessive location (“播放列表里的”) is not an artist qualifier.
+        String q=norm(prefix);
+        if(!q.endsWith("的")||q.matches(".*(?:队列|列表|清单|里面|里|中|提到|说过|正在听|当前|指定)的$"))return false;
+        return q.matches(".*(?:加到|加在|加入|放到|放在|插到|插在|接在|排在|排到|移到|挪到).{1,40}的$");
+    }
+    static boolean namesArtist(String qualifier,String artist){
+        String a=norm(artist),q=norm(qualifier);
+        if(q.endsWith("的"))q=q.substring(0,q.length()-1);
+        q=q.replaceFirst("^.*(?:加到|加在|加入|放到|放在|放入|插到|插在|插入|接在|排在|排到|移到|挪到)","")
+             .replaceFirst("^(?:当前)?(?:播放)?(?:队列|列表|清单)(?:里面的|里的|中的|里面|中|里|的)?","");
+        return !a.isEmpty()&&q.equals(a);
+    }
 }

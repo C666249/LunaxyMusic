@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Run only on a disposable Android emulator whose com.xingyu.music is not installed.
+# Build :app:assembleDebug first; ANDROID_HOME and JAVA_HOME select Android SDK 36 / JDK.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+serial=${1:?Pass an explicit disposable emulator serial e.g. emulator-5554}
+[[ "$serial" =~ ^emulator-[0-9]+$ ]] || { echo "Android emulator serial required." >&2; exit 2; }
+sdk=${ANDROID_HOME:?}
+bt="$sdk/build-tools/36.0.0"
+jar="$sdk/platforms/android-36/android.jar"
+adb=("$sdk/platform-tools/adb" -s "$serial")
+key=${LUNAXY_DEBUG_KEYSTORE:-${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore}
+if [[ ! -f "$key" && -z "${LUNAXY_DEBUG_KEYSTORE:-}" && -f "$HOME/.config/.android/debug.keystore" ]]; then
+    key="$HOME/.config/.android/debug.keystore"
+fi
+debug="$root/app/build/outputs/apk/debug/app-debug.apk"
+out=${2:-$(mktemp -d)}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if [[ "$("${adb[@]}" shell getprop sys.boot_completed | tr -d '\r')" != 1 ]]; then
+    echo "The emulator is not fully booted." >&2; exit 2
+fi
+hw=$("${adb[@]}" shell getprop ro.hardware | tr -d '\r')
+[[ "$hw" == ranchu || "$hw" == goldfish ]] || { echo "Unexpected test device." >&2; exit 2; }
+if "${adb[@]}" shell pm path com.xingyu.music | grep -q '^package:'; then
+    echo "Refusing to overwrite an existing Lunaxy installation; use a fresh emulator." >&2; exit 2
+fi
+classes="$root/app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
+[[ -f "$debug" ]] || { echo "Missing debug APK: $debug" >&2; exit 2; }
+[[ -d "$classes" ]] || { echo "Missing debug Java classes: $classes" >&2; exit 2; }
+[[ -f "$key" ]] || { echo "Missing Gradle debug keystore: $key" >&2; exit 2; }
+"$JAVA_HOME/bin/jar" cf "$work/app.jar" -C "$classes" .
+build_runner() {
+    local pkg=$1 class=$2 source=$3 dir="$work/$1"
+    mkdir -p "$dir/classes" "$dir/dex"
+    "$JAVA_HOME/bin/javac" --release 17 -encoding UTF-8 -cp "$jar:$work/app.jar" -d "$dir/classes" "$source"
+    "$JAVA_HOME/bin/jar" cf "$dir/test.jar" -C "$dir/classes" .
+    "$bt/d8" --min-api 26 --lib "$jar" --classpath "$work/app.jar" --output "$dir/dex" "$dir/test.jar"
+    cat > "$dir/AndroidManifest.xml" <<XML
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$pkg" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+    <application android:hasCode="true" android:label="Lunaxy test"/>
+    <instrumentation android:name="$class" android:targetPackage="com.xingyu.music" android:functionalTest="true"/>
+</manifest>
+XML
+    "$bt/aapt2" link -I "$jar" --manifest "$dir/AndroidManifest.xml" -o "$dir/raw.apk"
+    zip -j -q "$dir/raw.apk" "$dir/dex/classes.dex"
+    "$bt/zipalign" -f 4 "$dir/raw.apk" "$dir/aligned.apk"
+    "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$dir/test.apk" "$dir/aligned.apk"
+}
+queuepkg=com.xingyu.music.queueaccept
+queueclass=com.xingyu.music.validation.Queue154Instrumentation
+choicepkg=com.xingyu.music.choiceaccept
+choiceclass=com.xingyu.music.qa.V154ChoiceInstrumentation
+build_runner "$queuepkg" "$queueclass" "$root/tests/android154/Queue154Instrumentation.java"
+build_runner "$choicepkg" "$choiceclass" "$root/tests/android/V154ChoiceInstrumentation.java"
+"${adb[@]}" install -t "$debug"
+"${adb[@]}" install -r -t "$work/$queuepkg/test.apk"
+"${adb[@]}" install -r -t "$work/$choicepkg/test.apk"
+"${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+"${adb[@]}" shell am instrument -w -r "$queuepkg/$queueclass" | tee "$out/queue.log"
+# Only reset data belonging to the debug target just created by this script above.
+"${adb[@]}" shell pm clear com.xingyu.music
+"${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+"${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$choicepkg/$choiceclass" | tee "$out/choice.log"
+for frame in idle selected; do
+    "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v154-choice-$frame.png" > "$out/choice-$frame.png" || true
+done
+grep -F 'PASS native Android queue' "$out/queue.log"
+grep -F 'INSTRUMENTATION_CODE: -1' "$out/choice.log"

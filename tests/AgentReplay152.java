@@ -145,8 +145,19 @@ public final class AgentReplay152 implements AgentRuntime.Listener {
         check(results.get(0).optBoolean("reconciled",false),"no reconciliation");
         System.out.println("PASS crash with in-flight write: no blind retry; exact live fingerprint permits read-only reconciliation");
     }
+    private void queue154()throws Exception{
+        restart();
+        env.queue.addAll(List.of(FakeMusicEnv.song("F"),FakeMusicEnv.song("G")));env.playing=env.queue.get(2);
+        String g="把队列第2首加到接下来的第三首"; // Provider mis-interprets as “next”.
+        turn(g,calls(call("get_play_queue",new JSONObject())),
+                calls(call("add_to_queue",new JSONObject().put("song_refs",new JSONArray().put("song_2")).put("position","next"))));
+        check("completed".equals(outcome)&&trace.equals(List.of("get_play_queue","add_to_queue")),"queue runtime "+trace+outcome+answer);
+        check(env.queue.stream().map(s->s.title).toList().equals(List.of("A","C","D","E","B","F","G"))&&env.playing.title.equals("C")&&env.playbackChanges==0,"queue changed incorrectly");
+        check(answer.contains("第 5 首")&&answer.contains("距当前曲目 3 首"),answer);
+        System.out.println("PASS V154 chat → model supplied next for downstream third → real registry fixes destination, native verified #5 / upcoming #3");
+    }
     public static void main(String[] args)throws Exception{
         AgentReplay152 t=new AgentReplay152();t.restart();
-        try{t.memory();t.recommendation();t.combined();t.resume();t.pendingWrite();}finally{t.runtime.shutdown();}
+        try{t.memory();t.recommendation();t.combined();t.resume();t.pendingWrite();AgentReplay152 q=new AgentReplay152();try{q.queue154();}finally{q.runtime.shutdown();}}finally{t.runtime.shutdown();}
     }
 }

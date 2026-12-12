@@ -54,11 +54,12 @@ final class AgentTask {
         if(selection==null)derive(input);
         else if(selection.op==AgentSelection.Operation.ASK){awaiting=true;need("确认歌曲");}
         else {
+            if(selection.freshRecommendations){need(DISCOVER);enable(REC);}
             if(selection.source==AgentSelection.Source.QUEUE||selection.source==AgentSelection.Source.CURRENT){
                 need(QUEUE_VIEW);enable(QUEUE);
             }
-            if(selection.op!=AgentSelection.Operation.PLAY){need(AgentSelection.CHECK);enable(AgentSelection.FAVORITES);}
-            if(selection.op!=AgentSelection.Operation.CHECK){
+            if(selection.op==AgentSelection.Operation.CHECK||selection.op==AgentSelection.Operation.SAVE){need(AgentSelection.CHECK);enable(AgentSelection.FAVORITES);}
+            if(selection.op==AgentSelection.Operation.SAVE||selection.op==AgentSelection.Operation.PLAY){
                 need(selection.writeStep(),QUEUE_VIEW,AgentSelection.CHECK);
                 enable(selection.writeTool());
             }
@@ -168,6 +169,7 @@ final class AgentTask {
         return Arrays.asList("favorites","queue","control","play","timer","mode","taste","playlist",OPEN).contains(k)
                 || Arrays.asList(PLAYLIST_WRITES).contains(k);
     }
+    int requestedTimerMinutes(){return requestedMinutes;}
     boolean hasWrites(){for(String k:required)if(writeStep(k))return true;return false;}
     boolean recallOnly(){return required.size()==2&&required.contains(RECALL)&&required.contains(READ_PREF);}
     boolean fixedMemoryWrite(){return required.size()==1&&required.contains("taste")&&!any(goal,"默认曲风","避开歌手","清除偏好");}
@@ -213,15 +215,14 @@ final class AgentTask {
             if(desiredCount>0&&refs.length()!=desiredCount)return "歌曲数量与目标不一致，需要 "+desiredCount+" 首";
             for(int i=0;i<refs.length();i++){
                 String key=refs.optString(i,"");
-                if(!hasExplicitFollowUp&&!availableRefs.contains(key))return "请先核对本轮歌曲来源";
+                if(!hasExplicitFollowUp&&!availableRefs.contains(key)&&!knownQueue.contains(key))return "请先核对本轮歌曲来源";
                 if(required.contains(DISCOVER)&&(!candidates.contains(key)||knownQueue.contains(key)))
                     return "请从本轮推荐的新歌中选择，勿重复队列歌曲";
             }
             String anchor=args.optString("after_song_ref","");
             if(!anchor.isEmpty()&&!knownQueue.contains(anchor))return "请重新核对队列锚点";
-            int nth=number(goal,"(?:下第|待播第|接下来第)([0-9]{1,3}|[一二三四五六七八九十两])首");
-            if(nth>0&&args.optInt("upcoming_number",-1)!=nth)return "请按相对于当前歌曲的位置插入";
-            if(goal.matches("(?s).*《[^》]+》(?:的)?(?:后面|之后|后).*")&&anchor.isEmpty())return "请先检查歌曲锚点，不能直接追加";
+            // Native queue preflight independently binds positional arguments to this user goal
+            // and the live queue. Do not force the model to calculate app indices itself.
         }
         if(name.equals("open_external_browser")&&!goal.contains(args.optString("target")))return "打开目标与原请求不一致";
         return "";
@@ -344,6 +345,7 @@ final class AgentTask {
         }
     }
     String outcome(){
+        if(state.optBoolean("choice_pending"))return "waiting_confirmation";
         if(complete())return required.isEmpty()&&failed?"failed":"completed";
         if(awaiting)return "waiting_confirmation";
         if(hasUncertain()&&verified.stream().noneMatch(AgentTask::writeStep))return "unverified";

@@ -55,7 +55,9 @@ final class AgentUndoJournal {
         String targetName, undoOf="";
         List<Song> selected=Collections.emptyList();
         JSONObject receipt = new JSONObject();
-        int active;
+        int active,requiredPlayMode=-1;
+        String confirmationKey="";
+        java.util.function.BooleanSupplier currentChoice;
         final String id=UUID.randomUUID().toString();
         Plan(String name,List<Song> songs,int cursor,ImportedPlaylist playlist) {
             tool=name; list=playlist; initialIndex=active=cursor;
@@ -115,8 +117,12 @@ final class AgentUndoJournal {
             return fingerprint(list,target?targetName:(list==null?"":list.name), target?after:before);
         }
         JSONObject expected() throws Exception {
-            return new JSONObject().put("kind",list==null?"queue":"playlist").put("id",id)
+            JSONObject expected=new JSONObject().put("kind",list==null?"queue":"playlist").put("id",id)
                     .put("playlist_id",list==null?"":list.id).put("target",digest(true)).put("before",digest(false));
+            // For a pending relative placement, equal file/queue order alone cannot attest
+            // to its position relative to the live cursor after a restart or manual skip.
+            if(list==null&&requiredPlayMode>=0)expected.put("relative_cursor",active).put("relative_mode",requiredPlayMode);
+            return expected;
         }
         JSONObject journal() throws Exception {
             JSONObject record=expected().put("action",tool).put("at",System.currentTimeMillis());
@@ -178,8 +184,10 @@ final class AgentUndoJournal {
     private boolean matches(Plan p,boolean target) {
         List<Song> tracks=target?p.after:p.before;
         if(p.list==null) {
+            JSONObject state=env.agentPlaybackState();
             return same(env.agentQueueSnapshot(),tracks)
-                    && env.agentPlaybackState().optInt("queue_index",-1)==(target?p.active:p.initialIndex);
+                    &&(p.requiredPlayMode<0||state.optInt("play_mode",0)==p.requiredPlayMode)
+                    &&state.optInt("queue_index",-1)==(target?p.active:p.initialIndex);
         }
         ImportedPlaylist current=playlist(p.list.id);
         return current.importedAt==p.list.importedAt&&current.source.equals(p.list.source)
@@ -214,7 +222,7 @@ final class AgentUndoJournal {
             final boolean[] stale={false}, checked={false};
             try{
                 env.agentRunMusicEdit(()->{
-                    if(!matches(p,false)){ stale[0]=true; return; }
+                    if(!matches(p,false)||(p.currentChoice!=null&&!p.currentChoice.getAsBoolean())){ stale[0]=true; return; }
                     if(changed)dispatch(p);
                     checked[0]=matches(p,true);
                 });
@@ -248,6 +256,11 @@ final class AgentUndoJournal {
             try{
                 if(expected==null||expected.optString("target").isEmpty()
                         ||!expected.getString("target").equals(liveFingerprint(expected)))return false;
+                if(expected.has("relative_cursor")){
+                    JSONObject live=env.agentPlaybackState();
+                    if(live.optInt("queue_index",-1)!=expected.optInt("relative_cursor",-2)
+                            ||live.optInt("play_mode",0)!=expected.optInt("relative_mode",-1))return false;
+                }
                 JSONObject pending=local.object(PENDING);
                 if(pending.has("id")&&pending.optString("id").equals(expected.getString("id"))
                         &&pending.optString("target").equals(expected.optString("target")))seal(pending);

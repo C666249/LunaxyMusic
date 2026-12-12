@@ -46,8 +46,8 @@ android {
         applicationId = "com.xingyu.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1532
-        versionName = "153-stable"
+        versionCode = 1542
+        versionName = "154-stable"
     }
 
     buildTypes {
@@ -73,12 +73,13 @@ dependencies {
 
 // Keep AGP's internal APK name intact for Android Studio install/run tasks, then export a
 // traceable share-ready copy after assembly. Android Studio remains the supported build path.
+val stableArtifactLabel = "LunaxyMusic-V${android.defaultConfig.versionName?.substringBefore('-')}-Stable"
 tasks.matching { it.name == "assembleDebug" }.configureEach {
     doLast {
         val apkDir = project.layout.buildDirectory.dir("outputs/apk/debug").get().asFile
         val source = apkDir.resolve("app-debug.apk")
         if (source.isFile) source.copyTo(
-            apkDir.resolve("LunaxyMusic-V153-Stable-debug.apk"),
+            apkDir.resolve("$stableArtifactLabel-debug.apk"),
             overwrite = true
         )
     }
@@ -90,7 +91,7 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
         val source = listOf(apkDir.resolve("app-release.apk"), apkDir.resolve("app-release-unsigned.apk"))
             .firstOrNull { it.isFile }
         if (source != null) source.copyTo(
-            apkDir.resolve("LunaxyMusic-V153-Stable-release.apk"),
+            apkDir.resolve("$stableArtifactLabel-release.apk"),
             overwrite = true
         )
     }
