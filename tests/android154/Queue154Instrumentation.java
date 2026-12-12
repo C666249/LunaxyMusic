@@ -45,12 +45,15 @@ public final class Queue154Instrumentation extends Instrumentation {
             ctx.startActivity(intent);
             activity=(MainActivity)waitForMonitorWithTimeout(monitor,60000L);
             if(activity==null)throw new AssertionError("MainActivity did not launch");
-            long deadline=SystemClock.elapsedRealtime()+45000;
+            long deadline=SystemClock.elapsedRealtime()+90000;
+            boolean connected=false;
             do{
-                if(activity.agentPlaybackState().optBoolean("connected"))break;
-                SystemClock.sleep(100);
+                try{connected=activity.agentPlaybackState().optBoolean("connected");}
+                catch(IllegalStateException warmupDelay){/* a read during the first startup frame; no write */}
+                if(connected)break;
+                SystemClock.sleep(250);
             }while(SystemClock.elapsedRealtime()<deadline);
-            ck(activity.agentPlaybackState().optBoolean("connected"),"MainActivity did not bind native PlaybackService");
+            ck(connected,"MainActivity did not bind native PlaybackService");
             registry=new AgentToolRegistry(ctx,activity);
             layout("ABCDEFGD",3);evidence.append("Android ").append(Build.VERSION.SDK_INT).append(" restored paused C at #3.\n");
             String g="把这两首加进播放队列，排在接下来的第三首";

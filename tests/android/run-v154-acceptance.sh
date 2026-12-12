@@ -10,6 +10,9 @@ bt="$sdk/build-tools/36.0.0"
 jar="$sdk/platforms/android-36/android.jar"
 adb=("$sdk/platform-tools/adb" -s "$serial")
 key=${LUNAXY_DEBUG_KEYSTORE:-${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore}
+if [[ ! -f "$key" && -z "${LUNAXY_DEBUG_KEYSTORE:-}" && -f "$HOME/.config/.android/debug.keystore" ]]; then
+    key="$HOME/.config/.android/debug.keystore"
+fi
 debug="$root/app/build/outputs/apk/debug/app-debug.apk"
 out=${2:-$(mktemp -d)}
 mkdir -p "$out"
@@ -25,7 +28,9 @@ if "${adb[@]}" shell pm path com.xingyu.music | grep -q '^package:'; then
     echo "Refusing to overwrite an existing Lunaxy installation; use a fresh emulator." >&2; exit 2
 fi
 classes="$root/app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes"
-[[ -f "$debug" && -d "$classes" && -f "$key" ]] || { echo "Missing debug APK, classes, or debug keystore. Run :app:assembleDebug." >&2; exit 2; }
+[[ -f "$debug" ]] || { echo "Missing debug APK: $debug" >&2; exit 2; }
+[[ -d "$classes" ]] || { echo "Missing debug Java classes: $classes" >&2; exit 2; }
+[[ -f "$key" ]] || { echo "Missing Gradle debug keystore: $key" >&2; exit 2; }
 "$JAVA_HOME/bin/jar" cf "$work/app.jar" -C "$classes" .
 build_runner() {
     local pkg=$1 class=$2 source=$3 dir="$work/$1"
