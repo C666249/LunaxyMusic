@@ -1162,8 +1162,25 @@ public final class MainActivity extends Activity implements PlaybackService.List
      * detach the original drag handle during a long edge-scroll; routing the active gesture here
      * prevents that detach from cancelling the interaction or leaking ACTION_UP to the sheet.
      */
+    private final com.xingyu.music.agent.AgentTwoFingerWake agentTwoFingerWake = new com.xingyu.music.agent.AgentTwoFingerWake();
+    private boolean agentWakeConsumesGesture;
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int wakeAction=event.getActionMasked();
+        if(wakeAction==MotionEvent.ACTION_DOWN)agentWakeConsumesGesture=false;
+        if(agentWakeConsumesGesture){
+            if(wakeAction==MotionEvent.ACTION_UP||wakeAction==MotionEvent.ACTION_CANCEL)agentWakeConsumesGesture=false;
+            return true;
+        }
         ReorderGestureController controller = activeReorderController;
+        if(controller!=null&&controller.isActive())agentTwoFingerWake.invalidate();
+        else if(agentPanel!=null&&agentPanel.getVisibility()!=View.VISIBLE&&agentTwoFingerWake.observe(event,getResources().getDisplayMetrics().density)){
+            MotionEvent cancel=MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+            agentWakeConsumesGesture=true;
+            showAgentPanel();
+            return true;
+        }
         if (controller != null && controller.isActive()) {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP

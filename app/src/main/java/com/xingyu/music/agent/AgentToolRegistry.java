@@ -371,17 +371,28 @@ public final class AgentToolRegistry {
                         {"position","string","可选：next（默认，当前播放后）、end（队尾）、index（自定义）"},
                         {"insert_index","integer","可选：0-based 插入位置，0=最前，等于队列长度=队尾"},
                         {"after_track_number","integer","可选：插在第几首后面，1-based"},
-                        {"before_track_number","integer","可选：插在第几首前面，1-based"}}, new String[]{"song_refs"}), args -> {
+                        {"before_track_number","integer","可选：插在第几首前面，1-based"},
+                        {"upcoming_number","integer","相对当前曲目的第N个待播位置，1=下一首"},
+                        {"after_song_ref","string","从 get_play_queue 获得的锚点歌曲引用，插在该曲之后"}}, new String[]{"song_refs"}), args -> {
                     List<Song> selected = resolveSongRefs(args.optJSONArray("song_refs"), 20);
-                    if (selected.isEmpty()) return fail("没有可用 song_ref；请先搜索或读取歌曲");
+                    if (selected.isEmpty()||selected.size()!=args.optJSONArray("song_refs").length()) return fail("歌曲引用无效、重复或超出20首；请重新核对全部目标").put("status","not_executed");
                     List<Song> queueBefore=env.agentQueueSnapshot();
                     int placement;
                     try {
-                        placement = AgentQueuePlacement.resolve(args.optString("position", "next"),
+                        int explicit=(args.has("insert_index")?1:0)+(args.has("after_track_number")?1:0)+(args.has("before_track_number")?1:0)+(args.has("upcoming_number")?1:0)+(args.has("after_song_ref")?1:0);
+                        if(explicit>1)throw new IllegalArgumentException("只能指定一种插入位置");
+                        if(args.has("upcoming_number")){
+                            placement=AgentQueuePlacement.upcoming(args.optInt("upcoming_number"),env.agentPlaybackState().optInt("queue_index",-1),queueBefore.size());
+                        }else if(args.has("after_song_ref")){
+                            List<Song> anchors=resolveSongRefs(new JSONArray().put(args.optString("after_song_ref")),1);
+                            if(anchors.size()!=1)throw new IllegalArgumentException("锚点引用无效，请先读取当前队列");
+                            for(Song item:selected)if(item.key().equals(anchors.get(0).key()))throw new IllegalArgumentException("不能移动锚点歌曲本身");
+                            placement=AgentQueuePlacement.anchor(queueKeys(queueBefore),anchors.get(0).key());
+                        }else placement = AgentQueuePlacement.resolve(args.optString("position", "next"),
                                 args.has("insert_index") ? args.optInt("insert_index", -1) : -1,
                                 args.optInt("after_track_number", 0), args.optInt("before_track_number", 0),
                                 queueBefore == null ? 0 : queueBefore.size());
-                    } catch (IllegalArgumentException badPosition) { return fail(badPosition.getMessage()); }
+                    } catch (IllegalArgumentException badPosition) { return fail(badPosition.getMessage()).put("status","not_executed"); }
                     if(queueBefore.isEmpty()&&placement==-1)placement=-2;
                     int initialIndex=env.agentPlaybackState().optInt("queue_index",-1);
                     List<String> expected=AgentEvidence.expectedQueue(queueKeys(queueBefore),queueKeys(selected),initialIndex,placement);
@@ -398,7 +409,7 @@ public final class AgentToolRegistry {
                     List<Song> after = env.agentQueueSnapshot();
                     if(!expected.equals(queueKeys(after)))return fail("未核验到目标歌曲及其指定队列顺序");
                     noteQueueMutation("add_to_queue",queueBefore,after);
-                    return ok().put("verified",true).put("position", placement == -1 ? "next" : placement == -2 ? "end" : "index")
+                    return ok().put("verified",true).put("requested_count",selected.size()).put("position", placement == -1 ? "next" : placement == -2 ? "end" : "index")
                             .put("insert_index", placement >= 0 ? placement : JSONObject.NULL)
                             .put("requested", selected.size()).put("added", songsWithRefs(selected, selected.size()))
                             .put("queue", songsWithRefs(after, 100));
@@ -676,7 +687,7 @@ public final class AgentToolRegistry {
         JSONObject input = args == null ? new JSONObject() : args;
         try {
             String problem = validateArguments(tool.parameters, input);
-            if (problem != null) return fail(problem).toString();
+            if (problem != null) return fail(problem).put("status","not_executed").toString();
             if (Thread.currentThread().isInterrupted()) return fail("本轮已取消").toString();
             JSONObject result=tool.runner.run(input);
             if(isMutation(name,input)&&result.optBoolean("success",false)&&!result.optBoolean("verified",false))

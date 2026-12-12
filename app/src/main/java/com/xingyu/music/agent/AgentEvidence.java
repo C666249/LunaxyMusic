@@ -22,11 +22,23 @@ final class AgentEvidence {
         throw new IllegalStateException("模型结束状态与响应内容不一致，未执行指令");
     }
     static boolean any(String s,String... terms){for(String t:terms)if(s.contains(t))return true;return false;}
+    static boolean queueIntent(String s){
+        return any(s,"添加","加入","加进","插入","加到","加在","加几首","加一首","加两首","加三首","加这","加那","加首","放到","放在","排到","安排到","挪到","移到","移动","删除","移除","调整","撤销")
+            && any(s,"播放列表","播放队列","待播","队列","接下来","下一首","下几首","后面","之前","之后","前面","下第","下两首","下三首","下四首","下五首")
+            && !any(s,"不要添加","别添加","不要加入","别加入","不要插入","别插入","不要删除","别删除");
+    }
     static Set<String> required(String raw){
         String s=raw==null?"":raw.toLowerCase(Locale.ROOT).trim();
         Set<String> out=new LinkedHashSet<>();
         if(s.contains("只允许编辑当前播放队列")){out.add("queue");return out;}
         if(s.contains("只允许向上一条指定的那一个本地歌单写入")||s.contains("只允许处理上一条已经明确列出的那几首")){out.add("playlist");return out;}
+        if(queueIntent(s)&&!any(s,"怎么","如何","为什么")){
+            out.add("queue");
+            if(any(s,"并播放","然后播放","立即播放","直接播放"))out.add("play");
+            return out;
+        }
+        if(any(s,"查看","查询","读取","列出","显示","看看","告诉我","有哪些","有什么","是什么","什么歌","有多少首")
+            && !any(s,"并播放","然后播放","并加入","然后加入","帮我播放","给我播放","创建","新建","删除","移除","添加","加入","插入","调整","切换","设置"))return out;
         if(any(s,"继续","接着放","恢复","下一曲","上一曲")&&s.length()<=4){out.add("control");return out;}
         if(any(s,"怎么","如何","为什么","是否已经","有没有播放","正在播放什么","正在放什么","什么歌","推荐一下","推荐几首")
             &&!any(s,"并播放","然后播放","并加入","然后加入","帮我播放","给我播放"))return out;

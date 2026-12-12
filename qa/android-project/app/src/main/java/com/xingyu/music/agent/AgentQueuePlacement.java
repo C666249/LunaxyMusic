@@ -6,6 +6,23 @@ import java.util.Locale;
 public final class AgentQueuePlacement {
     /** next (-1), end (-2) or zero-based insertion slot [0, queueSize]. */
     private AgentQueuePlacement() { }
+    /** 1 = immediately after currently playing; 3 = third upcoming slot. */
+    public static int upcoming(int number,int currentIndex,int queueSize) {
+        if(number<1 || currentIndex<0 || currentIndex>=queueSize)
+            throw new IllegalArgumentException("无法确定当前播放位置");
+        long slot=(long)currentIndex+number;
+        if(slot>queueSize)throw new IllegalArgumentException("指定的待播位置超出队列");
+        return (int)slot;
+    }
+    public static int anchor(java.util.List<String> keys,String wanted) {
+        int found=-1;
+        for(int i=0;i<keys.size();i++) if(wanted.equals(keys.get(i))){
+            if(found>=0)throw new IllegalArgumentException("锚点歌曲出现多次，请指定具体序号");
+            found=i;
+        }
+        if(found<0)throw new IllegalArgumentException("当前队列没有指定锚点");
+        return found+1;
+    }
     public static int resolve(String position, int insertIndex, int afterTrackNumber,
                               int beforeTrackNumber, int queueSize) {
         if (queueSize < 0) throw new IllegalArgumentException("无效的队列长度");
