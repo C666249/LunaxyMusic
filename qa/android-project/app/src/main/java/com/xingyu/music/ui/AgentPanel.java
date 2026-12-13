@@ -1240,6 +1240,7 @@ public final class AgentPanel extends FrameLayout {
     }
 
     private static String friendlyTool(String name) {
+        if ("propose_playlist_pick".equals(name)) return "核对选歌方案";
         if ("get_recent_listens".equals(name)) return "读取最近常听";
         if ("get_taste_profile".equals(name)) return "分析口味画像";
         if ("get_personalized_recommendations".equals(name)) return "生成私人雷达";

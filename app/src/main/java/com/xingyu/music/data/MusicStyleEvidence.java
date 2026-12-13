@@ -40,6 +40,25 @@ public final class MusicStyleEvidence {
         }
         return "";
     }
+    /** A semantic plan may only reuse a genre explicitly present outside a
+     * quoted playlist name. Consume compound aliases first (neo soul / city pop)
+     * and reject disagreement. Do not match "rock" in "rockstar". */
+    public static String mentionedStyle(String masked){
+        String remaining=java.text.Normalizer.normalize(masked,java.text.Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT).replaceAll("\\s+","").replace("节奏蓝调","r&b");
+        String found="";
+        for(String[] group:TAGS)for(int i=1;i<group.length;i++){
+            String key=group[i].replace(" ","");
+            if(!remaining.contains(key))continue;
+            String without=remaining.replaceAll("(?<![a-z])"+java.util.regex.Pattern.quote(key)+"(?![a-z])"," ");
+            if(without.equals(remaining))continue;
+            String tag=exactTag(group[0]);
+            if(!found.isEmpty()&&!tag.equals(found))return "";
+            found=tag;
+            remaining=without;
+        }
+        return found;
+    }
     public static String catalogCategory(String style) {
         return switch (exactTag(style)) {
             case "R&B","soul" -> "R&B/Soul";

@@ -48,11 +48,17 @@ final class AgentTask {
 
     AgentTask(String input) throws Exception {this(input,null,false);}
     AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites) throws Exception {
-        queuePositionCheck=!reconcileFavorites&&AgentQueuePlacement.asksPosition(input);
-        AgentPlaylistDraft parsed=queuePositionCheck||reconcileFavorites?null:AgentPlaylistDraft.parse(input);
+        this(input,previous,reconcileFavorites,null);
+    }
+    AgentTask(String input,AgentPlaylistDraft proposed)throws Exception{
+        this(input,null,false,proposed);
+    }
+    private AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites,AgentPlaylistDraft proposed)throws Exception{
+        queuePositionCheck=proposed==null&&!reconcileFavorites&&AgentQueuePlacement.asksPosition(input);
+        AgentPlaylistDraft parsed=proposed!=null?proposed:queuePositionCheck||reconcileFavorites?null:AgentPlaylistDraft.parse(input);
         // A grounded composite carries a style, explicit picker and independent
         // timer. Do not drop any of those slots by routing it as an ordinal.
-        selection=queuePositionCheck||parsed!=null&&parsed.timed()?null:
+        selection=proposed!=null||queuePositionCheck||parsed!=null&&parsed.timed()?null:
                 reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
         draft=selection==null?parsed:null;
@@ -150,7 +156,7 @@ final class AgentTask {
         if(AgentEvidence.blocked(text)||any(text,"不要读取","别读取","不要查询","不要调用工具"))return;
         if(AgentPlaylistDraft.unresolvedChoice(goal)){
             awaiting=true;need("确认选曲要求");
-            state.put("reason","还没确定你想选的歌曲或目标。请指定曲风和已有歌单名，未替你选歌或写入。");
+            state.put("reason","我还没能把选歌范围和后续操作对应起来。请说明从哪组选歌、选完要做什么。没有改动歌单或定时。");
             return;
         }
         boolean recall=AgentEvidence.memoryQuery(text);

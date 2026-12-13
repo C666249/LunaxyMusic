@@ -30,3 +30,13 @@ public class PersonalizationStore {
     run(d,sources,jar,'com.xingyu.music.agent.AgentPlaylistPicker161')
     sources.append(ROOT/'tests/AgentPlaylistTimer162.java')
     run(d,sources,jar,'com.xingyu.music.agent.AgentPlaylistTimer162')
+    sources.extend([ROOT/'tests/AgentPlaylistPlan163.java',ROOT/'tests/AgentPlaylistPolicy163.java'])
+    run(d,sources,jar,'com.xingyu.music.agent.AgentPlaylistPlan163')
+    run(d,sources,jar,'com.xingyu.music.agent.AgentPlaylistPolicy163')
+    # Optional real local inference. Deliberately never uses the user's configured
+    # provider or a secret. Requires an existing isolated loopback server.
+    import os
+    if os.environ.get('LUNAXY_163_LOOPBACK')=='1':
+        import subprocess
+        subprocess.run(['java','-ea','-cp',os.pathsep.join([str(d/'classes'),str(jar)]),
+                        'com.xingyu.music.agent.AgentPlaylistPlan163','--loopback'],check=True,timeout=480)
