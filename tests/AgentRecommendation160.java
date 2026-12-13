@@ -87,12 +87,16 @@ final class AgentRecommendation160 implements AgentRuntime.Listener {
     void variants()throws Exception{
         reset();
         config.selected=new AgentConfigStore.Provider(false,"https://apihub.agnes-ai.com/v1","agnes-3.0-flash","");
-        for(String goal:List.of(CHIP,"来五首R＆B吧","推荐给我５首 RnB 歌曲，不要播放","请帮我找五首节奏蓝调","能不能给我推荐 R&B 的五首歌？")){
+        for(String goal:List.of(CHIP,"来五首R＆B吧","推荐给我５首 RnB 歌曲，不要播放","请帮我找五首节奏蓝调","能不能给我推荐 R&B 的五首歌？",
+                "给我 5 首 R&B，先不自动播放","给我五首R&B，别加入队列","给我五首 R&B，不要播放，也不要收藏","给我五首 R&B，不要加入播放队列")){
             turn(goal);
             check("completed".equals(status)&&tools.equals(List.of(AgentTask.REC))&&music.limit==5&&music.style.equals("R&B")
                     &&AgentRuntime.nativeQueueChoice(goal)&&bodies.isEmpty(),goal);
             readOnly();
         }
+        turn("来一首R&B，先不自动播放");
+        check("completed".equals(status)&&music.limit==1&&!answer.contains("2. **"),"implicit play overrode explicit prohibition");
+        readOnly();
         turn("再给我两首爵士乐");
         check("completed".equals(status)&&music.limit==2&&music.style.equals("jazz")&&!answer.contains("3. **"),"overflow");
         turn("找三首 neo soul 风格的歌");
@@ -100,7 +104,7 @@ final class AgentRecommendation160 implements AgentRuntime.Listener {
         turn("给我21首摇滚");
         check(tools.isEmpty()&&"waiting_confirmation".equals(status)&&answer.contains("20"),"silent count degradation");
         for(String s:List.of("不要给我5首R&B","如果给我5首R&B怎么办","5首R&B是什么意思？","给我5首K-pop","给我5首摇滚和爵士",
-                "给我5首《R&B》","创建一个夜晚 R&B 歌单","播放五首R&B","给我5首R&B，然后收藏","给我第5首R&B","如何给我5首R&B")){
+                "给我5首《R&B》","创建一个夜晚 R&B 歌单","播放五首R&B","来一首R&B","给我5首R&B，然后收藏","给我第5首R&B","如何给我5首R&B")){
             check(new AgentTask(s).recommendation==null,"read only swallowed "+s);
         }
         for(String goal:List.of("给我 5 首 R&B，加入待播","给我 5 首 R&B，然后播放")){

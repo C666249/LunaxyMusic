@@ -23,7 +23,7 @@ final class AgentRecommendation {
             +"(?:给我|为我|帮我|来|推荐|推|找|挑|选|列出|列|一下){1,5}");
     private static final Pattern AMOUNT=Pattern.compile("([0-9]{1,4}|[一二两三四五六七八九十百]{1,5}|几)首");
     private static final Pattern END=Pattern.compile(
-            "(?:[,。;]?(?:但|只要推荐|只推荐)?(?:先)?(?:不要|别|不用|不|无需)(?:自动|直接)?(?:播放|放|收藏|加入队列|加到队列|切歌)){0,3}"
+            "(?:[,。;]?(?:但|也|只要推荐|只推荐)?(?:先)?(?:不要|别|不用|不|无需)(?:自动|直接)?(?:播放|放|收藏|(?:加入|加到)(?:播放)?队列|切歌)){0,3}"
             +"(?:就好|就行|吧|呗|可以吗|吗|呀|啦)?[!。?]?$");
     final String style;
     final int count;
@@ -59,7 +59,10 @@ final class AgentRecommendation {
         }
         // “来一首” on its own has existing playback semantics. Neither a
         // request for a specific title nor a mixed instruction may be collapsed.
-        if(!AgentEvidence.required(input).isEmpty())return null;
+        // Classify only the already validated request, without its strictly
+        // negative suffix: “先不自动播放” does not confer playback permission.
+        String suffix=s.substring(ask.end()+body.length());
+        if(!suffix.contains("放")&&!AgentEvidence.required(s.substring(0,ask.end())+body).isEmpty())return null;
         return new AgentRecommendation(style,count);
     }
     boolean direct(){return !style.isEmpty()||count>0;}
