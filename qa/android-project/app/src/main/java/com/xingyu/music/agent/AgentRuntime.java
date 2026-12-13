@@ -43,6 +43,10 @@ public final class AgentRuntime {
     private final JSONArray history = new JSONArray();
     private AgentSelection.Display displayed;
     private JSONArray lastFavoriteKeys;
+    // Not written to model history. A placement receipt is a read-only pointer,
+    // never a reusable write authorization or an ID reconstructed from prose.
+    private record Placement(String ref,int actual,long at){}
+    private Placement lastPlacement;
 
     /** A form exposes only labels. Native task, exact recording references, and queue snapshots
      * stay on the serial worker. Neither a model string nor an archived bubble is a button. */
@@ -318,7 +322,7 @@ public final class AgentRuntime {
         final String snapshot = visibleTurns == null ? "[]" : visibleTurns.toString();
         executor.submit(() -> {
             try {
-                displayed=null;lastFavoriteKeys=null;
+                displayed=null;lastFavoriteKeys=null;lastPlacement=null;
                 while (history.length() > 1) history.remove(1);
                 JSONArray rows = new JSONArray(snapshot);
                 int start = Math.max(0, rows.length() - 12);
@@ -354,6 +358,7 @@ public final class AgentRuntime {
         String clean=goal.trim();
         if(clean.equals("查看上次任务")||clean.equals("查看任务进度")||isResume(clean)
                 ||AgentPlaylistDraft.parse(clean)!=null||AgentRecommendation.parse(clean)!=null)return true;
+        if(AgentQueuePlacement.asksPosition(clean))return true;
         AgentSelection s=AgentSelection.parse(clean,null);
         return s!=null&&(s.byTitle||s.source==AgentSelection.Source.QUEUE&&(s.picker||s.titles.size()==1||s.routing()));
     }
@@ -416,13 +421,14 @@ public final class AgentRuntime {
         try {
             checkActive();
             if(workingProvider!=null&&!workingProvider.matches(provider)){
-                displayed=null;lastFavoriteKeys=null;
+                displayed=null;lastFavoriteKeys=null;lastPlacement=null;
                 while(history.length()>1)history.remove(1);
             }
             workingProvider=new ProviderStamp(provider);
             client.beginTurn(this::checkActive);
             task=new AgentTask(input,previous==null?displayed:null,previous!=null&&previous.getJSONObject("in_flight").has("favorites"));
             if(task.selection==null){displayed=null;lastFavoriteKeys=null;}
+            if(!task.queuePositionCheck)lastPlacement=null;
             tools.beginMusicTurn(input);
             if(previous!=null)task.resume(previous);
             if(task.hasUncertain()){
@@ -435,8 +441,11 @@ public final class AgentRuntime {
             localState.checkpoint(task.state);
             if(listener!=null)listener.onStatus("正在分析本轮目标");
             progress(task,listener);
+            if(task.awaiting&&task.state.has("reason")){
+                end(task,listener,task.state.getString("reason"));return;
+            }
             if(task.draft!=null){
-                if(previous!=null&&task.verified.contains(AgentPlaylistDraft.CREATE)){
+                if(previous!=null&&task.verified.contains(task.draft.targetStep())){
                     // No replay after process death. Read back the prior target
                     // by generation and ordered proof; never restore capabilities.
                     if(task.state.has("draft_proof")&&(!task.draft.themed||task.verified.contains(AgentPlaylistDraft.ADD))){
@@ -450,13 +459,23 @@ public final class AgentRuntime {
                     task.awaiting=true;task.state.put("resumable",false);
                     end(task,listener,"想创建什么主题的歌单？如果只要空歌单，请告诉我歌单名。");return;
                 }
-                if(provider.apiKey().trim().isEmpty()){
+                if(task.draft.discovery!=null||provider.apiKey().trim().isEmpty()){
                     // Same native read + explicit picker as a configured provider.
                     // No untrusted assistant text or implicit model approval.
                     if(task.draft.themed)prepareDraft(task,listener);
                     else commitDraft(task,listener);
                     return;
                 }
+            }
+            if(task.queuePositionCheck){
+                if(lastPlacement==null||System.nanoTime()-lastPlacement.at()>20L*60*1_000_000_000L){
+                    task.awaiting=true;
+                    end(task,listener,"本次对话没有可核对的近期排队回执。请告诉我是哪首歌，我没有移动或切换歌曲。");
+                    return;
+                }
+                JSONObject result=dispatch(task,AgentTask.QUEUE,"{}",listener,false);
+                task.displayed=null; // A position check is not a new numbered selection list.
+                end(task,listener,result.optString("position_check",nativeAnswer(task)));return;
             }
             if(task.recallOnly()||task.fixedMemoryWrite()){
                 memoryTurn(task,listener);return;
@@ -673,7 +692,7 @@ public final class AgentRuntime {
                 if(task.hasUncertain()){end(task,listener,nativeAnswer(task));return;}
             }
             if(task.draft!=null){
-                if(task.verified.contains(AgentPlaylistDraft.CREATE))commitDraft(task,listener);
+                if(task.verified.contains(task.draft.targetStep()))commitDraft(task,listener);
                 else if(task.state.has("reason")&&!task.draft.themed)end(task,listener,nativeAnswer(task));
                 else prepareDraft(task,listener);
                 return;
@@ -745,14 +764,17 @@ public final class AgentRuntime {
     private void prepareDraft(AgentTask task,Listener listener)throws Exception{
         AgentPlaylistDraft draft=task.draft;
         if(draft.themed){
+            // Bind existing-only targets before any expensive network reads;
+            // bind() rechecks the same object and generation after selection.
+            if(draft.discovery!=null)draft.preview(tools);
             // Native fallback and provider calls share the same capped read set.
             advance(task,listener,stage->AgentTask.LOOKUP_TRACK.equals(stage)?draft.next(stage):null);
             if(!draft.enough()){
                 task.markReadFailure();
-                task.state.put("reason",draft.insufficient());
+                if(draft.discovery==null||!task.state.has("reason"))task.state.put("reason",draft.insufficient());
                 end(task,listener,nativeAnswer(task));return;
             }
-            draft.preview(tools);
+            if(draft.discovery==null)draft.preview(tools);
         }
         offerChoice(new PendingChoice(task,draft.title(),draft.themed,draft.options(),null,null,null,workingGeneration),listener);
     }
@@ -840,7 +862,7 @@ public final class AgentRuntime {
                 }
                 if(pick.userChose())rows=pick.approvedRows();
                 else {
-                    String title=pick.titles.iterator().next();
+                    String title=pick.catalogQuery();
                     JSONObject found=dispatch(task,AgentTask.LOOKUP,new JSONObject().put("query",title).put("limit",15).toString(),listener,false);
                     if(!found.optBoolean("success")){end(task,listener,nativeAnswer(task));return;}
                     rows=found.getJSONArray("tracks");
@@ -1102,12 +1124,23 @@ public final class AgentRuntime {
                     result=tools.readDraftPlaylist(args.getString("playlist"),task.draft.boundName());
                 }else result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
-                if(task.recommendation!=null){
-                    if(AgentTask.REC.equals(name))tools.supplementStyle(result,task.recommendation.style,task.recommendation.limit());
+                if(task.queuePositionCheck&&AgentTask.QUEUE.equals(name)&&result.optBoolean("success"))
+                    result=tools.checkPlacement(result,lastPlacement.ref(),lastPlacement.actual());
+                if(("add_to_queue".equals(name)||"edit_play_queue".equals(name))
+                        &&result.optBoolean("success")&&result.optBoolean("verified")
+                        &&result.has("first_upcoming_number")&&result.has("placed_song_ref"))
+                    lastPlacement=new Placement(result.getString("placed_song_ref"),result.getInt("first_upcoming_number"),System.nanoTime());
+                AgentRecommendation source=task.draft!=null&&AgentTask.REC.equals(name)
+                        ?task.draft.discovery:task.recommendation;
+                if(source!=null){
                     checkActive();
-                    task.recommendation.observe(name,result,tools.avoidedArtist());
+                    if(task.draft!=null&&!result.optBoolean("success"))
+                        result=tools.recoverCategory(result,source.style);
+                    else if(AgentTask.REC.equals(name))tools.supplementStyle(result,source.style,source.limit());
+                    checkActive();
+                    source.observe(name,result,tools.avoidedArtist());
                 }
-                if(task.draft!=null)result=task.draft.verify(name,result,!task.verified.contains(AgentPlaylistDraft.CREATE));
+                if(task.draft!=null)result=task.draft.verify(name,result,!task.verified.contains(task.draft.targetStep()));
                 if(AgentPlaylistDraft.GET.equals(name)&&task.pendingPlaylistEdit()!=null
                         &&result.optBoolean("success")&&result.optBoolean("verified")){
                     // Both the approved order and the independent write-ahead

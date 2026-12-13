@@ -143,23 +143,27 @@ final class AgentSelection {
     // Resolve its object from the live queue first. Never execute a fragment of
     // a negative, explanatory or multi-goal utterance as a positive command.
     private static final Pattern PLACE_TITLE=Pattern.compile(
-            "^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)?《([^《》]{1,120})》(这首歌|这首|这首曲子)?"
-            +"(排|放|加|插|移|挪)(?:在|到|入|进|至)(?:接下来(?:(?:要|会|将|准备)?(?:播放|播|听|放))?|待播(?:队列|列表)?|下|播放队列|队列)?"
-            +"(?:的)?第(?:[0-9]{1,6}|[零〇一二两三四五六七八九十百千]{1,8})(?:首|个(?:位置)?|位(?:置)?|曲|项)(?:歌|歌曲)?"
-            +"(?:[,。;]?(?:(?:当前|现在)(?:这首|曲目|这首歌)(?:别动|不要动|不变|照常播放)|(?:别|不要|不用)切歌))?[。!]?$");
+            "^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)?(?:([^《》,。;:!?]{1,60})的)?《([^《》]{1,120})》(?:这首歌|这首|这首曲子)?"
+            +"(排|放|加|插|移|挪|移动|挪动)(?:在|到|入|进|至)([^,。;!?]{1,60}?)"
+            +"(?:[,。;]?(?:(?:当前|现在)(?:这首|曲目|这首歌)(?:别动|不要动|不变|照常播放)|(?:别|不要|不用)切歌))?"
+            +"(?:[,。;]?(?:操作后|完成后|放好后|然后|并)?(?:告诉我|告诉下我|告知我|核对一下|核对)(?:它|这首歌)?(?:实际|现在|最终)?(?:排在|排|是|在)?(?:待播|队列)?第几(?:位|首|个位置)?)?[。!]?$");
     private static AgentSelection namedPlacement(String raw){
         Matcher name=PLACE_TITLE.matcher(raw);
-        if(!name.matches())return null;
+        if(!name.matches()||!AgentQueuePlacement.singleDestination(name.group(4)))return null;
+        String artist=name.group(1);
+        if(artist!=null&&any(artist,"不","别","举例","假设","假如","怎么","如何","为什么","禁止","取消","如果","是否","仅","只想"))return null;
         AgentQueuePlacement.Intent position;
         try{position=AgentQueuePlacement.interpret(raw,java.util.Collections.emptyList());}
         catch(IllegalArgumentException invalid){return ask("请核对待播序号，未更改队列。");}
         if(position.kind!=AgentQueuePlacement.Kind.UPCOMING&&position.kind!=AgentQueuePlacement.Kind.FINAL)
             return ask("需要确认是从当前曲目往后数，还是从队列第一首开始数。");
         AgentSelection pick=new AgentSelection(Operation.PLACE,Source.RESULTS,0,1,null,"");
-        pick.byTitle=true;pick.titles.add(name.group(1));
-        pick.existingOnly="移".equals(name.group(3))||"挪".equals(name.group(3));
+        pick.byTitle=true;pick.titles.add(name.group(2));
+        if(artist!=null)pick.artistHint=artist;
+        pick.existingOnly=name.group(3).startsWith("移")||name.group(3).startsWith("挪");
         return pick;
     }
+    String catalogQuery(){return (artistHint.isEmpty()?"":artistHint+" ")+titles.iterator().next();}
     boolean containsTitle(JSONArray rows)throws Exception{
         if(!byTitle||rows==null)return false;
         for(int i=0;i<rows.length();i++)if(matches(titles.iterator().next(),rows.getJSONObject(i)))return true;

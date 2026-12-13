@@ -72,11 +72,26 @@ public final class AgentToolRegistry {
     /** Scope restricted to a host-bound, incomplete style read. Do not promote
      * playlist membership to a per-recording tag or expose playlist edits. */
     void supplementStyle(JSONObject read,String style,int limit)throws Exception{
-        String category=com.xingyu.music.data.MusicStyleEvidence.catalogCategory(style);
         JSONArray rows=read.optJSONArray("tracks");
-        if(category.isEmpty()||rows==null||rows.length()>=limit||!read.optBoolean("verified")
-                ||!read.optBoolean("success")||!"daily".equals(read.optString("mode"))
-                ||!style.equals(read.optString("style_requested"))||!currentChoiceGuard().getAsBoolean())return;
+        if(rows==null||rows.length()>=limit||!read.optBoolean("verified")||!read.optBoolean("success")
+                ||!"daily".equals(read.optString("mode"))||!style.equals(read.optString("style_requested")))return;
+        appendCategory(read,style,rows);
+    }
+
+    /** If the first discovery port throws, a constrained picker can still use
+     * the independent category source. Never mark a failed primary as verified
+     * or retry a denied operation. Only actual alternative rows count. */
+    JSONObject recoverCategory(JSONObject failure,String style)throws Exception{
+        if(failure.optBoolean("success")||failure.has("status"))return failure;
+        JSONArray rows=new JSONArray();
+        JSONObject alternative=new JSONObject().put("primary_unavailable",true)
+                .put("mode","daily").put("style_requested",style).put("tracks",rows);
+        appendCategory(alternative,style,rows);
+        return rows.length()==0?failure:alternative.put("verified",true).put("success",true);
+    }
+    private void appendCategory(JSONObject read,String style,JSONArray rows)throws Exception{
+        String category=com.xingyu.music.data.MusicStyleEvidence.catalogCategory(style);
+        if(category.isEmpty()||!currentChoiceGuard().getAsBoolean())return;
         AgentEnvironment.CategoryTracks extra;
         try{extra=env.agentCategoryRecommendations(style);}
         catch(InterruptedException cancelled){throw cancelled;}
@@ -876,9 +891,22 @@ public final class AgentToolRegistry {
         JSONObject result=journal.commit(p);
         if(!result.optBoolean("verified",false))return result;
         if(p.list==null){
-            List<String> expected=queueKeys(p.after);
             List<Song> after=env.agentQueueSnapshot();
-            if(!expected.equals(queueKeys(after)))return fail("提交后队列再次变化，请先重新核实").put("status","unconfirmed");
+            if(!sameRecordings(p.after,after))return fail("提交后队列再次变化，请先重新核实").put("status","unconfirmed");
+            if(p.requiredPlayMode>=0&&!p.selected.isEmpty()){
+                // Independently measure the gap from the live player after commit.
+                // A matching queue digest alone is insufficient if the cursor moved.
+                JSONObject live=env.agentPlaybackState();
+                int cursor=live.optInt("queue_index",-1);
+                int first=AgentUndoJournal.indexOf(after,p.selected.get(0).key());
+                if(!cursorMatches(live,after)||cursor!=p.active||live.optInt("play_mode",0)!=p.requiredPlayMode
+                        ||first-cursor!=p.receipt.optInt("requested_upcoming_number",-1))
+                    return fail("提交后播放位置或待播顺序已变化，未能核验原目标。不会重复添加。").put("status","unconfirmed");
+                result.put("first_upcoming_number",first-cursor).put("first_track_number",first+1)
+                        .put("current_track_number",cursor+1).put("last_track_number",first+p.selected.size());
+            }
+            if(p.selected.size()==1&&result.has("first_upcoming_number"))
+                result.put("placed_song_ref",songWithRef(p.selected.get(0)).getString("song_ref"));
             lastQueueRecordings=new ArrayList<>(after);lastReadCursor=p.active;
             result.put("queue",songsWithRefs(after,100));
         }else{
@@ -946,6 +974,33 @@ public final class AgentToolRegistry {
         return ok().put("verified",true).put("source","local_favorites").put("requested",selected.size())
                 .put("added_count",added.size()).put("existing_count",selected.size()-added.size())
                 .put("tracks",songsWithRefs(selected,20));
+    }
+
+    private static boolean cursorMatches(JSONObject playback,List<Song> rows){
+        int cursor=playback.optInt("queue_index",-1);
+        JSONObject active=playback.optJSONObject("song");
+        return playback.optBoolean("connected")&&cursor>=0&&cursor<rows.size()
+                &&active!=null&&rows.get(cursor).key().equals(active.optString("key"))
+                &&playback.optInt("queue_size",rows.size())==rows.size();
+    }
+
+    /** Use the complete fresh queue, not the first 100 rows shown to a provider. */
+    JSONObject checkPlacement(JSONObject read,String ref,int previous)throws Exception{
+        Song chosen=songRefs.get(ref);
+        if(chosen==null)return fail("无法确认旧回执中的录音，未改动队列。");
+        if(lastQueueRecordings==null||!cursorMatches(read.getJSONObject("playback"),lastQueueRecordings)
+                ||lastReadMode!=0||!sameRecordings(lastQueueRecordings,env.agentQueueSnapshot()))
+            return fail("当前播放位置或顺序不稳定，无法核验待播位置。没有修改队列。");
+        int index;
+        try{index=AgentUndoJournal.indexOf(lastQueueRecordings,chosen.key());}
+        catch(IllegalArgumentException duplicate){return fail("原歌曲在队列中出现多次，无法确认是哪一首。没有修改队列。");}
+        if(index<0)return fail("刚才那首歌已不在当前队列，未重新添加。");
+        if(!sameRecording(chosen,lastQueueRecordings.get(index)))return fail("队列中的同名歌曲已不是原录音，未改动队列。");
+        int now=index-lastReadCursor;
+        String actual=now==0?"当前曲目":now<0?"在当前曲目之前":"待播第 "+now+" 首"+(now==1?"（下一首）":"");
+        String reply="刚才核验的是待播第 "+previous+" 首。刚重新读取队列，《"+lastQueueRecordings.get(index).title
+                +"》现在是队列第 "+(index+1)+" 首，"+actual+"。"+(now!=previous?"位置与上次回执不同。":"")+"这次只核对，没有移动或切歌。";
+        return read.put("position_check",reply);
     }
 
     private JSONObject readQueue() throws Exception {
@@ -1055,7 +1110,21 @@ public final class AgentToolRegistry {
             String action=args.optString("action","").toLowerCase(Locale.ROOT).trim();
             if(cursor<0||cursor>=before.size())throw new IllegalArgumentException("无法核实正在播放的歌曲");
             if("remove".equals(action))p.remove(args.optInt("index",-1));
-            else if("move".equals(action))p.move(args.optInt("from",-1),args.optInt("to",-1));
+            else if("move".equals(action)){
+                int from=args.optInt("from",-1),to=args.optInt("to",-1);
+                AgentQueuePlacement.Intent goal=AgentQueuePlacement.interpret(musicGoal,titles(before));
+                if(goal.kind==AgentQueuePlacement.Kind.UPCOMING){
+                    // Do not let generic move(from,to) bypass the requested relative
+                    // coordinate or replace an unidentified source with a guess.
+                    int source=AgentQueuePlacement.sourceNumber(musicGoal);
+                    if(source<=0||source!=from+1||source>before.size())
+                        throw new IllegalArgumentException("请明确要移动的队列序号或歌曲，未修改队列");
+                    bindUpcoming(p,playback,before,cursor,goal.number);
+                    p.place(java.util.Collections.singletonList(before.get(from)),0,goal.number);
+                    int first=AgentUndoJournal.indexOf(p.after,before.get(from).key());
+                    if(first-p.active!=goal.number)throw new IllegalArgumentException("移动位置不符，未改动队列");
+                }else p.move(from,to);
+            }
             else throw new IllegalArgumentException("action 仅支持 remove / move / play_at");
             p.receipt.put("action",action).put("removed_count",p.before.size()-p.after.size());
             return p;
@@ -1160,11 +1229,11 @@ public final class AgentToolRegistry {
                 }
             }
         }
-        if(upcoming>0){
-            if(lastQueueRecordings!=null&&lastReadCursor!=cursor)throw new IllegalArgumentException("正在播放的曲目已变化，请先重读队列再按待播位置插入");
-            int mode=playback.optInt("play_mode",0);
-            if(mode!=0)throw new IllegalArgumentException(mode==1?"当前是随机播放，待播顺序不固定；未更改队列或模式。可先切到顺序播放，或指定列表绝对位置。":"当前是单曲循环，无法保证待播顺序；未更改队列或模式。可先切到顺序播放，或指定列表绝对位置。");
-            p.requiredPlayMode=mode;
+        if(upcoming>0)bindUpcoming(p,playback,before,cursor,upcoming);
+        for(Song track:selected){
+            int old=AgentUndoJournal.indexOf(before,track.key());
+            if(old>=0&&!sameRecording(before.get(old),track))
+                throw new IllegalArgumentException("队列里有同名但来源不同的录音，请先确认，不会替换或重复添加");
         }
         if(finalNumber>0){
             java.util.Set<String> moving=new java.util.HashSet<>(queueKeys(selected));
@@ -1186,6 +1255,15 @@ public final class AgentToolRegistry {
             .put("placed_count",selected.size());
         if(first>p.active)p.receipt.put("first_upcoming_number",first-p.active);
         return p;
+    }
+
+    private void bindUpcoming(AgentUndoJournal.Plan p,JSONObject playback,List<Song> before,int cursor,int upcoming)throws Exception{
+        if(lastQueueRecordings!=null&&lastReadCursor!=cursor)throw new IllegalArgumentException("正在播放的曲目已变化，请先重读队列再按待播位置插入");
+        int mode=playback.optInt("play_mode",0);
+        if(mode!=0)throw new IllegalArgumentException(mode==1?"当前是随机播放，待播顺序不固定；未更改队列或模式。可先切到顺序播放，或指定列表绝对位置。":"当前是单曲循环，无法保证待播顺序；未更改队列或模式。可先切到顺序播放，或指定列表绝对位置。");
+        if(!cursorMatches(playback,before))throw new IllegalArgumentException("未核对到当前歌曲，未改动队列");
+        p.requiredPlayMode=mode;
+        p.receipt.put("requested_upcoming_number",upcoming);
     }
 
     private AgentUndoJournal.Plan preparePlaylist(String tool,JSONObject args) throws Exception {

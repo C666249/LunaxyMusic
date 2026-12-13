@@ -31,7 +31,8 @@ import org.json.JSONObject;
  * no provider credentials, no live catalog, no edits to user data or release code. */
 public final class V154ChoiceInstrumentation extends Instrumentation {
     MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices,verifyReportedLanguage,verifyShortQueue;
-    boolean verifyPlaylist, recommendationsOnly;
+    boolean verifyPlaylist, recommendationsOnly, reported161Only;
+    volatile boolean queue161, playlist161;
     volatile boolean recommendationsRun;
     volatile int recommendationReads;
     volatile boolean playlistRun;
@@ -39,7 +40,7 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));reported161Only=args!=null&&"1".equals(args.getString("v161_reported"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -72,6 +73,8 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                         default:throw new AssertionError("Unexpected port in read-only recommendation: "+m.getName());
                     }
                 }
+                if(queue161&&"agentSearchCatalog".equals(m.getName()))
+                    return List.of(new Song("wy","qa-161-sunny","晴天","周杰伦","合成曲库","",123000));
                 if(playlistRun){
                     // No live network. Real Android preferences and production
                     // MainActivity dispatch, create, add and read-back instead
@@ -79,11 +82,17 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                     switch(m.getName()){
                     case "agentSearchCatalog":{
                         catalogSearches++;
-                        if(!"夜晚 R&B".equals(args[0]))throw new IllegalStateException("theme replaced");
+                        if(!playlist161&&!"夜晚 R&B".equals(args[0]))throw new IllegalStateException("theme replaced");
                         return List.of(new Song("wy","qa-158-a","星影","测试甲","曲库样本","",113000),
                             new Song("wy","qa-158-b","夜色","测试乙","曲库样本","",142000),
                             new Song("wy","qa-158-c","微光","测试丙","曲库样本","",127000));
                     }
+                    case "agentRecommendations":
+                        if(!playlist161||!"daily".equals(args[0])||!Integer.valueOf(5).equals(args[1])
+                                ||!"R&B".equals(args[2]))throw new AssertionError("Unbound playlist recommendation");
+                        recommendationReads++;
+                        return List.of(recommendation("a","源头回声"),recommendation("b","蓝色地平线"),recommendation("c","夜间留声机"));
+                    case "agentCategoryRecommendations":return null; // tested separately with tagged fixture rows
                     case "agentPlaylists":return main.agentPlaylists();
                     case "agentRunMusicEdit":main.agentRunMusicEdit((Runnable)args[0]);return null;
                     case "agentCreatePlaylist":newPlaylistWrites++;return main.agentCreatePlaylist((String)args[0]);
@@ -123,6 +132,10 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 panel=(AgentPanel)read(main,"agentPanel");original=(AgentRuntime)read(main,"agentRuntime");
                 AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
                 test=new AgentRuntime(c,config,new AgentToolRegistry(c,env));field(main,"agentRuntime").set(main,test);return null;});
+            if(reported161Only){
+                verifyReported161();
+                result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(recommendationsOnly){
                 verifyRecommendationChip();
                 result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
@@ -343,6 +356,84 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
         check(true,"recommendation did not alter playback or library");
         screenshot("v160-rnb-after-analysis.png");
     }
+    private void verifyReported161()throws Exception{
+        final Song active=queue.get(0);
+        queue161=true;
+        ask("把周杰伦的《晴天》放到当前歌曲之后的第 3 个待播位置。别切歌，操作后告诉我它实际排第几。");
+        waitForDone();
+        waitUntil(()->read(panel,"revealingAnswer")==null&&read(panel,"activeTrace")==null);
+        ui(()->{
+            check(queueWrites==1&&queue.size()==4&&queue.get(cursor)==active
+                &&"qa-161-sunny".equals(queue.get(cursor+3).sourceId),"reported queue wording places exact song third without cutting playback");
+            StringBuilder rendered=new StringBuilder();
+            appendText((View)read(panel,"messages"),rendered);
+            check(rendered.toString().replaceAll("\\s+","").contains("距当前曲目3首"),"receipt names actual offset three: "+rendered);
+            return null;
+        });
+        check("done".equals(persistedTask().optString("phase")),"actual queue goal was completed only on verified offset");
+        screenshot("v161-queue-offset.png");
+        ask("不是后三个吗，怎么变成下一首了");
+        waitForDone();
+        waitUntil(()->read(panel,"revealingAnswer")==null&&read(panel,"activeTrace")==null);
+        ui(()->{
+            check(queueWrites==1&&queue.get(cursor)==active&&"qa-161-sunny".equals(queue.get(cursor+3).sourceId),
+                "reported contextual follow-up rechecks and does not write");
+            StringBuilder rendered=new StringBuilder();
+            appendText((View)read(panel,"messages"),rendered);
+            check(!rendered.toString().contains("没有取得这项操作的授权")
+                &&rendered.toString().replaceAll("\\s+","").contains("待播第3首"),
+                "reported follow-up reads third upcoming without generic denial: "+rendered);
+            return null;
+        });
+        queue161=false;
+
+        ImportedPlaylist existing=ui(()->{
+            main.agentCreatePlaylist("夜晚 R&B");
+            ImportedPlaylist p=freshLists().stream().filter(l->"夜晚 R&B".equals(l.name)).findFirst().orElseThrow();
+            main.agentAddSongsToPlaylist(p.id,List.of(recommendation("seed","原有歌曲")));
+            return freshLists().stream().filter(l->p.id.equals(l.id)).findFirst().orElseThrow();
+        });
+        final List<String> before=songKeys(queue);
+        waitUntil(()->main.agentPlaybackState().optBoolean("connected"));
+        final JSONObject playbackBefore=main.agentPlaybackState();
+        playlistRun=true;playlist161=true;
+        ask("推荐几首适合夜晚听的 R&B，让我点选。选完后，把选中的歌加到「夜晚 R&B」歌单。如果已有同名歌单，就用已有的，不要重复创建，也不要播放。");
+        waitForSettledChoice();
+        check(newPlaylistWrites==0&&newSongWrites==0&&freshLists().size()==1&&recommendationReads==1
+                &&existing.toJson().toString().equals(freshLists().get(0).toJson().toString()),
+            "reported recommendation opens native picker before any write");
+        ui(()->{
+            View card=(View)read(panel,"choicePanel");
+            check(options(card).getCount()>=2&&!imeOpen(),"reported native picker has real fixture options and no keyboard");
+            return null;
+        });
+        int targetOption=ui(()->{
+            ListView rows=options((View)read(panel,"choicePanel"));
+            for(int i=0;i<rows.getCount();i++)
+                if(String.valueOf(rows.getItemAtPosition(i)).contains("源头回声"))return i;
+            throw new AssertionError("Fixture recording missing from rendered picker");
+        });
+        pickOption(targetOption);
+        check(newSongWrites==0&&newPlaylistWrites==0,"reported picker selection alone does not write");
+        screenshot("v161-playlist-picker.png");
+        click("确认选择");waitForDone();
+        List<ImportedPlaylist> result=freshLists();
+        if(!(result.size()==1&&existing.id.equals(result.get(0).id)&&newPlaylistWrites==0&&newSongWrites==1
+            &&result.get(0).songs.size()==2&&songKeys(result.get(0).songs).containsAll(songKeys(existing.songs))
+            &&result.get(0).songs.stream().anyMatch(s->"qa-rnb-a".equals(s.sourceId))))
+            throw new AssertionError("Wrong verified playlist state after selecting named row: "+result.stream()
+                .map(l->l.name+" "+l.id+" "+l.songs.stream().map(s->s.sourceId).toList()).toList()
+                +"; create="+newPlaylistWrites+" add="+newSongWrites+" task="+persistedTask());
+        check(true,"reported choice writes exact existing list and preserves old songs");
+        check("done".equals(persistedTask().optString("phase")),"actual playlist goal completed after persisted readback");
+        JSONObject playbackAfter=main.agentPlaybackState();
+        check(queueWrites==1&&before.equals(songKeys(queue))&&queue.get(cursor)==active
+              &&playbackBefore.optBoolean("playing")==playbackAfter.optBoolean("playing")
+              &&playbackBefore.optString("song").equals(playbackAfter.optString("song")),
+            "reported playlist request does not change playback or queue");
+        screenshot("v161-playlist-done.png");
+    }
+
     private static final String CHIP="创建一个夜晚 R&B 歌单";
     private void tapPlaylistChip()throws Exception{
         waitUntil(()->read(panel,"activeTrace")==null&&read(panel,"retiringChoicePanel")==null
