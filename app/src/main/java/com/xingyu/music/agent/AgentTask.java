@@ -40,7 +40,7 @@ final class AgentTask {
     private final JSONArray events=new JSONArray();
     private final Set<String> availableRefs=new LinkedHashSet<>(), candidates=new LinkedHashSet<>();
     private final Set<String> knownQueue=new LinkedHashSet<>();
-    boolean awaiting, rejected, failed;
+    boolean awaiting, rejected, failed, resumed;
     private boolean hasExplicitFollowUp;
     private String sourceRef;
     private final int desiredCount;
@@ -49,18 +49,22 @@ final class AgentTask {
     AgentTask(String input) throws Exception {this(input,null,false);}
     AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites) throws Exception {
         queuePositionCheck=!reconcileFavorites&&AgentQueuePlacement.asksPosition(input);
-        selection=queuePositionCheck?null:reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
+        AgentPlaylistDraft parsed=queuePositionCheck||reconcileFavorites?null:AgentPlaylistDraft.parse(input);
+        // A grounded composite carries a style, explicit picker and independent
+        // timer. Do not drop any of those slots by routing it as an ordinal.
+        selection=queuePositionCheck||parsed!=null&&parsed.timed()?null:
+                reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
-        draft=selection==null?AgentPlaylistDraft.parse(input):null;
+        draft=selection==null?parsed:null;
         recommendation=selection==null&&draft==null?AgentRecommendation.parse(input):null;
         this.desiredCount=number(input,"([0-9]{1,3}|[一二三四五六七八九十两])\\s*首(?:类似|相似|推荐|新歌|没听过|未听过)");
-        this.requestedMinutes=minutes(java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC)
+        this.requestedMinutes=draft!=null&&draft.timed()?draft.timerMinutes:minutes(java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC)
                 .replaceAll("[《「“][^》」”]*[》」”]",""));
         state=new JSONObject().put("id",UUID.randomUUID().toString()).put("goal",input)
                 .put("phase","running").put("steps",steps).put("dependencies",edges)
                 .put("receipts",events).put("calls",0).put("in_flight",new JSONObject());
         if(draft!=null){
-            if(draft.name.isEmpty()){awaiting=true;need("确认歌单名");}
+            if(draft.name.isEmpty()&&!draft.unnamed()){awaiting=true;need("确认歌单名");}
             else {
                 if(draft.themed){
                     need(LOOKUP_TRACK);enable(REC);
@@ -74,6 +78,10 @@ final class AgentTask {
                     enable(AgentPlaylistDraft.ADD);
                 }
                 need(AgentPlaylistDraft.CHECK,draft.targetStep(),AgentPlaylistDraft.ADD);
+                if(draft.timed()){
+                    need("timer",AgentPlaylistDraft.CHECK);
+                    enable(TIMER);
+                }
             }
         }else if(recommendation!=null){
             need(DISCOVER);
@@ -107,7 +115,7 @@ final class AgentTask {
     }
     private static final Pattern DURATION=Pattern.compile(
             "(?<![0-9零〇一二三四五六七八九十百千两])([0-9]{1,3}|[零〇一二两三四五六七八九十百]{1,6})\\s*(个半小时|个?小时|分钟)");
-    private static int minutes(String s){
+    static int minutes(String s){
         if(any(s,"取消定时","取消睡眠","取消原定时","关闭定时器"))return 0;
         Matcher duration=DURATION.matcher(s);
         int h=-1,m=-1;
@@ -323,19 +331,24 @@ final class AgentTask {
         if(!ready(k)||!inPlan(k))return false;
         if(!AgentToolRegistry.isMutation(name,args))return true;
         if(!required.contains(k)||verified.contains(k)||state.optJSONObject("in_flight").has(k))return false;
-        if(draft!=null)return !draft.themed||draft.approved();
+        if(draft!=null){
+            if(TIMER.equals(name))return draft.timed()&&verified.contains(AgentPlaylistDraft.CHECK)&&state.has("draft_proof");
+            return !draft.themed||draft.approved();
+        }
         if(selection!=null)return TIMER.equals(name)?selection.withTimer:selection.accepts(name,args);
         if(!AgentEvidence.permits(name,args.optString("action",""),goal))return false;
         return true;
     }
     String checkTarget(String name,JSONObject args) {
-        if(draft!=null)return draft.validate(name,args);
-        if(recommendation!=null)return recommendation.validate(name,args);
         if(name.equals(TIMER)){
+            if(!(args.opt("minutes") instanceof Number amount)||amount.doubleValue()!=requestedMinutes)
+                return "定时参数与本轮请求不一致";
             if(requestedMinutes<0||requestedMinutes>720||requestedMinutes==0&&!any(goal,"取消定时","取消睡眠","取消原定时","关闭定时器")
                     ||args.optInt("minutes",-1)!=requestedMinutes)
                 return "请核对定时分钟数，不能扩大或替换原指令";
         }
+        if(draft!=null)return draft.validate(name,args);
+        if(recommendation!=null)return recommendation.validate(name,args);
         if(name.equals("set_listening_mode") && !("immersive".equals(args.optString("mode"))==goal.contains("沉浸")))return "听歌模式与目标不一致";
         if(selection==null&&(name.equals("add_songs_to_playlist")||name.equals("remove_songs_from_playlist")||name.equals("reorder_playlist"))){
             JSONArray refs=args.optJSONArray(name.equals("reorder_playlist")?"ordered_song_refs":"song_refs");
@@ -519,6 +532,14 @@ final class AgentTask {
         events.put(event);while(events.length()>80)events.remove(0);
         state.put("calls",state.optInt("calls")+1).put("phase","running");
         if(blocked){rejected=true;return;}
+        if(confirmed&&TIMER.equals(name)&&draft!=null&&draft.timed()){
+            // A crash can leave the verified setter receipt durable but the
+            // terminal checkpoint missing. A countdown is volatile: retain its
+            // original deadline, not permission to start a fresh countdown.
+            JSONObject proof=state.getJSONObject("in_flight").getJSONObject(k);
+            if(result.has("deadline_at"))proof.getJSONObject("expected").put("deadline_at",result.getLong("deadline_at"));
+            state.put("timer_proof",proof);
+        }
         if(write&&(confirmed||notExecuted)||audit&&confirmed)state.getJSONObject("in_flight").remove(k);
         if(!confirmed){awaiting|="waiting_confirmation".equals(status);rejected|=notExecuted;failed|=!notExecuted;}
         if(required.contains(k)&&!verified.contains(k)){
@@ -562,8 +583,13 @@ final class AgentTask {
     }
     void resume(JSONObject prior)throws Exception{
         if(!goal.equals(prior.getString("goal"))||prior.optString("id","").isEmpty())throw new IllegalStateException("无法读取任务断点");
+        resumed=true;
         state.put("id",prior.getString("id")).put("in_flight",prior.getJSONObject("in_flight"))
                 .put("calls",prior.optInt("calls",0));
+        if(draft!=null&&draft.timed()&&!prior.getJSONObject("steps").has("timer")){
+            state.put("resumable",false);
+            throw new IllegalStateException("原任务没有定时步骤，已停止恢复。请重新选择歌曲与时间。");
+        }
         if(draft!=null&&prior.has("draft_proof"))state.put("draft_proof",prior.getJSONObject("draft_proof"));
         JSONArray old=prior.getJSONArray("receipts");
         for(int i=0;i<old.length();i++){
@@ -573,6 +599,21 @@ final class AgentTask {
             boolean bound=AgentPlaylistDraft.BIND.equals(k)&&state.has("draft_proof")&&event.optBoolean("reused");
             if((writeStep(k)||bound)&&required.contains(k)&&!event.optBoolean("ignored",true)&&event.optBoolean("success",false)
                     &&event.optBoolean("verified",false)&&"verified".equals(event.optString("state"))){
+                if(draft!=null&&draft.timed()&&"timer".equals(k)){
+                    // Use the same read-only barrier as a lost acknowledgement.
+                    // Old verification cannot stand in for live PlaybackService.
+                    JSONObject open=state.getJSONObject("in_flight");
+                    if(!open.has(k)){
+                        JSONObject proof=prior.optJSONObject("timer_proof");
+                        if(proof==null||!TIMER.equals(proof.optString("name"))||
+                                proof.getJSONObject("expected").optInt("minutes",-1)!=requestedMinutes){
+                            state.put("resumable",false);
+                            throw new IllegalStateException("原定时凭据不符，未重复设置。");
+                        }
+                        open.put(k,proof);
+                    }
+                    continue;
+                }
                 verified.add(k);steps.getJSONObject(k).put("state","verified").put("tool",event.optString("name"));
                 receipts.add(event.optBoolean("reused")?"保留已核验的原歌单，未重复创建":
                         "保留上次已核验的"+label(k)+"，未重复写入");

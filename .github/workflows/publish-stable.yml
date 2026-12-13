@@ -45,6 +45,8 @@ jobs:
           python3 tests/V144AgentEvidenceTest.py
           python3 tests/AgentQueueIntentAndPositionTest.py
           python3 tests/V158PlaylistCreationTest.py
+          python3 tests/V162TasteTest.py
+          python3 tests/V152AgentRuntimeTest.py
           python3 tests/V145RangeApkDownloadTest.py
       - name: Build unsigned APK
         run: |

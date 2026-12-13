@@ -31,7 +31,7 @@ final class AgentRecommendation {
     private final Set<String> identities=new HashSet<>(), refs=new HashSet<>();
     private int matched, tagged;
     private String category="";
-    private boolean read, lookedUp;
+    private boolean read, lookedUp, muted;
 
     private AgentRecommendation(String style,int count){this.style=style;this.count=count;}
 
@@ -71,7 +71,7 @@ final class AgentRecommendation {
     int limit(){return count>0?count:5;}
     boolean enough(){return matched>0&&(count==0||matched>=count);}
     boolean hasRows(){return rows.length()>0;}
-    boolean needsCatalog(){return read&&!lookedUp&&!style.isEmpty()&&!enough();}
+    boolean needsCatalog(){return read&&!muted&&!lookedUp&&!style.isEmpty()&&!enough();}
     AgentSelection.Display display(){return new AgentSelection.Display(AgentSelection.Source.RESULTS,rows);}
 
     AgentGoalLoop.Call next(String stage)throws Exception{
@@ -100,6 +100,7 @@ final class AgentRecommendation {
         boolean primary=AgentTask.REC.equals(name);
         if(primary)read=true;else lookedUp=true;
         if(!result.optBoolean("success")||!result.optBoolean("verified"))return;
+        if(primary&&result.optBoolean("feedback_excluded_category"))muted=true;
         JSONArray candidates=result.optJSONArray("tracks");
         JSONArray accepted=new JSONArray();
         if(candidates!=null)for(int i=0;i<candidates.length()&&rows.length()<limit();i++){
@@ -128,6 +129,7 @@ final class AgentRecommendation {
     }
 
     String render(){
+        if(muted)return "你的推荐偏好正在避开 "+style+"。可在「管理偏好」里调整后再试。";
         String label=style.isEmpty()?"推荐":style;
         StringBuilder out=new StringBuilder();
         if(enough())out.append(label).append(" · ").append(matched).append(" 首");

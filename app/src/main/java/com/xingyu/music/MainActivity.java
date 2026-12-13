@@ -2127,6 +2127,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         agentPanel.setWindowInsets(systemTopInset, systemBottomInset);
         agentPanel.setCallbacks(new AgentPanel.Callbacks() {
             @Override public void onSend(String text) { sendAgentMessage(text); }
+            @Override public com.xingyu.music.agent.AgentTasteFeedback feedback(){
+                return agentRuntime==null?null:agentRuntime.feedback();
+            }
             @Override public void onVoice() {
                 if (agentVoiceListening || agentSpeechSession != null) stopAgentVoiceInput();
                 else startAgentVoiceInput();
@@ -2327,6 +2330,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         final String[] pendingConsentTool = {""};
         AgentRuntime.Listener listener=new AgentRuntime.Listener() {
             private String outcome = "";
+            private com.xingyu.music.agent.AgentTasteFeedback.Offer feedbackOffer;
+            @Override public void onRecommendations(com.xingyu.music.agent.AgentTasteFeedback.Offer offer){
+                feedbackOffer=offer;
+            }
             private boolean currentConversation() { return turnConversationId.equals(activeAgentConversationId); }
             @Override public void onChoice(AgentRuntime.ChoiceForm next){main.post(()->{
                 if(agentPanel!=null&&turnConversationId.equals(activeAgentConversationId)&&agentRuntime.ownsChoice(next)){
@@ -2370,6 +2377,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 updateAgentConversationList();
                 if (agentPanel != null && turnConversationId.equals(activeAgentConversationId)) {
                     agentPanel.appendAssistant(text);
+                    if(feedbackOffer!=null)agentPanel.showFeedback(feedbackOffer);
                     if (!pendingConsentTool[0].isEmpty()) agentPanel.markPermissionPromptReady();
                     agentPanel.setIdleStatus(agentIdleLabel(outcome));
                 }

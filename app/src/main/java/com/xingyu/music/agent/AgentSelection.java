@@ -52,6 +52,7 @@ final class AgentSelection {
     final Set<String> titles=new LinkedHashSet<>();
     boolean picker, multiple, freshRecommendations, withTimer, byTitle, titleFromQueue, existingOnly;
     int exactPickCount;
+    boolean catalogBatch;
     private String playlist="",artistHint="";
     boolean routing(){return op==Operation.PLACE||op==Operation.TO_PLAYLIST;}
     JSONArray approvedRows(){return choiceSnapshot;}
@@ -139,6 +140,68 @@ final class AgentSelection {
         return pick;
     }
 
+    // Native command for an exact set of quoted titles or a reference to the
+    // last *rendered* catalog. The destination is deliberately not a source.
+    // Other language still goes through tool reasoning and the same preflight.
+    private static final Pattern ANCHORED=Pattern.compile(
+            "^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)(.{1,500}?)(?:按(?:照)?(?:原|这个|当前)?顺序|依次)?"
+            +"(?:插在|插到|插入|加在|加到|加入|放在|放到|排到|排在|接在|移动到|移到|挪到)"
+            +"(?:当前)?(?:播放)?(?:队列(?:中|里)?的?)?(?:[^《》,。;!?]{1,40}的)?《[^《》]{1,120}》(?:的)?(?:后面|后边|之后|后|前面|前边|之前|前)"
+            +"(?:[,。;]?(?:别切歌|不要切歌|不切歌|不要播放|不播放|别播放|给我预览|先预览|让我调序)){0,2}[。!]?$");
+    private static final Pattern RECENT_BATCH=Pattern.compile(
+            "^(?:(?:刚才|刚刚|刚|上面|上一轮)?(?:推荐(?:结果)?|搜到|搜索结果|列出)?的?)?(前|这|那)([0-9]{1,3}|[一二两三四五六七八九十]{1,3}|几)首(?:歌曲|歌|曲子)?$");
+    private static final Pattern NAMED_BATCH=Pattern.compile(
+            "^(?:(?:当前)?(?:播放)?队列(?:里|中)?的?)?《[^《》]{1,120}》(?:[、,和与]?《[^《》]{1,120}》){0,19}$");
+    private static AgentSelection anchored(String raw,Display prior){
+        if(!raw.contains("《"))return null;
+        Matcher request=ANCHORED.matcher(raw);
+        if(!request.matches())return null;
+        String masked=AgentEvidence.intentText(raw);
+        if(any(masked,"不想","不要插","别插","不许","取消","怎么","如果","假如","举例","可否","是否","禁止"))return null;
+        String from=request.group(1);
+        Matcher recent=RECENT_BATCH.matcher(from);
+        boolean move=any(masked,"挪到","移动到","移到");
+        if(recent.matches()){
+            if(prior==null||prior.source!=Source.RESULTS||!prior.fresh())
+                return ask("没有可核对的近期推荐或搜索结果，请先查看歌曲。");
+            if(move)return ask("要移动已有歌曲，请指定队列里的曲名，不会把移动改成添加。");
+            int n="几".equals(recent.group(2))?prior.rows.length():number(recent.group(2));
+            if(n<=0||n>20||n>prior.rows.length())return ask("请从刚才列出的歌曲中指定 1 到 20 首。");
+            AgentSelection chosen=new AgentSelection(Operation.PLACE,Source.RESULTS,0,n,prior,"");
+            if(!"前".equals(recent.group(1))&&n!=prior.rows.length()){
+                // “这三首” in a five-row display is not “前三首”.
+                chosen.picker=true;chosen.multiple=n>1;chosen.exactPickCount=n;
+            }
+            return chosen;
+        }
+        if(!NAMED_BATCH.matcher(from).matches())return null;
+        AgentSelection chosen=new AgentSelection(Operation.PLACE,Source.RESULTS,0,1,null,"");
+        chosen.byTitle=true;
+        chosen.existingOnly=move||!from.startsWith("《");
+        Matcher names=TITLE.matcher(from);
+        while(names.find())if(!chosen.titles.add(names.group(1)))return ask("指定了重复的曲名，请确认不同的录音或序号。");
+        chosen.catalogBatch=chosen.titles.size()>1;
+        return chosen;
+    }
+    static boolean nativeAnchor(String input){
+        String s=java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC)
+                .replaceAll("\\s+","").replace('「','《').replace('」','》').replace('“','《').replace('”','》');
+        return anchored(s,null)!=null;
+    }
+    /** Project each explicit song to a unique native recording. Ambiguous
+     * sources never silently take the top catalog hit. */
+    JSONObject uniqueTitle(String title,JSONArray rows)throws Exception{
+        JSONObject match=null;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(!matches(title,row))continue;
+            if(match!=null&&!sameRecording(match,row))
+                throw new IllegalArgumentException("找到多条《"+title+"》录音，请先指定准确版本，未更改队列。");
+            match=row;
+        }
+        return match;
+    }
+
     // A fully specified, positive move/insert has no unresolved semantic slot.
     // Resolve its object from the live queue first. Never execute a fragment of
     // a negative, explanatory or multi-goal utterance as a positive command.
@@ -173,6 +236,8 @@ final class AgentSelection {
         String raw=s.replace('「','《').replace('」','》').replace('“','《').replace('”','》');
         s=AgentEvidence.intentText(raw);
         if(AgentEvidence.blocked(s)||any(s,"不要读取","别读取","不要调用","怎么用","如何使用"))return null;
+        AgentSelection anchor=anchored(raw,prior);
+        if(anchor!=null)return anchor;
         AgentSelection namedPosition=namedPlacement(raw);
         if(namedPosition!=null)return namedPosition;
         AgentSelection route=route(raw,prior);

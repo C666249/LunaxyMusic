@@ -136,17 +136,19 @@ public final class AgentQueuePlacement {
         return first;
     }
     static boolean sameTitle(String a,String b){return norm(a).equals(norm(b));}
+    // Keep extraction and fail-closed validation on the same set of verbs.
+    private static final String ANCHOR_VERB="(?:加到|加在|加入|放到|放在|放入|插到|插在|插入|接在|排在|排到|移动到|移到|挪到)";
     static boolean explicitlyNamesArtist(String prefix){
         // e.g. “加到陈奕迅的《…》后面” is NOT authority to use another artist's recording.
         // A possessive location (“播放列表里的”) is not an artist qualifier.
         String q=norm(prefix);
         if(!q.endsWith("的")||q.matches(".*(?:队列|列表|清单|里面|里|中|提到|说过|正在听|当前|指定)的$"))return false;
-        return q.matches(".*(?:加到|加在|加入|放到|放在|插到|插在|接在|排在|排到|移到|挪到).{1,40}的$");
+        return q.matches(".*"+ANCHOR_VERB+".{1,60}的$");
     }
     static boolean namesArtist(String qualifier,String artist){
         String a=norm(artist),q=norm(qualifier);
         if(q.endsWith("的"))q=q.substring(0,q.length()-1);
-        q=q.replaceFirst("^.*(?:加到|加在|加入|放到|放在|放入|插到|插在|插入|接在|排在|排到|移到|挪到)","")
+        q=q.replaceFirst("^.*"+ANCHOR_VERB,"")
              .replaceFirst("^(?:当前)?(?:播放)?(?:队列|列表|清单)(?:里面的|里的|中的|里面|中|里|的)?","");
         return !a.isEmpty()&&q.equals(a);
     }

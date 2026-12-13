@@ -55,6 +55,20 @@ public final class AgentToolRegistry {
     private int lastReadCursor=-1,lastReadMode;
     private final android.content.SharedPreferences tastePrefs;
     private final AgentLocalState localState;
+    final AgentTasteFeedback feedback;
+    private AgentTasteFeedback.Pass recommendationPass;
+    private AgentTasteFeedback.Pass feedbackPass()throws Exception {
+        if(recommendationPass==null)recommendationPass=feedback.begin();
+        return recommendationPass;
+    }
+    AgentTasteFeedback.Offer finishFeedback(JSONArray displayed) {
+        AgentTasteFeedback.Pass pass=recommendationPass; recommendationPass=null;
+        return pass==null?null:pass.finish(displayed);
+    }
+    void filterDiscoveryFallback(JSONObject result,String style)throws Exception {
+        if(recommendationPass!=null)recommendationPass.fallback(result,style);
+    }
+
 
 
     public AgentToolRegistry(Context context, AgentEnvironment env) {
@@ -62,11 +76,19 @@ public final class AgentToolRegistry {
         this.env = env;
         this.tastePrefs = this.context.getSharedPreferences("lunaxy_agent_taste_memory_v96", Context.MODE_PRIVATE);
         this.localState=new AgentLocalState(this.context);
+        this.feedback=new AgentTasteFeedback(this.context);
         this.journal=new AgentUndoJournal(env,localState);
         registerDefaults();
     }
 
-    long timerRemainingForReview(){return env.agentSleepTimerRemainingMs();}
+    // The disconnected bridge may expose queued minutes; a pending request
+    // is not a running PlaybackService timer. Never certify it after restart.
+    long timerRemainingForReview(){
+        JSONObject state=env.agentPlaybackState();
+        if(!state.optBoolean("connected",false))return -1L;
+        return state.has("sleep_timer_remaining_ms")?state.optLong("sleep_timer_remaining_ms",-1L)
+                :env.agentSleepTimerRemainingMs();
+    }
     String avoidedArtist(){return tastePrefs.getString("avoid_artist","").trim().toLowerCase(Locale.ROOT);}
 
     /** Scope restricted to a host-bound, incomplete style read. Do not promote
@@ -91,14 +113,15 @@ public final class AgentToolRegistry {
     }
     private void appendCategory(JSONObject read,String style,JSONArray rows)throws Exception{
         String category=com.xingyu.music.data.MusicStyleEvidence.catalogCategory(style);
-        if(category.isEmpty()||!currentChoiceGuard().getAsBoolean())return;
+        if(category.isEmpty()||!currentChoiceGuard().getAsBoolean()||feedbackPass().muted(style))return;
         AgentEnvironment.CategoryTracks extra;
         try{extra=env.agentCategoryRecommendations(style);}
         catch(InterruptedException cancelled){throw cancelled;}
         catch(Exception unavailable){read.put("category_unavailable",true);return;}
         if(extra==null||!category.equals(extra.category())||extra.playlistId()==null
                 ||!extra.playlistId().matches("[1-9][0-9]{0,18}")||extra.tracks()==null||!currentChoiceGuard().getAsBoolean())return;
-        JSONArray tagged=songsWithRefs(excludeAvoidedArtist(extra.tracks()),20);
+        JSONArray tagged=songsWithRefs(feedbackPass().rank(excludeAvoidedArtist(extra.tracks()),style,20),20);
+        feedbackPass().remember(tagged,style);
         for(int i=0;i<tagged.length();i++)rows.put(tagged.getJSONObject(i)
                 .put("catalog_category",category).put("source_playlist_id",extra.playlistId()));
     }
@@ -145,11 +168,25 @@ public final class AgentToolRegistry {
                     String mode = args.optString("mode", "private").toLowerCase(Locale.ROOT);
                     int limit = bounded(args.optInt("limit", 8), 1, 20);
                     String style = args.optString("style", "").trim();
-                    if (style.isEmpty()) style = tastePrefs.getString("preferred_style", "");
-                    List<Song> result = excludeAvoidedArtist(env.agentRecommendations(mode, limit, style));
-                    return ok().put("mode", mode).put("novelty_filter", "unheard_only")
-                            .put("style_requested", style).put("matched", result == null ? 0 : result.size())
-                            .put("tracks", songsWithRefs(result, limit));
+                    AgentTasteFeedback.Pass pass=feedbackPass();
+                    if(style.isEmpty()){
+                        style=pass.hint();
+                        if(style.isEmpty())style=tastePrefs.getString("preferred_style","");
+                        // A temporary mute can suspend a default, never rewrite an explicit genre.
+                        if(pass.muted(style))style="";
+                    }
+                    JSONObject receipt=ok().put("mode",mode).put("novelty_filter","unheard_only")
+                            .put("style_requested",style);
+                    JSONArray tracks;
+                    if(pass.muted(style)){
+                        pass.blockedCategory();tracks=new JSONArray();receipt.put("feedback_excluded_category",true);
+                    }else{
+                        List<Song> songs=env.agentRecommendations(mode,pass.pool(limit),style);
+                        String evidence="daily".equals(mode)?style:"";
+                        tracks=songsWithRefs(pass.rank(excludeAvoidedArtist(songs),evidence,limit),limit);
+                        pass.remember(tracks,evidence);
+                    }
+                    return receipt.put("matched",tracks.length()).put("tracks",tracks);
                 });
 
         add("search_music_catalog", "搜索 Lunaxy 的网易/QQ/酷我/酷狗多源曲库。用于查找可在 App 内播放的歌曲。",
@@ -185,11 +222,15 @@ public final class AgentToolRegistry {
                     }
                     if (seed == null) return fail("没有找到种子歌曲");
                     int limit = bounded(args.optInt("limit",6),1,12);
-                    List<Song> matches = excludeAvoidedArtist(env.agentFindSimilarSongs(seed,args.optString("style",""),limit));
+                    AgentTasteFeedback.Pass pass=feedbackPass();
+                    String style=args.optString("style","").trim();
+                    List<Song> matches;
+                    if(pass.muted(style)){pass.blockedCategory();matches=java.util.Collections.emptyList();}
+                    else matches=pass.rank(excludeAvoidedArtist(env.agentFindSimilarSongs(seed,style,Math.min(12,pass.pool(limit)))),"",limit);
+                    JSONArray tracks=songsWithRefs(matches,limit);pass.remember(tracks,"");
                     return ok().put("seed",songWithRef(seed)).put("method","artist_catalog_plus_personal_discovery")
                             .put("audio_similarity","unknown_without_audio_features")
-                            .put("matched",matches == null ? 0 : matches.size())
-                            .put("tracks",songsWithRefs(matches,limit));
+                            .put("matched",tracks.length()).put("tracks",tracks);
                 });
 
         add("play_music", "在 Lunaxy 内搜索并直接播放最匹配的一首歌。只在用户明确要求播放时调用。",
@@ -249,12 +290,21 @@ public final class AgentToolRegistry {
                     if (!args.has("minutes") || args.optInt("minutes", -1) < 0 || args.optInt("minutes", -1) > 720)
                         return fail("minutes 需要在 0-720 之间（0=取消）");
                     int minutes = args.optInt("minutes");
-                    if(!runWhileCurrent(()->env.agentSetSleepTimerMinutes(minutes)))return AgentUndoJournal.declined("任务已切换，未设置定时");
-                    JSONObject state=env.agentPlaybackState();
-                    long remaining=env.agentSleepTimerRemainingMs();
-                    if(!state.optBoolean("connected",false)|| (minutes==0?remaining!=0:remaining<=0||Math.abs(remaining-minutes*60_000L)>3000L))return fail("定时器尚未核验，请检查播放器");
+                    boolean[] dispatched={false};
+                    if(!runWhileCurrent(()->{
+                        if(!env.agentPlaybackState().optBoolean("connected",false))return;
+                        dispatched[0]=true;
+                        try{env.agentSetSleepTimerMinutes(minutes);}
+                        catch(IllegalArgumentException afterDispatch){
+                            throw new IllegalStateException("定时器响应异常，需要核对实际状态",afterDispatch);
+                        }
+                    }))return AgentUndoJournal.declined("任务、歌单或定时已变化，未设置定时");
+                    if(!dispatched[0])return AgentUndoJournal.declined("播放器尚未连接，未设置定时");
+                    long remaining=timerRemainingForReview();
+                    if(minutes==0?remaining!=0:remaining<=0||Math.abs(remaining-minutes*60_000L)>3000L)
+                        return fail("定时器尚未核验，请检查播放器").put("status","unconfirmed");
                     return ok().put("verified",true).put("minutes", minutes).put("cancelled", minutes == 0)
-                            .put("remaining_ms", remaining);
+                            .put("remaining_ms", remaining).put("deadline_at",minutes==0?0L:System.currentTimeMillis()+remaining);
                 });
 
         add("list_playlists", "列出 Lunaxy 已保存歌单。需要编辑、播放或向歌单添加歌曲前，可先用它确认歌单名称与 ID。",
@@ -382,7 +432,7 @@ public final class AgentToolRegistry {
                     List<Song> before=env.agentQueueSnapshot();
                     java.util.HashSet<String> known=new java.util.HashSet<>();
                     if(before!=null) for(Song it:before) if(it!=null) known.add(it.key());
-                    List<Song> candidates=excludeAvoidedArtist(env.agentRecommendations("private",Math.min(20,limit+8),style));
+                    List<Song> candidates=smartCandidates(style,limit);
                     List<Song> selected=new ArrayList<>();
                     if(candidates!=null) for(Song it:candidates) if(it!=null&&known.add(it.key())) {
                         selected.add(it);if(selected.size()>=limit)break;
@@ -516,6 +566,13 @@ public final class AgentToolRegistry {
         return fail("播放指令已发送，但尚未核验目标歌曲实际状态；可能仍在加载，请查看播放器").put("status","unconfirmed");
     }
 
+    private List<Song> smartCandidates(String style,int limit)throws Exception {
+        AgentTasteFeedback.Pass pass=feedbackPass();
+        if(pass.muted(style)){pass.blockedCategory();return java.util.Collections.emptyList();}
+        int pool=Math.min(20,limit+8);
+        return pass.rank(excludeAvoidedArtist(env.agentRecommendations("private",pool,style)),"",pool);
+    }
+
     private List<Song> excludeAvoidedArtist(List<Song> songs) {
         String blocked=avoidedArtist();
         if(blocked.isEmpty()||songs==null)return songs;
@@ -534,11 +591,12 @@ public final class AgentToolRegistry {
     void beginMusicTurn() { beginMusicTurn(""); }
     void beginMusicTurn(String goal) {
         musicGoal=goal==null?"":goal;
+        recommendationPass=null;
         lastQueueRecordings=null;lastFavoriteRead=null;lastReadCursor=-1;lastReadMode=0;pendingAnchor=null;confirmedPlan=null;
         prepared.remove();
     }
 
-    enum ChoiceKind { TRACK, ANCHOR, POSITION, SHORT_POSITION, PLAYLIST }
+    enum ChoiceKind { TRACK, ANCHOR, POSITION, SHORT_POSITION, PLAYLIST, PREVIEW }
 
     /** Binds a target before any write-ahead record is made. Options never come from a
      * provider message; only their captions leave this layer. The same snapshots are
@@ -588,6 +646,79 @@ public final class AgentToolRegistry {
                 for(int i=0;i<anchor.options.length();i++)options.put(anchor.options.get(i));
             }
         }
+        // A drag reorders the exact approved batch. It cannot inject a
+        // recording or change the anchor. Both snapshots stay in this worker.
+        private AgentUndoJournal.Plan preview;
+        private Integer occurrence;
+        private JSONObject ordered;
+        private int[] approvedOrder;
+        String beforeLabel,afterLabel;
+        int firstUpcoming;
+        private String describe(List<Song> tracks,int at){
+            if(at<0)return "队首";
+            if(at>=tracks.size())return "队尾";
+            Song song=tracks.get(at);
+            return "#"+(at+1)+" "+song.title+" · "+song.artist;
+        }
+        Destination previewIfAnchored(int row,boolean requested)throws Exception{
+            if(!"add_to_queue".equals(tool)||kind!=null&&kind!=ChoiceKind.ANCHOR
+                    ||!requested&&original.getJSONArray("song_refs").length()<2)return this;
+            AgentQueuePlacement.Intent goal=AgentQueuePlacement.interpret(musicGoal,titles(queue));
+            boolean after=goal.kind==AgentQueuePlacement.Kind.NAMED_AFTER;
+            if(!after&&goal.kind!=AgentQueuePlacement.Kind.NAMED_BEFORE)return this;
+            if(!current())throw new IllegalArgumentException("队列已变化，请重新预览，没有写入");
+            int at=kind==ChoiceKind.ANCHOR?checkedChoice(original,options.getJSONObject(row),musicGoal,anchor.snapshot):
+                    matchingAnchors(queue,goal).get(0);
+            AgentUndoJournal.Plan plan=prepareQueue(tool,original,kind==ChoiceKind.ANCHOR?at:null);
+            int start=plan.receipt.getInt("insert_index"),count=plan.selected.size();
+            if(mode!=0||start<=plan.active||!cursorMatches(env.agentPlaybackState(),queue)||!current())
+                throw new IllegalArgumentException("请使用顺序播放，并选择位于当前歌曲之后的待播位置。没有修改队列或模式。");
+            Destination card=new Destination(tool,original,ChoiceKind.PREVIEW,"待播预览",true,null,null,null);
+            card.preview=plan;
+            card.occurrence=at;
+            card.firstUpcoming=start-plan.active;
+            int gap=after?at+1:at;
+            card.beforeLabel=describe(queue,gap-1)+"  →  "+describe(queue,gap);
+            card.afterLabel=describe(plan.after,start-1)+"  →  "+count+" 首  →  "+describe(plan.after,start+count);
+            for(Song track:plan.selected){
+                int old=AgentUndoJournal.indexOf(queue,track.key());
+                String label=track.title+" · "+track.artist+(old<0?"":" · 原 #"+(old+1));
+                card.options.put(new JSONObject().put("label",label));
+            }
+            return card;
+        }
+        void approveOrder(int[] order)throws Exception{
+            if(preview==null||ordered!=null||order.length!=preview.selected.size()||!current())
+                throw new IllegalArgumentException("待播预览失效，没有修改队列，请重新预览");
+            JSONArray refs=original.getJSONArray("song_refs"),approved=new JSONArray();
+            boolean[] seen=new boolean[order.length];
+            for(int index:order){
+                if(index<0||index>=seen.length||seen[index])throw new IllegalArgumentException("顺序无效或重复");
+                seen[index]=true;approved.put(refs.getString(index));
+            }
+            // No model-supplied position survives an explicit native placement.
+            ordered=new JSONObject().put("song_refs",approved);
+            approvedOrder=order.clone();
+        }
+        JSONObject expectedPreview(JSONObject args)throws Exception{
+            if(preview==null||ordered==null||!current()||!canonicalArguments(args).equals(canonicalArguments(ordered)))
+                throw new IllegalArgumentException("位置或来源有变化，未应用旧预览");
+            AgentUndoJournal.Plan actual=prepareQueue(tool,args,occurrence);
+            int start=preview.receipt.getInt("insert_index");
+            List<Song> projected=new ArrayList<>(preview.after);
+            for(int i=0;i<approvedOrder.length;i++)projected.set(start+i,preview.selected.get(approvedOrder[i]));
+            if(actual.selected.size()!=preview.selected.size()||!sameRecordings(projected,actual.after)
+                    ||!sameRecordings(queue,actual.before)||actual.initialIndex!=cursor||actual.active!=preview.active
+                    ||!cursorMatches(env.agentPlaybackState(),queue)||!current())
+                throw new IllegalArgumentException("当前播放或目标顺序已变化，未应用旧预览");
+            actual.requiredPlayMode=mode;
+            actual.receipt.put("requested_upcoming_number",firstUpcoming).put("preview_approved",true);
+            // Same write-ahead journal, guard inside the UI dispatch, native
+            // postcondition and undo as direct queue placement.
+            JSONObject expected=actual.expected();
+            prepared.set(new Prepared(tool+":"+canonicalArguments(args),actual,null));
+            return expected;
+        }
         boolean usesQueue(){return queue!=null;}
         boolean current(){
             if(queue!=null){
@@ -609,6 +740,10 @@ public final class AgentToolRegistry {
             return true;
         }
         JSONObject resolve(int row)throws Exception{
+            if(kind==ChoiceKind.PREVIEW){
+                if(ordered==null)throw new IllegalArgumentException("预览尚未确认");
+                return new JSONObject(ordered.toString());
+            }
             if(kind!=null&&(row<0||row>=options.length()))throw new IllegalArgumentException("选择不在本轮候选范围内");
             if(kind==ChoiceKind.POSITION||kind==ChoiceKind.SHORT_POSITION){
                 // Drop ALL provider positional defaults. A chosen tail must not be
@@ -673,10 +808,10 @@ public final class AgentToolRegistry {
      * selection. A provider-supplied ID or an imported list cannot grant access. */
     List<ImportedPlaylist> draftTargets(String name){
         List<ImportedPlaylist> result=playlistMatches(name,true);
-        for(ImportedPlaylist p:result)if(!name.equalsIgnoreCase(p.name))
+        for(ImportedPlaylist p:result)if(!name.isEmpty()&&!name.equalsIgnoreCase(p.name))
             throw new IllegalArgumentException("歌单名称与其他歌单标识冲突，未修改");
         if(!result.isEmpty()){
-            result.removeIf(p->!"local".equals(p.source));
+            result.removeIf(p->!"local".equals(p.source)||p.name.trim().isEmpty());
             if(result.isEmpty())throw new IllegalArgumentException("同名歌单不是本地创建的，未向导入歌单写入");
         }
         return result;
@@ -1136,7 +1271,7 @@ public final class AgentToolRegistry {
             String style=args.optString("style","").trim();
             if(style.isEmpty())style=tastePrefs.getString("preferred_style","");
             java.util.HashSet<String> known=new java.util.HashSet<>(queueKeys(before));
-            List<Song> candidates=excludeAvoidedArtist(env.agentRecommendations("private",Math.min(20,limit+8),style));
+            List<Song> candidates=smartCandidates(style,limit);
             selected=new ArrayList<>();
             if(candidates!=null)for(Song item:candidates)if(item!=null&&known.add(item.key())){
                 selected.add(item);if(selected.size()>=limit)break;
