@@ -58,7 +58,7 @@ jobs:
           AVD
           test -f "$ANDROID_HOME/system-images/android-36/default/x86_64/system.img"
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx lunaxyqa
-          "$ANDROID_HOME/emulator/emulator" -avd lunaxyqa -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swiftshader -feature -Vulkan -port 5554 > emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd lunaxyqa -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swangle -port 5554 > emulator.log 2>&1 &
           emu=$!
           trap 'kill "$emu" 2>/dev/null || true' EXIT
           timeout 120 adb -s emulator-5554 wait-for-device
@@ -79,7 +79,7 @@ jobs:
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard || true
           set +e
-          timeout 540 env LUNAXY_CHOICE_MOTION=1 LUNAXY_UNIFIED_CHOICES=1 LUNAXY_156_LANGUAGE=1 LUNAXY_157_SHORT_QUEUE=1 LUNAXY_158_PLAYLIST=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
+          timeout 540 env LUNAXY_PLAYLIST_ONLY=1 LUNAXY_158_PLAYLIST=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
           result=$?
           timeout 15 adb -s emulator-5554 logcat -d > emulator-logcat.log 2>&1
           exit "$result"

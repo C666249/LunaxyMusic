@@ -33,11 +33,12 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
     MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices,verifyReportedLanguage,verifyShortQueue;
     boolean verifyPlaylist;
     volatile boolean playlistRun;
+    boolean playlistOnly;
     volatile int newPlaylistWrites, newSongWrites, catalogSearches;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));playlistOnly=args!=null&&"1".equals(args.getString("playlist_only"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -107,6 +108,10 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 panel=(AgentPanel)read(main,"agentPanel");original=(AgentRuntime)read(main,"agentRuntime");
                 AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
                 test=new AgentRuntime(c,config,new AgentToolRegistry(c,env));field(main,"agentRuntime").set(main,test);return null;});
+            if(playlistOnly){
+                verifyPlaylistChip();
+                result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             ask();waitUntil(()->read(panel,"choicePanel") instanceof View view && view.getHeight()>0);
             ui(()->{
                 View card=(View)read(panel,"choicePanel");View edit=(View)read(panel,"input");

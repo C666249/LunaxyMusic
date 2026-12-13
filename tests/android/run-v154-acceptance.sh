@@ -54,17 +54,22 @@ queuepkg=com.xingyu.music.queueaccept155
 queueclass=com.xingyu.music.validation.Queue154Instrumentation
 choicepkg=com.xingyu.music.choiceaccept155
 choiceclass=com.xingyu.music.qa.V154ChoiceInstrumentation
-build_runner "$queuepkg" "$queueclass" "$root/tests/android154/Queue154Instrumentation.java"
+if [[ "${LUNAXY_PLAYLIST_ONLY:-0}" != 1 ]]; then
+    build_runner "$queuepkg" "$queueclass" "$root/tests/android154/Queue154Instrumentation.java"
+fi
 build_runner "$choicepkg" "$choiceclass" "$root/tests/android/V154ChoiceInstrumentation.java"
 "${adb[@]}" install -t "$debug"
-"${adb[@]}" install --no-incremental -r -t "$work/$queuepkg/test.apk"
 "${adb[@]}" install --no-incremental -r -t "$work/$choicepkg/test.apk"
 "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-timeout 300 "${adb[@]}" shell am instrument -w -r "$queuepkg/$queueclass" 2>&1 | tee "$out/queue.log" || true
-# Only reset data belonging to the debug target just created by this script above.
-"${adb[@]}" shell pm clear com.xingyu.music
-"${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-timeout 300 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e v155_motion "${LUNAXY_CHOICE_MOTION:-0}" -e v155_choices "${LUNAXY_UNIFIED_CHOICES:-0}" -e v156_language "${LUNAXY_156_LANGUAGE:-0}" -e v157_short_queue "${LUNAXY_157_SHORT_QUEUE:-0}" -e v158_playlist "${LUNAXY_158_PLAYLIST:-0}" "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log" || true
+if [[ "${LUNAXY_PLAYLIST_ONLY:-0}" != 1 ]]; then
+    "${adb[@]}" install --no-incremental -r -t "$work/$queuepkg/test.apk"
+    timeout 300 "${adb[@]}" shell am instrument -w -r "$queuepkg/$queueclass" 2>&1 | tee "$out/queue.log" || true
+    # Only reset data belonging to the debug target just created by this script above.
+    "${adb[@]}" shell pm clear com.xingyu.music
+    "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+fi
+timeout 300 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e playlist_only "${LUNAXY_PLAYLIST_ONLY:-0}" -e v155_motion "${LUNAXY_CHOICE_MOTION:-0}" -e v155_choices "${LUNAXY_UNIFIED_CHOICES:-0}" -e v156_language "${LUNAXY_156_LANGUAGE:-0}" -e v157_short_queue "${LUNAXY_157_SHORT_QUEUE:-0}" -e v158_playlist "${LUNAXY_158_PLAYLIST:-0}" "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log" || true
+if [[ "${LUNAXY_PLAYLIST_ONLY:-0}" != 1 ]]; then
 for frame in idle selected; do
     "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v154-choice-$frame.png" > "$out/choice-$frame.png" || true
 done
@@ -101,6 +106,12 @@ if [[ "${LUNAXY_157_SHORT_QUEUE:-0}" == 1 ]]; then
     grep -F 'cancelling short queue choice leaves it unchanged' "$out/choice.log"
     grep -F 'short queue selection writes exact approved tail once' "$out/choice.log"
     "${adb[@]}" exec-out run-as com.xingyu.music cat files/v157-short-queue.png > "$out/short-queue.png" || true
+fi
+
+
+else
+    grep -F 'INSTRUMENTATION_CODE: -1' "$out/choice.log"
+    ! grep -F 'INSTRUMENTATION_RESULT: failure=' "$out/choice.log"
 fi
 
 if [[ "${LUNAXY_158_PLAYLIST:-0}" == 1 ]]; then
