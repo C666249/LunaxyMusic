@@ -31,7 +31,7 @@ final class AgentRecommendation {
     private final Set<String> identities=new HashSet<>(), refs=new HashSet<>();
     private int matched, tagged;
     private String category="";
-    private boolean read, lookedUp;
+    private boolean read, lookedUp, muted;
 
     private AgentRecommendation(String style,int count){this.style=style;this.count=count;}
 
@@ -71,7 +71,7 @@ final class AgentRecommendation {
     int limit(){return count>0?count:5;}
     boolean enough(){return matched>0&&(count==0||matched>=count);}
     boolean hasRows(){return rows.length()>0;}
-    boolean needsCatalog(){return read&&!lookedUp&&!style.isEmpty()&&!enough();}
+    boolean needsCatalog(){return read&&!muted&&!lookedUp&&!style.isEmpty()&&!enough();}
     AgentSelection.Display display(){return new AgentSelection.Display(AgentSelection.Source.RESULTS,rows);}
 
     AgentGoalLoop.Call next(String stage)throws Exception{
@@ -100,6 +100,14 @@ final class AgentRecommendation {
         boolean primary=AgentTask.REC.equals(name);
         if(primary)read=true;else lookedUp=true;
         if(!result.optBoolean("success")||!result.optBoolean("verified"))return;
+        if(primary&&result.optBoolean("feedback_excluded_category")){
+            // The preference gate did run, but discovery did not. Neither a green
+            // result nor a red provider failure describes a deliberate local mute.
+            muted=true;
+            result.put("status","not_executed").put("success",false).put("verified",false)
+                    .put("goal_satisfied",false).put("error","可在「推荐偏好」里调整后再试。");
+            return;
+        }
         JSONArray candidates=result.optJSONArray("tracks");
         JSONArray accepted=new JSONArray();
         if(candidates!=null)for(int i=0;i<candidates.length()&&rows.length()<limit();i++){
@@ -128,6 +136,7 @@ final class AgentRecommendation {
     }
 
     String render(){
+        if(muted)return "已按偏好避开 "+style+"，本次没有请求曲库。";
         String label=style.isEmpty()?"推荐":style;
         StringBuilder out=new StringBuilder();
         if(enough())out.append(label).append(" · ").append(matched).append(" 首");

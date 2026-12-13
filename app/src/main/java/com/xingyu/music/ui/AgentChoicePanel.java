@@ -34,6 +34,11 @@ final class AgentChoicePanel extends LinearLayout {
     AgentChoicePanel(Context c,AgentRuntime.ChoiceForm form,Submit submit){
         super(c);setOrientation(VERTICAL);
         int pad=Ui.dp(c,12);setPadding(pad,Ui.dp(c,6),pad,Ui.dp(c,2));setBackground(Ui.functionalGlass(16,c));
+        if(form.queueBefore!=null){
+            buildPreview(c,form,submit);
+            addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->applyReveal(revealFraction));
+            return;
+        }
         TextView heading=Ui.text(c,form.title+(form.multiple?" · 按点选顺序":""),14,Ui.TEXT,true);
         if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         addView(heading,Ui.lp(-1,-2));
@@ -81,6 +86,32 @@ final class AgentChoicePanel extends LinearLayout {
             submit.send(indices,indices.length==1?"选择："+form.labels.get(indices[0]):"已选择 "+indices.length+" 首歌曲");
         });
         addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->applyReveal(revealFraction));
+    }
+
+    private void buildPreview(Context c,AgentRuntime.ChoiceForm form,Submit submit){
+        int rowH=Ui.dp(c,48),count=form.labels.size();
+        TextView heading=Ui.text(c,form.title+(count>1?"  ·  拖动右侧调序":"")+"  ·  不切歌",14,Ui.TEXT,true);
+        if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
+        heading.setPadding(0,Ui.dp(c,5),0,Ui.dp(c,5));addView(heading,Ui.lp(-1,-2));
+        for(String line:new String[]{"原来     "+form.queueBefore,"调整后  "+form.queueAfter}){
+            TextView caption=Ui.text(c,line,12,Ui.TEXT_2,false);
+            caption.setMaxLines(2);caption.setEllipsize(TextUtils.TruncateAt.END);
+            caption.setPadding(0,0,0,Ui.dp(c,4));addView(caption,Ui.lp(-1,-2));
+        }
+        AgentQueueEditor editor=new AgentQueueEditor(c,form);
+        int display=c.getResources().getDisplayMetrics().heightPixels;
+        addView(editor,Ui.lp(-1,Math.max(rowH,Math.min(rowH*Math.min(count,4),display/4))));
+        LinearLayout actions=Ui.row(c);
+        TextView cancel=action(c,"取消"),apply=action(c,"确认排队");
+        apply.setTextColor(Ui.CYAN);
+        actions.addView(cancel,new LinearLayout.LayoutParams(0,rowH,1));
+        actions.addView(apply,new LinearLayout.LayoutParams(0,rowH,1));
+        addView(actions,Ui.lp(-1,-2));
+        cancel.setOnClickListener(v->{if(!settled){settled=true;submit.send(null,"取消预览");}});
+        apply.setOnClickListener(v->{
+            if(settled||editor.busy())return;
+            settled=true;submit.send(editor.indices(),"确认按预览顺序排队（"+count+" 首）");
+        });
     }
 
     private boolean validCount(AgentRuntime.ChoiceForm form) {

@@ -1,3 +1,8 @@
+# Lunaxy Stable V162 · Agent 连续执行、待播预览与推荐反馈
+
+- 基于官方 V161 Stable `6e504a601fc61aca61d74af4c3469a3248106d2e`。保留原包名、签名、播放核心和四线程更新链路。
+- 三项候选改动的范围和验收方式见 [V162 发布说明](RELEASE_NOTES_V162.md)。
+
 # Lunaxy Stable V161 · 实际队列落点与推荐选歌
 
 - 基线 V160 Stable `f1dfe1e5c1c71f89998d1e89b17a32fa0fb3259e`，版本 161-stable / 1612。保留原包名、固定签名、播放链路和 Stable 更新渠道。

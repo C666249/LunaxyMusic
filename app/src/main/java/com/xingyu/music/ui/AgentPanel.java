@@ -35,6 +35,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.xingyu.music.model.Song;
+import com.xingyu.music.agent.AgentTasteFeedback;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -57,6 +58,7 @@ public final class AgentPanel extends FrameLayout {
         void onVoice();
         void onClose();
         default void onChoiceSurfaceClosed() {}
+        default AgentTasteFeedback feedback(){return null;}
         void onSettings();
         void onPlaySongLink(Song song);
         void onNewConversation();
@@ -66,6 +68,32 @@ public final class AgentPanel extends FrameLayout {
     }
 
     private Callbacks callbacks;
+    private AgentFeedbackCard feedbackCard;
+    private AgentFeedbackCard.Manager feedbackManager;
+
+    public void showFeedback(AgentTasteFeedback.Offer offer) {
+        AgentTasteFeedback store=callbacks==null?null:callbacks.feedback();
+        if(store==null||offer==null)return;
+        feedbackCard=new AgentFeedbackCard(getContext(),store,offer,this::manageFeedback);
+        LinearLayout.LayoutParams lp=Ui.lp(-1,-2);Ui.margins(lp,5,3,10,7,getContext());
+        messages.addView(feedbackCard,lp);
+        // Include the new controls at the live edge; never pull a reader back.
+        if(followLatest)scheduleFollowLatest();
+    }
+    private void manageFeedback(){
+        if(feedbackManager!=null||busyWithTurn()||choicePanel!=null)return;
+        AgentTasteFeedback store=callbacks==null?null:callbacks.feedback();
+        if(store==null)return;
+        feedbackManager=new AgentFeedbackCard.Manager(getContext(),store,bottomInset,agentStars,transcript,()->{
+            dismissFeedback();if(feedbackCard!=null&&!feedbackCard.offerEmpty())feedbackCard.select(0);
+        });
+        addView(feedbackManager,Ui.frame(-1,-1,Gravity.FILL));
+        feedbackManager.open();
+    }
+    private void dismissFeedback(){
+        if(feedbackManager!=null){removeView(feedbackManager);feedbackManager=null;}
+    }
+
     private final AgentOrbView orb;
     private final TextView subtitle;
     private final ScrollView scroll;
@@ -336,6 +364,7 @@ public final class AgentPanel extends FrameLayout {
     public void closeConversations() { conversationDrawer.animateTo(0f); }
     public boolean isConversationDrawerOpen() { return conversationDrawer.progress() > .01f; }
     public boolean closeConversationsIfOpen() {
+        if(feedbackManager!=null){feedbackManager.close();return true;}
         if (!isConversationDrawerOpen()) return false;
         closeConversations(); return true;
     }
@@ -344,6 +373,7 @@ public final class AgentPanel extends FrameLayout {
         dismissMessageActions();
         clearChoice();
         clearPermissionPrompt();
+        dismissFeedback();feedbackCard=null;
         messages.removeAllViews();
         activeTrace = null;
         receipt = null;
@@ -365,6 +395,7 @@ public final class AgentPanel extends FrameLayout {
         closeConversations();
     }
     @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+        if(feedbackManager!=null)return false;
         int action=e.getActionMasked();
         if (action==MotionEvent.ACTION_DOWN) {
             pointerDownX=e.getX();pointerDownY=e.getY();
@@ -455,7 +486,7 @@ public final class AgentPanel extends FrameLayout {
         super.onVisibilityChanged(changedView, visibility);
         if (changedView == this && agentStars != null){
             agentStars.setVisibility(visibility);
-            if(visibility!=VISIBLE&&callbacks!=null){removeChoiceLayers(true);callbacks.onChoiceSurfaceClosed();}
+            if(visibility!=VISIBLE&&callbacks!=null){dismissFeedback();removeChoiceLayers(true);callbacks.onChoiceSurfaceClosed();}
         }
     }
     public String inputText() { return input.getText() == null ? "" : input.getText().toString(); }
@@ -471,6 +502,7 @@ public final class AgentPanel extends FrameLayout {
     }
 
     private boolean busyWithTurn() {
+        if(feedbackCard!=null&&feedbackCard.editing())return true;
         if (activeTrace == null) return false;
         Toast.makeText(getContext(), "上一条还在处理，输入内容已保留", Toast.LENGTH_SHORT).show();
         return true;
@@ -491,6 +523,7 @@ public final class AgentPanel extends FrameLayout {
         dismissMessageActions();
         clearChoice();
         clearPermissionPrompt();
+        if(feedbackCard!=null){messages.removeView(feedbackCard);feedbackCard=null;}
         addBubble(text, true);
         // A new message is an explicit request to return to the current conversation edge.
         followLatest = true;
@@ -991,6 +1024,11 @@ public final class AgentPanel extends FrameLayout {
             if (i > 0) lp.leftMargin = Ui.dp(context, 7);
             row.addView(chip, lp);
         }
+        TextView preferences=Ui.pill(context,"推荐偏好",Ui.PURPLE);
+        preferences.setGravity(Gravity.CENTER);
+        preferences.setOnClickListener(v->manageFeedback());
+        LinearLayout.LayoutParams prefsLp=Ui.lp(-2,Ui.dp(context,34));prefsLp.leftMargin=Ui.dp(context,7);
+        row.addView(preferences,prefsLp);
         hsv.addView(row);
         return hsv;
     }
@@ -1176,6 +1214,7 @@ public final class AgentPanel extends FrameLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
+        dismissFeedback();
         removeChoiceLayers(true);
         removeCallbacks(keyboardSyncFrame);
         keyboardSyncPending=false;lastDockTargetY=Float.NaN;

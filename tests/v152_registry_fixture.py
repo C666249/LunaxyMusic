@@ -74,7 +74,7 @@ public class Context {
     put(d,'com/xingyu/music/data/RecommendationEngine.java','''package com.xingyu.music.data; import java.util.*; public class RecommendationEngine{public static class ArtistInsight{public String name;public double overall,long180,medium30,short7,session;}public static class PersonalizationInsights{public List<ArtistInsight> artists=new ArrayList<>();public List<String> styleHints=new ArrayList<>();public int maturity,learnedTracks,recentEvents,completes,skips,replays,favoritesAdded;}}''')
     sources=[MUSIC/'model'/(n+'.java') for n in ('ImportedPlaylist','Song','SourceVariant')]
     sources += [MUSIC/'data/MusicStyleEvidence.java']
-    sources += [AGENT/(n+'.java') for n in ('AgentEnvironment','AgentToolRegistry','AgentTrackMatcher','AgentEvidence','AgentQueueInsertion','AgentQueuePlacement','AgentLocalState','AgentUndoJournal','AgentMusicMemory') if (AGENT/(n+'.java')).is_file()]
+    sources += [AGENT/(n+'.java') for n in ('AgentEnvironment','AgentTasteFeedback','AgentToolRegistry','AgentTrackMatcher','AgentEvidence','AgentQueueInsertion','AgentQueuePlacement','AgentLocalState','AgentUndoJournal','AgentMusicMemory') if (AGENT/(n+'.java')).is_file()]
     return sources, jar
 
 

@@ -16,7 +16,16 @@ final class PlaylistCreation158 implements AgentRuntime.Listener {
     final AgentToolRegistry registry=new AgentToolRegistry(context,env);
     final AgentRuntime runtime=new AgentRuntime(context,config,registry);
     final class StoreEnv extends FakeMusicEnv {
-        int creates,recommendations;
+        int creates,recommendations,timerWrites;
+        boolean timerDisconnected,hideTimer,loseTimerAck;
+        @Override public JSONObject agentPlaybackState(){
+            return super.agentPlaybackState().put("connected",!timerDisconnected);
+        }
+        @Override public long agentSleepTimerRemainingMs(){return hideTimer?0:timer;}
+        @Override public void agentSetSleepTimerMinutes(int minutes){
+            timerWrites++;super.agentSetSleepTimerMinutes(minutes);
+            if(loseTimerAck)throw new IllegalArgumentException("timer acknowledged too late");
+        }
         boolean ignoreAdd,ignoreCreation,badRead,lateCollision,loseAck,swapGeneration;
         String query,style,mode;
         int categoryReads;
