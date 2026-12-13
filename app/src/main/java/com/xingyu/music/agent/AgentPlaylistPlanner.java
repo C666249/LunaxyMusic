@@ -40,6 +40,9 @@ final class AgentPlaylistPlanner {
 
     /** Coarse routing only. No fixed order or whole-sentence template. A source
      * or type conflict is a stop, never a reason to enable generic writes. */
+    private static boolean picker(String text){
+        return any(text,"挑","选","勾","圈","中意","筛");
+    }
     static AgentPlaylistPlanner inspect(AgentTask original){
         String goal=original.goal;
         if(goal.length()>512||!goal.contains("歌单")||original.draft!=null&&!original.draft.contextualPool())return null;
@@ -47,20 +50,25 @@ final class AgentPlaylistPlanner {
         // validated selection. Do not rescope them as a new catalog task.
         if(original.selection!=null&&original.selection.op==AgentSelection.Operation.TO_PLAYLIST)return null;
         Matcher literal=AgentPlaylistDraft.LITERAL.matcher(goal);
-        if(!literal.find())return null;
-        String name=literal.group().substring(1,literal.group().length()-1).trim();
-        String source=goal.substring(0,literal.start())+" "+goal.substring(literal.end());
+        boolean named=literal.find();
+        // With no trustworthy literal, a fresh, explicit destination choice
+        // is mandatory after track selection, even for a single local list.
+        String name=named?literal.group().substring(1,literal.group().length()-1).trim():"";
+        String source=named?goal.substring(0,literal.start())+" "+goal.substring(literal.end()):goal;
         String q=Normalizer.normalize(source,Normalizer.Form.NFKC).replaceAll("\\s+","");
-        if(!q.contains("歌单")||!any(q,"首","挑","选","勾","圈","中意"))return null;
+        // A read mentioning N tracks is not a transfer. Never ask the
+        // provider for a transfer proposal just because it sees a number.
+        if(!q.contains("歌单")||!picker(q))return null;
         String style=MusicStyleEvidence.mentionedStyle(source);
-        if(style.isEmpty())return null;
+        boolean transfer=any(q,"加","收","进","入","放","留","存","添","归","塞","装","挪");
+        if(!transfer&&!any(q,"定时","暂停","分钟","小时"))return null;
         // Strip only explicit prohibitions on creation/playback, never a
         // negation of the proposed add, picker or timer.
         String effects=AgentPlaylistDraft.RESTRICTION.matcher(q).replaceAll("").replace("停止播放","暂停");
-        boolean unsafe=literal.find()||name.isEmpty()||name.length()>64||name.matches("(?s).*[\\p{Cntrl}《》「」“”\"].*")
+        boolean unsafe=!transfer||style.isEmpty()||named&&(literal.find()||name.isEmpty())||name.length()>64||name.matches("(?s).*[\\p{Cntrl}《》「」“”\"].*")
                 ||AgentEvidence.blocked(effects)||any(effects,"不","别","无需","禁止","假设","比如","举例","如果","怎么","如何","?","吗","是否",
-                        "播放","切歌","收藏","队列","待播","上次","刚才","另一个","删除","移除","改名","重排","创建","新建","取消","清空","清除")
-                ||!any(effects,"加","收","进","入","放","留","存","添","归","塞","装","挪");
+                        "播放","切歌","收藏","队列","待播","上次","刚才","另一个","删除","移除","改名","重排","创建","新建","取消","清空","清除",
+                        "有没有","让你","由你","你选","代选","点赞","《","》","「","」","“","”","\"");
         Matcher durations=DURATION.matcher(effects);
         int minutes=0;
         if(durations.find()){
@@ -71,7 +79,7 @@ final class AgentPlaylistPlanner {
         List<Integer> counts=new ArrayList<>();
         // A number attached to the candidate *noun* is already typed, not
         // interchangeable with a pick quota. Keep all other roles with the model.
-        int explicitPool=-1,mentions=0;
+        int explicitPool=-1,explicitPick=-1,mentions=0,previous=0;
         Matcher n=AMOUNT.matcher(effects);
         while(n.find()){
             int amount;
@@ -85,10 +93,26 @@ final class AgentPlaylistPlanner {
                 unsafe|=explicitPool!=-1;
                 explicitPool=amount;
             }
+            // The noun “候选” is not a verb. An explicit pick quota is
+            // evidence about the *role* of a quantity, not just its value.
+            String before=effects.substring(previous,n.start());
+            int boundary=Math.max(before.lastIndexOf(','),Math.max(before.lastIndexOf('。'),before.lastIndexOf(';')));
+            if(picker(before.substring(boundary+1).replace("候选","").replace("备选",""))){
+                unsafe|=explicitPick!=-1&&explicitPick!=amount;
+                explicitPick=amount;
+            }
+            previous=n.end();
             if(!unspecified)counts.add(amount);
         }
-        Collections.sort(counts);
-        unsafe|=explicitPool>0&&counts.size()==2&&explicitPool<counts.get(1);
+        if(counts.size()==2){
+            // Keep the expressed roles, not min/max. “Offer two; I pick
+            // three” must be clarified, never rewritten as pick two of three.
+            int first=counts.get(0),second=counts.get(1);
+            if(first!=second&&explicitPool<1&&explicitPick<1)unsafe=true;
+            if(explicitPick==second||explicitPool==first)Collections.swap(counts,0,1);
+            unsafe|=counts.get(0)>counts.get(1)||(explicitPick>=0&&counts.get(0)!=explicitPick)
+                    ||(explicitPool>=0&&counts.get(1)!=explicitPool);
+        }
         return new AgentPlaylistPlanner(goal,name,source,style,minutes,explicitPool,counts,original.draft,unsafe);
     }
 

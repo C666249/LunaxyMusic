@@ -77,6 +77,45 @@ final class AgentPlaylistPolicy163 {
         t.check(t.form==null,"missing target prompted as present");
         System.out.println("PASS bounded paired correction, cancel, no retargeting or creation after replacement/disappearance");
     }
+    static void scope(PlaylistCreation158 t)throws Exception{
+        String unknown="我想从你推荐的一组爵士那里挑两首，归入已有歌单，半小时后暂停";
+        JSONObject valid=new JSONObject().put("selection","我选2首").put("minutes",30);
+        // Existing before the planner: the generic recovery turn advertised
+        // the sleep timer despite a not-yet-bound playlist and no approved IDs.
+        t.seed("mine","A");
+        reset();json(envelope(message(timer("wrong")),"tool_calls"));
+        t.turn(unknown);
+        zero(t,"early timer from unbound playlist");
+        t.check(bodies.size()==1&&bodies.get(0).getJSONArray("tools").length()==1
+                &&bodies.get(0).getJSONArray("tools").getJSONObject(0).getJSONObject("function").getString("name").equals(TOOL)
+                &&t.form==null&&t.tools.isEmpty(),"unbound transfer escaped the proposal lane");
+        for(String bad:List.of(unknown.replace("爵士","未知曲风"),unknown.replace("爵士","爵士和摇滚"),
+                "推荐两首爵士，我来挑三首加入歌单《夜晚 R&B》",
+                "我挑三首加入歌单《夜晚 R&B》，你先推荐两首爵士",
+                "推荐两首备选爵士，我自己圈三首放进《夜晚 R&B》歌单",
+                "让你选三首R&B放进《夜晚 R&B》歌单",
+                "我从爵士选两首放进歌单《夜晚 R&B》，30分钟后暂停，再帮我点赞")){
+            reset();t.turn(bad);stopped(t,0,"unsupported or inverted role "+bad);
+        }
+        String read="歌单《夜晚 R&B》有没有好听的爵士，介绍几首里面收录的歌曲";
+        t.check(AgentPlaylistPlanner.inspect(new AgentTask(read))==null,"read-only playlist lookup hijacked");
+        for(boolean cancel:List.of(true,false)){
+            reset();reply("pick",valid);t.turn(unknown);
+            t.check(t.form!=null&&t.form.multiple&&t.form.expectedCount==2&&t.form.title.contains("30 分钟"),"no source picker");
+            t.choose(1,0);
+            zero(t,"single local list was implicitly approved");
+            t.check(t.form!=null&&!t.form.multiple&&t.form.labels.size()==1&&t.form.labels.get(0).contains(NAME),
+                    "need live target choice even with exactly one list");
+            if(cancel){t.choose((int[])null);zero(t,"cancelled target followed by timer");}
+            else {
+                t.choose(0);
+                t.check("completed".equals(t.status)&&t.env.playlistWrites==1&&t.env.timerWrites==1&&t.env.timer==1800000L
+                        &&keys(t.fetch("mine")).equals(List.of("Y","X","A"))&&bodies.size()==1
+                        &&t.tools.equals(List.of(TOOL,REC,GET,ADD,GET,TIMER)),"target identity and remaining goal");
+            }
+        }
+        System.out.println("PASS unnamed transfer asks for a live target; never swaps impossible quotas, proposes read-only transfer or exposes early timer");
+    }
     static void recovery(PlaylistCreation158 t)throws Exception{
         t.seed("private-playlist-id","A");t.env.timerDisconnected=true;
         reset();reply("first",UNSEEN.args());t.turn(UNSEEN.text());t.choose(1,0);
@@ -98,7 +137,7 @@ final class AgentPlaylistPolicy163 {
     interface Run{void exercise(PlaylistCreation158 t)throws Exception;}
     public static void main(String[] ignored)throws Exception{
         fakeHttps();
-        for(Run run:List.<Run>of(AgentPlaylistPolicy163::guard,AgentPlaylistPolicy163::correction,AgentPlaylistPolicy163::recovery)){
+        for(Run run:List.<Run>of(AgentPlaylistPolicy163::guard,AgentPlaylistPolicy163::correction,AgentPlaylistPolicy163::scope,AgentPlaylistPolicy163::recovery)){
             reset();var t=new PlaylistCreation158();
             try{run.exercise(t);}finally{t.runtime.shutdown();}
         }
