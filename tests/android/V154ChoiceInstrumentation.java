@@ -361,24 +361,28 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
         queue161=true;
         ask("把周杰伦的《晴天》放到当前歌曲之后的第 3 个待播位置。别切歌，操作后告诉我它实际排第几。");
         waitForDone();
+        waitUntil(()->read(panel,"revealingAnswer")==null&&read(panel,"activeTrace")==null);
         ui(()->{
             check(queueWrites==1&&queue.size()==4&&queue.get(cursor)==active
                 &&"qa-161-sunny".equals(queue.get(cursor+3).sourceId),"reported queue wording places exact song third without cutting playback");
             StringBuilder rendered=new StringBuilder();
             appendText((View)read(panel,"messages"),rendered);
-            check(rendered.toString().contains("距当前曲目 3 首"),"receipt names actual offset three");
+            check(rendered.toString().replaceAll("\\s+","").contains("距当前曲目3首"),"receipt names actual offset three: "+rendered);
             return null;
         });
         check("done".equals(persistedTask().optString("phase")),"actual queue goal was completed only on verified offset");
         screenshot("v161-queue-offset.png");
         ask("不是后三个吗，怎么变成下一首了");
         waitForDone();
+        waitUntil(()->read(panel,"revealingAnswer")==null&&read(panel,"activeTrace")==null);
         ui(()->{
             check(queueWrites==1&&queue.get(cursor)==active&&"qa-161-sunny".equals(queue.get(cursor+3).sourceId),
                 "reported contextual follow-up rechecks and does not write");
             StringBuilder rendered=new StringBuilder();
             appendText((View)read(panel,"messages"),rendered);
-            check(!rendered.toString().contains("没有取得这项操作的授权"),"reported follow-up does not fall into generic denial");
+            check(!rendered.toString().contains("没有取得这项操作的授权")
+                &&rendered.toString().replaceAll("\\s+","").contains("待播第3首"),
+                "reported follow-up reads third upcoming without generic denial: "+rendered);
             return null;
         });
         queue161=false;
