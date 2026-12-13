@@ -87,6 +87,11 @@ public final class V162TasteInstrumentation extends Instrumentation {
             check(items().get(0).title().equals("蓝色地平线"),"subsequent discovery no longer boosted");
             tap("下一条推荐",false);
             waitUntil(()->label(card(),"2/5   季风 · 乙")!=null);
+            tap("上一条推荐",false);
+            waitUntil(()->label(card(),"1/5   蓝色地平线 · 甲")!=null);
+            tap("下一条推荐",false);
+            waitUntil(()->label(card(),"2/5   季风 · 乙")!=null);
+            check((int)ui(()->read(card(),"index"))==1,"V162 next / previous / next via real touch");
             tap("这首不喜欢",false);
             awaitEdited(Action.HIDE_TRACK,Scope.NEXT);
             check(runtime.feedback().rules().get(0).seed().artist().equals("乙"),"dislike bound exact artist");
@@ -123,6 +128,7 @@ public final class V162TasteInstrumentation extends Instrumentation {
                     &&before.optString("song").equals(after.optString("song")),"feedback leaves playback and favorites unchanged");
             result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);
         }catch(Throwable error){
+            try{screenshot("v162-taste-failure.png");}catch(Throwable ignored){}
             result.putString("failure",step+": "+android.util.Log.getStackTraceString(error));
             result.putString("checks",report.toString());finish(Activity.RESULT_CANCELED,result);
         }
@@ -162,10 +168,21 @@ public final class V162TasteInstrumentation extends Instrumentation {
         });
         Rect r=ui(()->{
             View target=label(sheet?manager():card(),name);
-            int[] location=new int[2];target.getLocationOnScreen(location);
+            // The transformed origin of a 180° button is its bottom-right, not
+            // top-left. Translate actual visible root bounds into screen space.
+            Rect visible=new Rect();
+            if(!target.isClickable()||!target.getGlobalVisibleRect(visible)||visible.isEmpty())
+                throw new AssertionError("button not hittable "+name);
             if(main.getWindow().getDecorView().getRootWindowInsets().isVisible(WindowInsets.Type.ime()))
                 throw new AssertionError("IME opened");
-            return new Rect(location[0],location[1],location[0]+target.getWidth(),location[1]+target.getHeight());
+            int[] origin=new int[2];target.getRootView().getLocationOnScreen(origin);
+            visible.offset(origin[0],origin[1]);
+            step="tap "+name+" bounds="+visible.toShortString()+" follow="+read(panel,"followLatest");
+            if(!sheet){
+                int[] dock=new int[2];((View)read(panel,"bottomDock")).getLocationOnScreen(dock);
+                if(visible.centerY()>=dock[1])throw new AssertionError("composer covers target: "+step);
+            }
+            return visible;
         });
         long start=SystemClock.uptimeMillis();
         for(int action:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}){

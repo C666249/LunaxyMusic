@@ -64,8 +64,18 @@ if [[ "${LUNAXY_162_AGENT:-0}" == 1 ]]; then
         "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
         "${adb[@]}" shell pm clear com.xingyu.music
         "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+        set +e
         timeout 230 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$pkg/$class" \
             2>&1 | tee "$out/${feature,,}.log"
+        status=${PIPESTATUS[0]}
+        set -e
+        while IFS= read -r shot; do
+            shot=${shot%$'\r'}
+            [[ "$shot" =~ ^v162-[a-z0-9-]+[.]png$ ]] || continue
+            "${adb[@]}" exec-out run-as com.xingyu.music cat "files/$shot" > "$out/$shot"
+            test -s "$out/$shot"
+        done < <("${adb[@]}" shell run-as com.xingyu.music ls files || true)
+        [[ "$status" == 0 ]]
         grep -F 'INSTRUMENTATION_CODE: -1' "$out/${feature,,}.log"
         case "$feature" in
             Loop) grep -F 'verified 30-minute PlaybackService countdown' "$out/loop.log" ;;
@@ -76,12 +86,6 @@ if [[ "${LUNAXY_162_AGENT:-0}" == 1 ]]; then
         if grep -Eq 'INSTRUMENTATION_FAILED|shortMsg=Process crashed' "$out/${feature,,}.log"; then
             exit 1
         fi
-        while IFS= read -r shot; do
-            shot=${shot%$'\r'}
-            [[ "$shot" =~ ^v162-[a-z0-9-]+[.]png$ ]] || continue
-            "${adb[@]}" exec-out run-as com.xingyu.music cat "files/$shot" > "$out/$shot"
-            test -s "$out/$shot"
-        done < <("${adb[@]}" shell run-as com.xingyu.music ls files || true)
     done
     exit 0
 fi

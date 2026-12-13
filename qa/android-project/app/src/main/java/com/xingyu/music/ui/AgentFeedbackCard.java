@@ -55,8 +55,10 @@ final class AgentFeedbackCard extends LinearLayout {
         tracks.addView(caption,slot());
         if(offer.items().size()>1){
             for(int delta:new int[]{-1,1}){
-                View arrow=Ui.iconButton(c,IconView.Type.BACK,44,Ui.TEXT_2,Color.TRANSPARENT);
-                if(delta>0)arrow.setRotation(180f);
+                FrameLayout arrow=Ui.iconButton(c,IconView.Type.BACK,44,Ui.TEXT_2,Color.TRANSPARENT);
+                // Flip only the glyph. Keep the control's hit box and accessibility
+                // geometry untransformed, including while the press spring runs.
+                if(delta>0)arrow.getChildAt(0).setRotation(180f);
                 arrow.setContentDescription(delta>0?"下一条推荐":"上一条推荐");
                 arrow.setOnClickListener(v->{if(!editing)select(delta);});
                 tracks.addView(arrow,Ui.lp(Ui.dp(c,46),Ui.dp(c,48)));

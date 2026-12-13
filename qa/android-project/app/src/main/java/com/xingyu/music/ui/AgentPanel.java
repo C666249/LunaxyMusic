@@ -77,6 +77,8 @@ public final class AgentPanel extends FrameLayout {
         feedbackCard=new AgentFeedbackCard(getContext(),store,offer,this::manageFeedback);
         LinearLayout.LayoutParams lp=Ui.lp(-1,-2);Ui.margins(lp,5,3,10,7,getContext());
         messages.addView(feedbackCard,lp);
+        // Include the new controls at the live edge; never pull a reader back.
+        if(followLatest)scheduleFollowLatest();
     }
     private void manageFeedback(){
         if(feedbackManager!=null||busyWithTurn()||choicePanel!=null)return;
