@@ -69,6 +69,25 @@ public final class AgentToolRegistry {
     long timerRemainingForReview(){return env.agentSleepTimerRemainingMs();}
     String avoidedArtist(){return tastePrefs.getString("avoid_artist","").trim().toLowerCase(Locale.ROOT);}
 
+    /** Scope restricted to a host-bound, incomplete style read. Do not promote
+     * playlist membership to a per-recording tag or expose playlist edits. */
+    void supplementStyle(JSONObject read,String style,int limit)throws Exception{
+        String category=com.xingyu.music.data.MusicStyleEvidence.catalogCategory(style);
+        JSONArray rows=read.optJSONArray("tracks");
+        if(category.isEmpty()||rows==null||rows.length()>=limit||!read.optBoolean("verified")
+                ||!read.optBoolean("success")||!"daily".equals(read.optString("mode"))
+                ||!style.equals(read.optString("style_requested"))||!currentChoiceGuard().getAsBoolean())return;
+        AgentEnvironment.CategoryTracks extra;
+        try{extra=env.agentCategoryRecommendations(style);}
+        catch(InterruptedException cancelled){throw cancelled;}
+        catch(Exception unavailable){read.put("category_unavailable",true);return;}
+        if(extra==null||!category.equals(extra.category())||extra.playlistId()==null
+                ||!extra.playlistId().matches("[1-9][0-9]{0,18}")||extra.tracks()==null||!currentChoiceGuard().getAsBoolean())return;
+        JSONArray tagged=songsWithRefs(excludeAvoidedArtist(extra.tracks()),20);
+        for(int i=0;i<tagged.length();i++)rows.put(tagged.getJSONObject(i)
+                .put("catalog_category",category).put("source_playlist_id",extra.playlistId()));
+    }
+
     private void registerDefaults() {
         add("get_recent_listens", "读取 Lunaxy 最近播放或真实的近期常听排行。用户说'最近常听/最近最爱/过去7天听最多'时请传 mode=most_played；仅要求最近播放列表时用默认 recent。",
                 schema(new String[][]{{"limit","integer","返回数量，1-30；排行榜最多12首"},

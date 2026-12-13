@@ -29,7 +29,8 @@ final class AgentRecommendation {
     final int count;
     private final JSONArray rows=new JSONArray();
     private final Set<String> identities=new HashSet<>(), refs=new HashSet<>();
-    private int tagged;
+    private int matched, tagged;
+    private String category="";
     private boolean read, lookedUp;
 
     private AgentRecommendation(String style,int count){this.style=style;this.count=count;}
@@ -65,7 +66,7 @@ final class AgentRecommendation {
     boolean inRange(){return count<=20;}
     boolean attempted(){return read;}
     int limit(){return count>0?count:5;}
-    boolean enough(){return tagged>0&&(count==0||tagged>=count);}
+    boolean enough(){return matched>0&&(count==0||matched>=count);}
     boolean hasRows(){return rows.length()>0;}
     boolean needsCatalog(){return read&&!lookedUp&&!style.isEmpty()&&!enough();}
     AgentSelection.Display display(){return new AgentSelection.Display(AgentSelection.Source.RESULTS,rows);}
@@ -106,24 +107,34 @@ final class AgentRecommendation {
             if(title.isEmpty()||artist.isEmpty()||"未知歌曲".equals(title)||"未知歌手".equals(artist)
                     ||ref.isEmpty()||song.optString("key","").isEmpty()||refs.contains(ref)||identities.contains(key)
                     ||!avoid.isEmpty()&&artist.toLowerCase(Locale.ROOT).contains(avoid))continue;
+            if(primary){
+                if(song.has("catalog_category"))category=song.getString("catalog_category");
+                else tagged++;
+            }
             identities.add(key);refs.add(ref);rows.put(song);accepted.put(song);
         }
-        if(primary)tagged=rows.length();
+        if(primary){
+            matched=rows.length();
+            result.put("style_tag_count",style.isEmpty()?0:tagged).put("playlist_category_count",matched-tagged);
+        }
         result.put("tracks",accepted).put("matched",accepted.length())
-                .put("source",primary?(style.isEmpty()?"personalized":"style_tag"):"catalog_keyword")
+                .put("source",!primary?"catalog_keyword":style.isEmpty()?"personalized":
+                        matched>0&&tagged==0?"playlist_category":matched>tagged?"tag_and_category":"style_tag")
                 .put("goal_satisfied",enough());
         if(count>0)result.put("requested",count);
     }
 
     String render(){
-        String label=style.isEmpty()?"推荐":style+" 标签";
+        String label=style.isEmpty()?"推荐":style;
         StringBuilder out=new StringBuilder();
-        if(enough())out.append(label).append(" · ").append(tagged).append(" 首");
-        else if(tagged>0)out.append(label).append("只匹配到 ").append(tagged).append(" 首，不足 ").append(count).append(" 首。");
+        if(enough())out.append(label).append(" · ").append(matched).append(" 首");
+        else if(matched>0)out.append(label).append(" 只匹配到 ").append(matched).append(" 首，不足 ").append(count).append(" 首。");
         else if(style.isEmpty())out.append("这次没找到可核对的推荐歌曲。");
-        else out.append("这次没找到可核对的 ").append(style).append(" 标签歌曲。");
+        else out.append("这次没找到带有 ").append(style).append(" 标签或分类依据的歌曲。");
+        if(!style.isEmpty()&&tagged>0)out.append("（曲风标签 ").append(tagged).append(" 首）");
         for(int i=0;i<rows.length();i++){
-            if(i==tagged)out.append("\n\n以下仅为曲库关键词匹配，曲风未核实：");
+            if(i==tagged&&matched>tagged)out.append("\n以下来自网易云「").append(category).append("」分类歌单，非逐曲鉴定：");
+            if(i==matched)out.append("\n\n以下仅为曲库关键词匹配，曲风未核实：");
             JSONObject row=rows.optJSONObject(i);
             out.append("\n").append(i+1).append(". **").append(row.optString("title")).append("** — ").append(row.optString("artist"));
         }

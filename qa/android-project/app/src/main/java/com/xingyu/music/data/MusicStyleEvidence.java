@@ -40,6 +40,19 @@ public final class MusicStyleEvidence {
         }
         return "";
     }
+    public static String catalogCategory(String style) {
+        return switch (exactTag(style)) {
+            case "R&B","soul" -> "R&B/Soul";
+            case "jazz" -> "爵士";
+            case "rock" -> "摇滚";
+            case "folk" -> "民谣";
+            case "hip hop" -> "说唱";
+            case "electronic" -> "电子";
+            case "pop" -> "流行";
+            case "indie" -> "独立";
+            default -> "";
+        };
+    }
     public static String normalizeTag(String value) {
         if (value == null) return "";
         String lower = value.toLowerCase(Locale.ROOT).replace('＆','&');

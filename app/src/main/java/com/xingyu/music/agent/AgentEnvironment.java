@@ -27,6 +27,9 @@ public interface AgentEnvironment {
     default List<Song> agentRecommendations(String mode, int limit, String style) throws Exception {
         return agentRecommendations(mode, limit);
     }
+    /** Read the category of a public playlist, never import or save it. */
+    record CategoryTracks(String category,String playlistId,List<Song> tracks){}
+    default CategoryTracks agentCategoryRecommendations(String style)throws Exception{return null;}
     List<Song> agentSearchCatalog(String query, int limit) throws Exception;
     default List<Song> agentSearchByLyric(String snippet, int limit) throws Exception {
         return java.util.Collections.emptyList();

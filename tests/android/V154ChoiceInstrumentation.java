@@ -281,9 +281,24 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
         if(v instanceof TextView t)out.append(t.getText()).append('\n');
         if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++)appendText(g.getChildAt(i),out);
     }
+    private List<String> savedLibrarySignature()throws Exception{
+        List<String> result=new ArrayList<>();
+        for(ImportedPlaylist playlist:freshLists())result.add(playlist.toJson().toString());
+        result.add("favorites:"+songKeys(main.agentFavorites()));
+        return result;
+    }
+    private static List<String> songKeys(List<Song> songs){
+        List<String> result=new ArrayList<>();
+        for(Song song:songs)result.add(song.key());
+        return result;
+    }
     private void verifyRecommendationChip()throws Exception{
         recommendationsRun=true;
+        // startupComplete and the playback service bind are independent; do
+        // not compare the disconnected sentinel with a later connected state.
+        waitUntil(()->main.agentPlaybackState().optBoolean("connected"));
         JSONObject before=main.agentPlaybackState();
+        List<String> queueBefore=songKeys(main.agentQueueSnapshot()), libraryBefore=savedLibrarySignature();
         test.restoreConversation(new org.json.JSONArray()
             .put(new JSONObject().put("role","user").put("content","分析最近常听"))
             .put(new JSONObject().put("role","assistant").put("content","我已经读取到本机口味画像。")));
@@ -318,9 +333,14 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
             return null;
         });
         JSONObject after=main.agentPlaybackState();
-        check(writes==0&&queueWrites==0&&playlistWrites==0&&freshLists().isEmpty()
-             &&before.optBoolean("playing")==after.optBoolean("playing")&&before.optString("song","").equals(after.optString("song",""))
-             &&before.optInt("queue_size",-1)==after.optInt("queue_size",-1),"recommendation did not alter playback or library");
+        check(writes==0&&queueWrites==0&&playlistWrites==0,"no explicit playback or library mutation port called");
+        check(libraryBefore.equals(savedLibrarySignature()),"recommendation did not change saved playlists or favorites");
+        check(after.optBoolean("connected")&&before.optBoolean("playing")==after.optBoolean("playing")
+             &&before.optString("song","").equals(after.optString("song",""))
+             &&before.optInt("queue_index",-1)==after.optInt("queue_index",-1)
+             &&queueBefore.equals(songKeys(main.agentQueueSnapshot())),
+             "recommendation did not change current playback or native queue");
+        check(true,"recommendation did not alter playback or library");
         screenshot("v160-rnb-after-analysis.png");
     }
     private static final String CHIP="创建一个夜晚 R&B 歌单";

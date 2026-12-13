@@ -1102,7 +1102,11 @@ public final class AgentRuntime {
                     result=tools.readDraftPlaylist(args.getString("playlist"),task.draft.boundName());
                 }else result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
-                if(task.recommendation!=null)task.recommendation.observe(name,result,tools.avoidedArtist());
+                if(task.recommendation!=null){
+                    if(AgentTask.REC.equals(name))tools.supplementStyle(result,task.recommendation.style,task.recommendation.limit());
+                    checkActive();
+                    task.recommendation.observe(name,result,tools.avoidedArtist());
+                }
                 if(task.draft!=null)result=task.draft.verify(name,result,!task.verified.contains(AgentPlaylistDraft.CREATE));
                 if(AgentPlaylistDraft.GET.equals(name)&&task.pendingPlaylistEdit()!=null
                         &&result.optBoolean("success")&&result.optBoolean("verified")){
