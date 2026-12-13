@@ -28,6 +28,18 @@ public final class MusicStyleEvidence {
         {"disco", "disco"},
         {"downtempo", "downtempo", "慢拍"}
     };
+    /** A direct recommendation must bind a whole alias, not “pop” inside
+     * an unsupported compound genre or “rock” inside an artist name. */
+    public static String exactTag(String value) {
+        if (value == null) return "";
+        String key = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
+        if ("节奏蓝调".equals(key)) key = "r&b";
+        for (String[] group : TAGS) for (String alias : group) {
+            if (key.equals(alias.replace(" ", ""))) return "r&b".equals(group[0]) ? "R&B" : group[0];
+        }
+        return "";
+    }
     public static String normalizeTag(String value) {
         if (value == null) return "";
         String lower = value.toLowerCase(Locale.ROOT).replace('＆','&');

@@ -14,10 +14,14 @@ final class AgentEvidence {
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();}
         catch(java.nio.charset.CharacterCodingException e){throw new IllegalStateException("模型响应编码无效，请重试");}
     }
+    /** Only a validated terminal length signal qualifies. Never infer this from model text. */
+    static final class Truncated extends IllegalStateException {
+        Truncated(){super("模型回复达到长度上限，未执行不完整指令");}
+    }
     static void checkFinish(String reason,boolean calls) {
         if(reason==null||reason.isEmpty()||"null".equals(reason))return; // compatibility: full JSON
         if("stop".equals(reason)&&!calls||"tool_calls".equals(reason)&&calls)return;
-        if("length".equals(reason))throw new IllegalStateException("模型回复达到长度上限，未执行不完整指令");
+        if("length".equals(reason))throw new Truncated();
         if("content_filter".equals(reason))throw new IllegalStateException("服务商未返回完整回复");
         throw new IllegalStateException("模型结束状态与响应内容不一致，未执行指令");
     }

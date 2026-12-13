@@ -67,6 +67,7 @@ public final class AgentToolRegistry {
     }
 
     long timerRemainingForReview(){return env.agentSleepTimerRemainingMs();}
+    String avoidedArtist(){return tastePrefs.getString("avoid_artist","").trim().toLowerCase(Locale.ROOT);}
 
     private void registerDefaults() {
         add("get_recent_listens", "读取 Lunaxy 最近播放或真实的近期常听排行。用户说'最近常听/最近最爱/过去7天听最多'时请传 mode=most_played；仅要求最近播放列表时用默认 recent。",
@@ -482,7 +483,7 @@ public final class AgentToolRegistry {
     }
 
     private List<Song> excludeAvoidedArtist(List<Song> songs) {
-        String blocked=tastePrefs.getString("avoid_artist","").trim().toLowerCase(Locale.ROOT);
+        String blocked=avoidedArtist();
         if(blocked.isEmpty()||songs==null)return songs;
         List<Song> out=new ArrayList<>();
         for(Song s:songs) if(s!=null && !s.artist.toLowerCase(Locale.ROOT).contains(blocked)) out.add(s);

@@ -80,5 +80,7 @@ public class Context {
 def run(d, sources, jar, main):
     classes = Path(d) / 'classes'
     files = sorted((Path(d)/'src').rglob('*.java')) + list(sources)
+    if AGENT/'AgentTask.java' in files:
+        files.extend([AGENT/'AgentRecommendation.java', MUSIC/'data/MusicStyleEvidence.java', MUSIC/'data/DiscoveryIdentity.java'])
     subprocess.run(['javac','-encoding','UTF-8','-cp',str(jar),'-d',str(classes), *map(str,files)], check=True, timeout=60)
     subprocess.run(['java','-ea','-cp',os.pathsep.join([str(classes),str(jar)]),main],check=True,timeout=40)
