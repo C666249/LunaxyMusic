@@ -15,19 +15,29 @@ final class AgentGoalLoop {
     interface Resolver { Call bind(String effect) throws Exception; }
     interface Host { JSONObject dispatch(Call call) throws Exception; }
 
-    /** No hidden retry loop: an unknown write is a barrier, the total budget
+    /** No hidden retry loop: an unknown write admits one read only, the budget
      * includes earlier model/picker dispatches, and an unchanged call is never
      * rerun. A failed branch does not consume another ready branch's budget. */
     static void drive(AgentTask task, int limit, Resolver resolver, Host host) throws Exception {
         Set<String> stalled=new HashSet<>();
         Set<String> attempted=new HashSet<>();
-        while(!task.complete()&&!task.hasUncertain()&&!task.awaiting&&!task.state.optBoolean("choice_pending")){
-            String stage=task.nextStep(stalled);
+        boolean audited=false;
+        while(!task.complete()&&!task.awaiting&&!task.state.optBoolean("choice_pending")){
+            Call audit=null;
+            if(task.hasUncertain()){
+                // The normal resolver has no path through a write barrier.
+                // An exact, host-bound read may prove it; never reinvoke it.
+                if(audited)return;
+                audit=task.readback();
+                if(audit==null||AgentToolRegistry.isMutation(audit.name(),audit.args()))return;
+                audited=true;
+            }
+            String stage=audit==null?task.nextStep(stalled):task.stepFor(audit.name(),audit.args());
             if(stage.isEmpty())return;
             if(task.state.optInt("calls")>=limit){
                 task.state.put("reason","本轮调用次数已达上限，未执行剩余步骤。");return;
             }
-            Call call=resolver.bind(stage);
+            Call call=audit==null?resolver.bind(stage):audit;
             if(call==null){stalled.add(stage);continue;}
             // A named proposal is not an authorization, even on a native path.
             if(!stage.equals(task.stepFor(call.name(),call.args()))||!task.permitted(call.name(),call.args()))

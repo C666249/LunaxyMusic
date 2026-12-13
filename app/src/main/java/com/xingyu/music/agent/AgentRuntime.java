@@ -1018,6 +1018,14 @@ public final class AgentRuntime {
                 }else result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
                 if(task.draft!=null)result=task.draft.verify(name,result,!task.verified.contains(AgentPlaylistDraft.CREATE));
+                if(AgentPlaylistDraft.GET.equals(name)&&task.pendingPlaylistEdit()!=null
+                        &&result.optBoolean("success")&&result.optBoolean("verified")){
+                    // Both the approved order and the independent write-ahead
+                    // digest must match. Journal reconciliation never edits songs.
+                    if(tools.reconciled(task.pendingPlaylistEdit()))result.put("reconciled",true);
+                    else result=new JSONObject().put("success",false).put("verified",false)
+                            .put("status","unconfirmed").put("error","原歌单的写入凭据不符，未重复写入");
+                }
                 if(AgentSelection.FAVORITES.equals(name)&&task.selection!=null&&task.selection.op==AgentSelection.Operation.SAVE
                         &&result.optBoolean("verified")&&tools.confirmedFavorites(task.selection.args().getJSONArray("song_refs")))
                     result.put("all_present",true).put("changed",false);
@@ -1026,7 +1034,10 @@ public final class AgentRuntime {
         task.record(name,args,result,blocked);
         progress(task,listener);
         if(!blocked){
-            if(mutation&&!offer&&!"not_executed".equals(result.optString("status")))task.receipts.add(actionReceipt(name,result));
+            // Keep the original uncertain dispatch in the tool trail. While a
+            // bounded read is available, report its final verdict in the summary.
+            if(mutation&&!offer&&!"not_executed".equals(result.optString("status"))&&task.pendingPlaylistEdit()==null)
+                task.receipts.add(actionReceipt(name,result));
             if(!offer&&!result.optBoolean("success",false))task.state.put("reason",preview(result.optString("error","执行失败"),240));
             else task.state.remove("reason");
         }

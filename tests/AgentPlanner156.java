@@ -51,6 +51,12 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         check("verified".equals(done.getString("state"))&&done.getBoolean("write"),"missing write evidence");
         turn("把《X》插到待播第三首，然后设置30分钟后暂停。");
         check("completed".equals(status)&&env.writes==2&&env.queue.get(3).title.equals("X")&&env.timer==1_800_000L,"timer continuation");
+        List<String> routed=new ArrayList<>();
+        for(Object item:new AgentLocalState(context).object("task").getJSONArray("receipts")){
+            JSONObject receipt=(JSONObject)item;
+            if("goal_loop".equals(receipt.optString("route"))&&receipt.optBoolean("verified"))routed.add(receipt.getString("name"));
+        }
+        check(routed.equals(List.of("add_to_queue",AgentTask.TIMER)),"shared goal loop did not execute both effects");
         turn("把《不存在的曲名》排在接下来会播放的第三个位置");
         check(!"completed".equals(status)&&env.writes==2&&env.playbackChanges==0,"invented catalog match");
         System.out.println("PASS 156 native lookup and queue readback, no switch or phantom match, optional verified timer; redacted live progress");

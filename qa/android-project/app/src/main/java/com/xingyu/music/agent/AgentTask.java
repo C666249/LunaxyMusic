@@ -215,10 +215,29 @@ final class AgentTask {
     boolean useHistory(){return required.isEmpty()||hasExplicitFollowUp&&!any(goal,"分析我最近","类似的新歌","我最近常听");}
     boolean complete(){return !required.isEmpty()&&events.length()>0&&verified.containsAll(required)&&!hasUncertain();}
     boolean hasUncertain(){return state.optJSONObject("in_flight").length()>0;}
+    // The journal binds a *specific* in-flight edit, including the original
+    // list generation and every recording. Unknown creation has no durable
+    // destination ID; a new same-name object is never proof of that create.
+    JSONObject pendingPlaylistEdit(){
+        JSONObject open=state.optJSONObject("in_flight");
+        if(draft==null||!draft.themed||draft.id().isEmpty()||!verified.contains(AgentPlaylistDraft.CREATE)
+                ||verified.contains(AgentPlaylistDraft.ADD)||open==null||open.length()!=1)return null;
+        JSONObject action=open.optJSONObject(AgentPlaylistDraft.ADD);
+        if(action==null||!AgentPlaylistDraft.ADD.equals(action.optString("name")))return null;
+        JSONObject proof=action.optJSONObject("expected");
+        if(proof==null||!"playlist".equals(proof.optString("kind"))||!draft.id().equals(proof.optString("playlist_id"))
+                ||proof.optString("target").length()!=64||proof.optString("target").equals(proof.optString("before")))return null;
+        return proof;
+    }
+    AgentGoalLoop.Call readback()throws Exception{
+        return pendingPlaylistEdit()==null?null:new AgentGoalLoop.Call(AgentPlaylistDraft.GET,
+                new JSONObject().put("playlist",draft.id()));
+    }
     boolean needsPlanner(){if(draft!=null)return false;return required.size()>=3||hasWrites()&&required.size()>=2 && !required.contains(QUEUE_VIEW);}
     String stepFor(String name,JSONObject args){
         if(draft!=null){
             if(REC.equals(name))return LOOKUP_TRACK;
+            if(AgentPlaylistDraft.GET.equals(name)&&pendingPlaylistEdit()!=null)return AgentPlaylistDraft.ADD;
             if(AgentPlaylistDraft.GET.equals(name))return draft.reused()&&!verified.contains(AgentPlaylistDraft.CREATE)
                     ?AgentPlaylistDraft.CREATE:AgentPlaylistDraft.CHECK;
         }
@@ -438,6 +457,8 @@ final class AgentTask {
         boolean notExecuted="not_executed".equals(status)||"waiting_confirmation".equals(status);
         boolean confirmed=!blocked&&!notExecuted&&result.optBoolean("success",false)
                 &&result.optBoolean("verified",!write)&&!"unconfirmed".equals(status)&&!"failed".equals(status);
+        boolean audit=!write&&AgentPlaylistDraft.ADD.equals(k)&&AgentPlaylistDraft.GET.equals(name)&&pendingPlaylistEdit()!=null;
+        if(audit)confirmed&=result.optBoolean("reconciled")&&result.optBoolean("verified");
         if(confirmed&&!write){
             if(name.equals(QUEUE)){
                 knownQueue.clear();
@@ -469,7 +490,7 @@ final class AgentTask {
         String value=confirmed?"verified":notExecuted?status:write?"unverified":"failed";
         JSONObject event=new JSONObject().put("name",name).put("step",k).put("state",value)
                 .put("at",System.currentTimeMillis()).put("ignored",blocked).put("success",confirmed);
-        event.put("write",write&&!blocked&&!notExecuted);
+        event.put("write",write&&!blocked&&!notExecuted&&!result.optBoolean("reconciled"));
         if(k.equals(state.remove("active_effect")))event.put("route","goal_loop");
         for(String f:new String[]{"object_id","reused","already_present_count","all_present","reconciled","error","action","status","added_count","removed_count","minutes","remaining_ms","matched","requested","verified","source"})
             if(result.has(f))event.put(f,result.opt(f));
@@ -477,7 +498,7 @@ final class AgentTask {
         events.put(event);while(events.length()>80)events.remove(0);
         state.put("calls",state.optInt("calls")+1).put("phase","running");
         if(blocked){rejected=true;return;}
-        if(write&&(confirmed||notExecuted))state.getJSONObject("in_flight").remove(k);
+        if(write&&(confirmed||notExecuted)||audit&&confirmed)state.getJSONObject("in_flight").remove(k);
         if(!confirmed){awaiting|="waiting_confirmation".equals(status);rejected|=notExecuted;failed|=!notExecuted;}
         if(required.contains(k)&&!verified.contains(k)){
             JSONObject step=steps.getJSONObject(k);
@@ -485,6 +506,11 @@ final class AgentTask {
             if(!"waiting_confirmation".equals(status))step.put("attempts",step.optInt("attempts",0)+1);
             if(confirmed){
                 verified.add(k);
+                if(audit){
+                    settleByRead(AgentPlaylistDraft.CHECK,event);
+                    receipts.add("写入回执中断，已回读核验《"+draft.boundName()+"》的歌曲和顺序 · 新增 "
+                            +state.getJSONObject("draft_proof").getInt("added")+" 首，未重复写入");
+                }
                 if(draft!=null&&AgentPlaylistDraft.CREATE.equals(k)){
                     state.put("draft_proof",draft.proof());
                     if(!write&&draft.reused()&&result.optBoolean("reused")){
@@ -557,7 +583,7 @@ final class AgentTask {
             if(draft.reused())return "复用已有歌单";
             if(draft.id().isEmpty())return "确认目标歌单";
         }
-        if(steps.optJSONObject(k)!=null&&steps.optJSONObject(k).optBoolean("satisfied_by_read"))
+        if(writeStep(k)&&steps.optJSONObject(k)!=null&&steps.optJSONObject(k).optBoolean("satisfied_by_read"))
             return "favorites".equals(k)?"歌曲已在收藏":"歌曲已在歌单";
         return label(k);
     }
