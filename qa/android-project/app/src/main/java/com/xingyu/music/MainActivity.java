@@ -7166,6 +7166,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
         return agentRecommendations(mode, limit, "");
     }
 
+    @Override public AgentEnvironment.CategoryTracks agentCategoryRecommendations(String style)throws Exception{
+        if(personalizationStore==null)return null;
+        java.util.Set<String> known=com.xingyu.music.data.DiscoveryIdentity.known(
+                agentFavorites(),agentPlaylists(),agentRecent(),personalizationStore.knownTrackKeys());
+        AgentEnvironment.CategoryTracks batch=com.xingyu.music.data.AgentGenreCatalog.read(style,known);
+        if(batch!=null)rememberAgentLinkSongs(batch.tracks());
+        return batch;
+    }
+
     /** Agent and the UI share the same novelty-first Music Intelligence 3.0 engine. */
     @Override public List<Song> agentRecommendations(String mode, int limit, String style) throws Exception {
         if (recommendations == null) throw new IllegalStateException("个性化引擎仍在启动");

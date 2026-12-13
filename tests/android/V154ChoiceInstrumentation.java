@@ -31,13 +31,15 @@ import org.json.JSONObject;
  * no provider credentials, no live catalog, no edits to user data or release code. */
 public final class V154ChoiceInstrumentation extends Instrumentation {
     MainActivity main;AgentPanel panel;AgentRuntime original,test;boolean allowed,verifyDrawerMotion,verifyUnifiedChoices,verifyReportedLanguage,verifyShortQueue;
-    boolean verifyPlaylist;
+    boolean verifyPlaylist, recommendationsOnly;
+    volatile boolean recommendationsRun;
+    volatile int recommendationReads;
     volatile boolean playlistRun;
     volatile int newPlaylistWrites, newSongWrites, catalogSearches;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -56,6 +58,20 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
             lists.add(new ImportedPlaylist("test-diary-studio","晚风","local",new ArrayList<>(),1));
             lists.add(new ImportedPlaylist("test-diary-live","晚风","wy",List.of(queue.get(2)),2));
             AgentEnvironment env=(AgentEnvironment)Proxy.newProxyInstance(AgentEnvironment.class.getClassLoader(),new Class<?>[]{AgentEnvironment.class},(obj,m,args)->{
+                if(recommendationsRun){
+                    switch(m.getName()){
+                        case "agentRecommendations":
+                            if(args==null||args.length!=3||!"daily".equals(args[0])||!Integer.valueOf(5).equals(args[1])
+                                    ||!"R&B".equalsIgnoreCase(String.valueOf(args[2])))
+                                throw new AssertionError("Recommendation did not preserve exact style and count: "+Arrays.toString(args));
+                            recommendationReads++;
+                            return List.of(recommendation("a","源头回声"),recommendation("b","蓝色地平线"),
+                                recommendation("c","夜间留声机"),recommendation("d","散步信号"),recommendation("e","未读情书"));
+                        case "agentInsights":return main.agentInsights();
+                        case "agentRecent":return List.of(queue.get(0));
+                        default:throw new AssertionError("Unexpected port in read-only recommendation: "+m.getName());
+                    }
+                }
                 if(playlistRun){
                     // No live network. Real Android preferences and production
                     // MainActivity dispatch, create, add and read-back instead
@@ -107,6 +123,10 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 panel=(AgentPanel)read(main,"agentPanel");original=(AgentRuntime)read(main,"agentRuntime");
                 AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
                 test=new AgentRuntime(c,config,new AgentToolRegistry(c,env));field(main,"agentRuntime").set(main,test);return null;});
+            if(recommendationsOnly){
+                verifyRecommendationChip();
+                result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             ask();waitUntil(()->read(panel,"choicePanel") instanceof View view && view.getHeight()>0);
             ui(()->{
                 View card=(View)read(panel,"choicePanel");View edit=(View)read(panel,"input");
@@ -253,6 +273,75 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
             if(verifyPlaylist)verifyPlaylistChip();
             result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);
         }catch(Throwable error){result.putString("failure",android.util.Log.getStackTraceString(error));result.putString("checks",report.toString());finish(Activity.RESULT_CANCELED,result);}
+    }
+    private static Song recommendation(String id,String title){
+        return new Song("wy","qa-rnb-"+id,title,"合成曲库","模拟推荐记录","",123000);
+    }
+    private static void appendText(View v,StringBuilder out){
+        if(v instanceof TextView t)out.append(t.getText()).append('\n');
+        if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++)appendText(g.getChildAt(i),out);
+    }
+    private List<String> savedLibrarySignature()throws Exception{
+        List<String> result=new ArrayList<>();
+        for(ImportedPlaylist playlist:freshLists())result.add(playlist.toJson().toString());
+        result.add("favorites:"+songKeys(main.agentFavorites()));
+        return result;
+    }
+    private static List<String> songKeys(List<Song> songs){
+        List<String> result=new ArrayList<>();
+        for(Song song:songs)result.add(song.key());
+        return result;
+    }
+    private void verifyRecommendationChip()throws Exception{
+        recommendationsRun=true;
+        // startupComplete and the playback service bind are independent; do
+        // not compare the disconnected sentinel with a later connected state.
+        waitUntil(()->main.agentPlaybackState().optBoolean("connected"));
+        JSONObject before=main.agentPlaybackState();
+        List<String> queueBefore=songKeys(main.agentQueueSnapshot()), libraryBefore=savedLibrarySignature();
+        test.restoreConversation(new org.json.JSONArray()
+            .put(new JSONObject().put("role","user").put("content","分析最近常听"))
+            .put(new JSONObject().put("role","assistant").put("content","我已经读取到本机口味画像。")));
+        ui(()->{
+            View strip=(View)read(panel,"suggestions");
+            TextView chip=findText(strip,"给我 5 首 R&B");
+            Rect visible=new Rect();
+            check(chip!=null&&chip.isShown()&&chip.isEnabled()&&chip.getGlobalVisibleRect(visible)
+                &&chip.performClick(),"tapped real R&B suggestion after restoring a prior analysis");
+            return null;
+        });
+        waitUntil(()->recommendationReads==1&&(int)read(main,"agentPendingTurns")==0);
+        waitUntil(()->read(panel,"activeTrace")==null);
+        JSONObject task=persistedTask();
+        var receipts=task.getJSONArray("receipts");
+        boolean recVerified=false;
+        for(int i=0;i<receipts.length();i++){
+            JSONObject event=receipts.getJSONObject(i);
+            if("get_personalized_recommendations".equals(event.optString("name"))
+                &&event.optBoolean("success")&&event.optBoolean("verified")&&!event.optBoolean("ignored"))recVerified=true;
+            check(!event.optBoolean("write"),"no write receipt in read-only recommendation");
+        }
+        check(recVerified&&"done".equals(task.optString("phase"))&&"给我 5 首 R&B".equals(task.optString("goal")),
+            "real Android Agent query verified the R&B recommendation");
+        ui(()->{
+            StringBuilder rendered=new StringBuilder();
+            appendText((View)read(panel,"messages"),rendered);
+            String text=rendered.toString();
+            check(List.of("源头回声","蓝色地平线","夜间留声机","散步信号","未读情书").stream().allMatch(text::contains)
+                &&!text.contains("没有取得这项操作的授权")&&!text.contains("模型回复达到长度上限")
+                &&read(panel,"choicePanel")==null&&!imeOpen(),"five fixture tracks render without asking for write permission");
+            return null;
+        });
+        JSONObject after=main.agentPlaybackState();
+        check(writes==0&&queueWrites==0&&playlistWrites==0,"no explicit playback or library mutation port called");
+        check(libraryBefore.equals(savedLibrarySignature()),"recommendation did not change saved playlists or favorites");
+        check(after.optBoolean("connected")&&before.optBoolean("playing")==after.optBoolean("playing")
+             &&before.optString("song","").equals(after.optString("song",""))
+             &&before.optInt("queue_index",-1)==after.optInt("queue_index",-1)
+             &&queueBefore.equals(songKeys(main.agentQueueSnapshot())),
+             "recommendation did not change current playback or native queue");
+        check(true,"recommendation did not alter playback or library");
+        screenshot("v160-rnb-after-analysis.png");
     }
     private static final String CHIP="创建一个夜晚 R&B 歌单";
     private void tapPlaylistChip()throws Exception{

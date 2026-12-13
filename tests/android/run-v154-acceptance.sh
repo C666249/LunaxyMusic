@@ -54,6 +54,19 @@ queuepkg=com.xingyu.music.queueaccept155
 queueclass=com.xingyu.music.validation.Queue154Instrumentation
 choicepkg=com.xingyu.music.choiceaccept155
 choiceclass=com.xingyu.music.qa.V154ChoiceInstrumentation
+if [[ "${LUNAXY_160_RECOMMEND:-0}" == 1 ]]; then
+    build_runner "$choicepkg" "$choiceclass" "$root/tests/android/V154ChoiceInstrumentation.java"
+    "${adb[@]}" install -t "$debug"
+    "${adb[@]}" install --no-incremental -r -t "$work/$choicepkg/test.apk"
+    "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+    timeout 180 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e v160_recommend 1 "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log"
+    grep -F 'INSTRUMENTATION_CODE: -1' "$out/choice.log"
+    grep -F 'five fixture tracks render without asking for write permission' "$out/choice.log"
+    grep -F 'recommendation did not alter playback or library' "$out/choice.log"
+    "${adb[@]}" exec-out run-as com.xingyu.music cat files/v160-rnb-after-analysis.png > "$out/recommendation.png"
+    test -s "$out/recommendation.png"
+    exit 0
+fi
 build_runner "$queuepkg" "$queueclass" "$root/tests/android154/Queue154Instrumentation.java"
 build_runner "$choicepkg" "$choiceclass" "$root/tests/android/V154ChoiceInstrumentation.java"
 "${adb[@]}" install -t "$debug"

@@ -1,3 +1,8 @@
+# Lunaxy Stable V160 · 只读推荐与截断恢复
+
+- 基线 V159 Stable `cef0a5d8050990be70535950cca2768e602d52e7`，目标 160-stable / 1602；保留包名、固定签名、更新及播放链路。
+- 参见 [V160 发布说明](RELEASE_NOTES_V160.md) 与 [推荐及截断开发记录](dev-logs/V160-read-only-recommendation.md)。
+
 # Lunaxy Stable V159 · 已有结果核验与持续执行
 
 - 基线为 V158 Stable `800f009ba10bc958c785c8ee4a8d6209d952291d`，版本 159-stable / 1592，包名、固定签名、Stable 更新渠道与四线程下载不变。

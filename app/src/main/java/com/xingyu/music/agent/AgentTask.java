@@ -28,6 +28,7 @@ final class AgentTask {
     final String goal;
     final AgentSelection selection;
     final AgentPlaylistDraft draft;
+    final AgentRecommendation recommendation;
     AgentSelection.Display displayed;
     int currentIndex=-1;
     final JSONObject state;
@@ -49,6 +50,7 @@ final class AgentTask {
         selection=reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
         draft=selection==null?AgentPlaylistDraft.parse(input):null;
+        recommendation=selection==null&&draft==null?AgentRecommendation.parse(input):null;
         this.desiredCount=number(input,"([0-9]{1,3}|[一二三四五六七八九十两])\\s*首(?:类似|相似|推荐|新歌|没听过|未听过)");
         this.requestedMinutes=minutes(java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC)
                 .replaceAll("[《「“][^》」”]*[》」”]",""));
@@ -69,6 +71,10 @@ final class AgentTask {
                 }
                 need(AgentPlaylistDraft.CHECK,AgentPlaylistDraft.CREATE,AgentPlaylistDraft.ADD);
             }
+        }else if(recommendation!=null){
+            need(DISCOVER);
+            if(recommendation.inRange())enable(REC);
+            else awaiting=true;
         }else if(selection==null)derive(AgentEvidence.intentText(input));
         else if(selection.op==AgentSelection.Operation.ASK){awaiting=true;need("确认歌曲");}
         else {
@@ -235,6 +241,7 @@ final class AgentTask {
     }
     boolean needsPlanner(){if(draft!=null)return false;return required.size()>=3||hasWrites()&&required.size()>=2 && !required.contains(QUEUE_VIEW);}
     String stepFor(String name,JSONObject args){
+        if(recommendation!=null&&LOOKUP.equals(name))return DISCOVER;
         if(draft!=null){
             if(REC.equals(name))return LOOKUP_TRACK;
             if(AgentPlaylistDraft.GET.equals(name)&&pendingPlaylistEdit()!=null)return AgentPlaylistDraft.ADD;
@@ -313,6 +320,7 @@ final class AgentTask {
     }
     String checkTarget(String name,JSONObject args) {
         if(draft!=null)return draft.validate(name,args);
+        if(recommendation!=null)return recommendation.validate(name,args);
         if(name.equals(TIMER)){
             if(requestedMinutes<0||requestedMinutes>720||requestedMinutes==0&&!any(goal,"取消定时","取消睡眠","取消原定时","关闭定时器")
                     ||args.optInt("minutes",-1)!=requestedMinutes)
@@ -483,11 +491,14 @@ final class AgentTask {
             JSONObject p=result.optJSONObject("playlist");
             if(p!=null)track(p.optJSONArray("tracks"),availableRefs);
             if(draft!=null&&LOOKUP_TRACK.equals(k)&&!draft.enough())confirmed=false;
-            if(DISCOVER.equals(k)&& (candidates.isEmpty()||desiredCount>0&&candidates.size()<desiredCount))confirmed=false;
+            if(recommendation!=null&&DISCOVER.equals(k))confirmed=recommendation.enough();
+            else if(DISCOVER.equals(k)&& (candidates.isEmpty()||desiredCount>0&&candidates.size()<desiredCount))confirmed=false;
             if(ANALYZE.equals(k)&&!result.optBoolean("ready",false))confirmed=false;
             if(HISTORY.equals(k)&& result.has("tracks") && result.optJSONArray("tracks").length()==0)confirmed=false;
         }
-        String value=confirmed?"verified":notExecuted?status:write?"unverified":"failed";
+        if(recommendation!=null&&!blocked&&recommendation.needsCatalog())enable(LOOKUP);
+        String value=confirmed?"verified":notExecuted?status:write?"unverified":
+                recommendation!=null&&recommendation.hasRows()?"partial":"failed";
         JSONObject event=new JSONObject().put("name",name).put("step",k).put("state",value)
                 .put("at",System.currentTimeMillis()).put("ignored",blocked).put("success",confirmed);
         event.put("write",write&&!blocked&&!notExecuted&&!result.optBoolean("reconciled"));
@@ -605,7 +616,7 @@ final class AgentTask {
         if(required.isEmpty()&&!failed&&!rejected&&!awaiting&&state.optBoolean("answered"))return "answered";
         if(awaiting)return "waiting_confirmation";
         if(hasUncertain()&&verified.stream().noneMatch(AgentTask::writeStep))return "unverified";
-        if(!verified.isEmpty())return "partial";
+        if(!verified.isEmpty()||recommendation!=null&&recommendation.hasRows())return "partial";
         if(failed)return "failed";
         return rejected?"rejected":"failed";
     }

@@ -97,7 +97,7 @@ public final class AgentRuntime {
             }
         }
         final java.util.Set<String> seenReads=new java.util.HashSet<>();
-        boolean summarize,usefulRead;
+        boolean summarize,usefulRead,shortRetry;
         String fallback,previousStall;
         String batchKey()throws Exception{
             StringBuilder key=new StringBuilder();
@@ -348,12 +348,12 @@ public final class AgentRuntime {
         });
     }
 
-    /** These choices need native queue reads, never a model request for a guessed target. */
+    /** Local composer paths that can run without a model key, using native ports only. */
     public static boolean nativeQueueChoice(String goal){
         if(goal==null)return false;
         String clean=goal.trim();
         if(clean.equals("查看上次任务")||clean.equals("查看任务进度")||isResume(clean)
-                ||AgentPlaylistDraft.parse(clean)!=null)return true;
+                ||AgentPlaylistDraft.parse(clean)!=null||AgentRecommendation.parse(clean)!=null)return true;
         AgentSelection s=AgentSelection.parse(clean,null);
         return s!=null&&(s.byTitle||s.source==AgentSelection.Source.QUEUE&&(s.picker||s.titles.size()==1||s.routing()));
     }
@@ -465,6 +465,9 @@ public final class AgentRuntime {
             if(task.selection!=null){
                 selectionTurn(task,listener,provider,previous!=null);return;
             }
+            if(task.recommendation!=null&&(task.recommendation.direct()||provider.apiKey().trim().isEmpty())){
+                recommend(task,listener);return;
+            }
             requireKey(provider);
             if(task.needsPlanner()){
                 if(listener!=null)listener.onStatus("正在规划任务步骤");
@@ -509,6 +512,54 @@ public final class AgentRuntime {
         }
     }
 
+    /** Restart from the complete USER goal, never a fragment. This is a single
+     * replacement for the very first POST, not another retry budget. A no-tool
+     * request stays text-only. A self-contained read may use only its own stage
+     * from the original offer, not auxiliary reads, historical IDs or writes. */
+    private JSONObject retryShortRead(AgentTask task,ModelFrame f,JSONArray defs,
+            AgentConfigStore.Provider provider,Listener listener,AgentEvidence.Truncated cut)throws Exception{
+        checkActive();
+        if(f.round!=0||f.total!=0||client.requests()!=1||f.summarize||task.hasWrites()
+                ||task.hasUncertain()||task.awaiting||task.selection!=null||task.draft!=null
+                ||task.state.optInt("calls")!=0||task.required.size()>1)throw cut;
+        boolean textOnly=task.required.isEmpty();
+        JSONArray narrowed=new JSONArray();
+        if(textOnly){
+            if(!f.offered.isEmpty())throw cut;
+        }else{
+            if(task.useHistory())throw cut; // cannot discard a follow-up's referent
+            for(int i=0;i<defs.length();i++){
+                JSONObject item=defs.getJSONObject(i);
+                String name=item.getJSONObject("function").getString("name");
+                if(!f.offered.containsKey(name)||AgentToolRegistry.isMutation(name,new JSONObject().put("apply",true)))throw cut;
+                if(task.required.contains(task.stepFor(name,new JSONObject())))narrowed.put(item);
+            }
+            if(narrowed.length()==0)throw cut;
+        }
+        String prompt=textOnly
+                ?"仅根据当前问题简短回答，缺上下文就请用户补充。不得执行操作、承诺操作、声称已执行或输出指令。"
+                :"仅按当前请求调用一个对应的只读工具，使用最少必要参数。不要写入、猜测历史引用或输出解释。";
+        JSONArray fresh=new JSONArray().put(new JSONObject().put("role","system").put("content",prompt))
+                .put(new JSONObject().put("role","user").put("content",task.goal));
+        f.shortRetry=true;
+        f.offer(narrowed);
+        client.allowRetry(false);
+        f.round++;
+        task.state.put("round",f.round+1);
+        localState.checkpoint(task.state);
+        if(listener!=null)listener.onStatus("模型输出被截断，正在精简重试一次");
+        checkActive();
+        if(!workingProvider.matches(config.snapshot()))throw new IllegalStateException("模型配置已变化，已停止重试");
+        try{
+            JSONObject reply=firstMessage(textOnly?requestFinal(fresh,provider):requestWithTools(fresh,provider,narrowed));
+            checkActive();
+            if(!workingProvider.matches(config.snapshot()))throw new IllegalStateException("模型配置已变化，已丢弃重试结果");
+            return reply;
+        }catch(AgentEvidence.Truncated again){
+            throw new IllegalStateException("精简重试后回复仍被截断，已停止，没有执行任何操作。");
+        }
+    }
+
     /** Resume exactly where a model tool call paused. Counters span all panels and
      * rounds. An answered call gets exactly one message with its provider id. */
     private void runModel(AgentTask task,Listener listener,AgentConfigStore.Provider provider,ModelFrame f)throws Exception{
@@ -529,6 +580,15 @@ public final class AgentRuntime {
                         && f.networkRetries==0 && f.repairs==0);
                 JSONObject reply;
                 try{reply=firstMessage(f.summarize||defs.length()==0?requestFinal(f.turn,provider):requestWithTools(f.turn,provider,defs));}
+                catch(AgentEvidence.Truncated cut){
+                    checkActive();
+                    if(task.complete()&&!task.hasWrites()){
+                        // Keep the real displayed order and references even if
+                        // the optional model summary was truncated.
+                        end(task,listener,f.fallback!=null?f.fallback:nativeAnswer(task));return;
+                    }
+                    reply=retryShortRead(task,f,defs,provider,listener,cut);
+                }
                 catch(SocketTimeoutException timeout){
                     // A provider timeout is retryable only before any side-effect.
                     if(f.summarize||task.required.isEmpty()||!task.receipts.isEmpty()||task.hasUncertain()||f.networkRetries>=1)throw timeout;
@@ -552,7 +612,7 @@ public final class AgentRuntime {
                             task.markReadFailure();
                             end(task,listener,"没有可核对的执行回执，无法确认上次操作。本轮没有做更改。");return;
                         }
-                        AgentTask interpreted=task.interpretation(content);
+                        AgentTask interpreted=f.shortRetry?null:task.interpretation(content);
                         if(interpreted!=null){
                             if(interpreted.recallOnly()){
                                 progress(interpreted,listener);memoryTurn(interpreted,listener);return;
@@ -568,6 +628,7 @@ public final class AgentRuntime {
                         task.state.put("answered",true);
                         end(task,listener,readable);return;
                     }
+                    if(f.shortRetry)throw new IllegalStateException("精简重试后没有收到有效的查询指令，未执行。");
                     // Zero calls cannot advance an unfinished write, whatever wording
                     // the provider chose. Do not depend on a list of success phrases.
                     boolean emptyClaim=task.hasWrites()&&!task.complete();
@@ -592,6 +653,9 @@ public final class AgentRuntime {
                     end(task,listener,readable);return;
                 }
                 validateCallEnvelope(calls);
+                if(f.shortRetry&&(calls.length()!=1||!f.offered.containsKey(
+                        calls.getJSONObject(0).getJSONObject("function").getString("name"))))
+                    throw new IllegalStateException("重试指令超出本轮查询范围，未执行。");
                 if((f.total+=calls.length())>MAX_TOTAL_TOOL_CALLS)throw new IllegalStateException("已达到本轮工具执行上限");
                 JSONObject assistant=new JSONObject().put("role","assistant").put("content",
                         reply.isNull("content")?JSONObject.NULL:reply.getString("content")).put("tool_calls",calls);
@@ -613,6 +677,12 @@ public final class AgentRuntime {
                 else if(task.state.has("reason")&&!task.draft.themed)end(task,listener,nativeAnswer(task));
                 else prepareDraft(task,listener);
                 return;
+            }
+            if(f.shortRetry){
+                // A valid read is its own evidence. No second summary POST,
+                // correction loop, or replay of a rejected compact request.
+                if(!task.complete())task.markReadFailure();
+                end(task,listener,task.complete()&&f.fallback!=null?f.fallback:nativeAnswer(task));return;
             }
             if(task.complete()&&task.hasWrites()){end(task,listener,nativeAnswer(task));return;}
             if(f.summarize||task.required.isEmpty()){
@@ -640,6 +710,9 @@ public final class AgentRuntime {
     /** A silent or stalled provider is not evidence. Only deterministic
      * continuations already bounded by the original task may proceed here. */
     private boolean recoverBound(AgentTask task,Listener listener,ModelFrame f)throws Exception{
+        if(task.recommendation!=null&&!task.recommendation.attempted()&&f.total+2<=MAX_TOTAL_TOOL_CALLS){
+            recommend(task,listener);return true;
+        }
         boolean placement=task.boundQueueMove()&&f.total+2<=MAX_TOTAL_TOOL_CALLS;
         boolean timer=onlyTimer(task)&&AgentEvidence.explicitTimerTail(task.goal)
                 &&f.total<MAX_TOTAL_TOOL_CALLS&&task.permitted(AgentTask.TIMER,new JSONObject());
@@ -661,6 +734,14 @@ public final class AgentRuntime {
             return dispatch(task,call.name(),call.args().toString(),listener,false);
         });
     }
+    private void recommend(AgentTask task,Listener listener)throws Exception{
+        if(!task.recommendation.inRange()){
+            end(task,listener,"一次最多推荐 20 首，请指定 1 到 20 首。");return;
+        }
+        advance(task,listener,task.recommendation::next);
+        end(task,listener,nativeAnswer(task));
+    }
+
     private void prepareDraft(AgentTask task,Listener listener)throws Exception{
         AgentPlaylistDraft draft=task.draft;
         if(draft.themed){
@@ -691,7 +772,11 @@ public final class AgentRuntime {
     }
     private void end(AgentTask task,Listener listener,String answer)throws Exception{
         checkActive();
-        if(task.displayed!=null&&task.complete()&&!task.hasWrites()){
+        if(task.recommendation!=null&&task.recommendation.attempted()){
+            displayed=task.recommendation.hasRows()?task.recommendation.display():null;
+            answer=task.recommendation.render();
+            if(task.state.has("reason"))answer+="\n"+task.state.optString("reason");
+        }else if(task.displayed!=null&&task.complete()&&!task.hasWrites()){
             // Publish exactly the ordered rows that a future ordinal will address. Never bind
             // an arbitrary assistant-written list to the provider's hidden retrieval order.
             if(task.required.size()==1){
@@ -1017,6 +1102,11 @@ public final class AgentRuntime {
                     result=tools.readDraftPlaylist(args.getString("playlist"),task.draft.boundName());
                 }else result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
+                if(task.recommendation!=null){
+                    if(AgentTask.REC.equals(name))tools.supplementStyle(result,task.recommendation.style,task.recommendation.limit());
+                    checkActive();
+                    task.recommendation.observe(name,result,tools.avoidedArtist());
+                }
                 if(task.draft!=null)result=task.draft.verify(name,result,!task.verified.contains(AgentPlaylistDraft.CREATE));
                 if(AgentPlaylistDraft.GET.equals(name)&&task.pendingPlaylistEdit()!=null
                         &&result.optBoolean("success")&&result.optBoolean("verified")){

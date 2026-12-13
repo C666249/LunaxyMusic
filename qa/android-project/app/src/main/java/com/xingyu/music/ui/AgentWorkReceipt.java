@@ -42,6 +42,7 @@ public final class AgentWorkReceipt {
         String description(boolean ended) {
             return switch (state) {
                 case "verified" -> "已核验";
+                case "partial" -> "部分完成";
                 case "failed", "error" -> "失败";
                 case "rejected", "not_executed" -> "未执行";
                 case "waiting_confirmation", "confirmation_required" -> "待确认";
