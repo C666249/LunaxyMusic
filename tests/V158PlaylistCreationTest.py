@@ -26,3 +26,5 @@ public class PersonalizationStore {
     run(d,sources,jar,'com.xingyu.music.agent.PlaylistCreation158')
     sources.extend([AGENT.parent/'data/AgentGenreCatalog.java', AGENT/'AgentFollowUpAuthorization.java', ROOT/'tests/AgentRecommendation160.java'])
     run(d,sources,jar,'com.xingyu.music.agent.AgentRecommendation160')
+    sources.append(ROOT/'tests/AgentPlaylistPicker161.java')
+    run(d,sources,jar,'com.xingyu.music.agent.AgentPlaylistPicker161')

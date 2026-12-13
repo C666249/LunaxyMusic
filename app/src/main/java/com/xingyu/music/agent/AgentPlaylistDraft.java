@@ -31,6 +31,23 @@ final class AgentPlaylistDraft {
     private static final Pattern COUNT=Pattern.compile("(?:包含|含有|有|含)?([0-9]{1,3}|[一二两三四五六七八九十百]{1,5})\\s*首(?:歌曲|歌)?(?:的)?");
     private static final Pattern EMPTY_MARK=Pattern.compile("(?:^|的|[》」”]\\s*|\\s+)空(?:白)?$");
     private static final Pattern EMPTY_END=Pattern.compile("[,， ]*(?:先|暂时)?(?:不|别|不要|不用|无需)(?:添加|加|放入|加入|放)(?:任何)?(?:歌曲|歌|音乐)$");
+    // Recommendation source, selection and destination are distinct slots. A
+    // quoted name is never a search query. Match complete clauses only: an
+    // extra positive instruction may not disappear behind a negative suffix.
+    private static final Pattern LITERAL=Pattern.compile("《[^《》]+》|「[^「」]+」|“[^“”]+”|\"[^\"]+\"");
+    private static final String SEP="[,。;]?";
+    private static final Pattern PICK_TO=Pattern.compile(
+            "^([^,。;]{1,56}?)"+SEP+"(?:让我|给我|由我|我来)(?:自己)?(?:点选|选择|挑选|挑|选)(?:一下|几首|歌曲|喜欢的)?"+SEP
+            +"(?:(?:等我|我)?(?:选完|选好|挑好|点选)(?:之)?后"+SEP+"|然后|再)?"
+            +"(?:再)?(?:把|将)?(?:我)?(?:选中|挑中|选好|选|挑)(?:的)(?:歌曲|歌|曲目|那些|几首)?"
+            +"(?:加入|添加到|加到|加进|放进|放到|存到)(?:我的)?(?:已有的?|本地)?(?:歌单@|@(?:的)?歌单)(.*)$");
+    private static final Pattern RESTRICTION=Pattern.compile(
+            "(?:(?:如果|若)?(?:已经有|已有|有)(?:同名)?歌单"+SEP+"(?:就|则)?)?(?:直接)?(?:复用|使用|用)(?:已有|现有|原来|同名)(?:的)?(?:歌单)?"
+            +"|(?:也|并|先)?(?:不要|不用|无需|别|禁止|不)(?:再|自动|重复)?(?:新建|创建|建|播放|切歌)(?:歌单)?");
+    private static final Pattern SCENE=Pattern.compile("(?:适合|适宜)([一-龥]{1,8})听的");
+    static final String BIND="核对已有歌单";
+    final AgentRecommendation discovery;
+    private final Set<String> scene;
     final String name;
     final boolean themed;
     final int count;
@@ -45,7 +62,51 @@ final class AgentPlaylistDraft {
     private long importedAt;
 
     private AgentPlaylistDraft(String name,boolean themed,int count){
-        this.name=name;this.themed=themed;this.count=count;
+        this(name,themed,count,null,java.util.Collections.emptySet());
+    }
+    private AgentPlaylistDraft(String name,boolean themed,int count,AgentRecommendation discovery,Set<String> scene){
+        this.name=name;this.themed=themed;this.count=count;this.discovery=discovery;this.scene=scene;
+    }
+    String targetStep(){return discovery==null?CREATE:BIND;}
+
+    /** Existing-list transfers grant no creation right, even when users
+     * qualify "use the existing one" with a conditional. Keep spaces in IDs. */
+    private static AgentPlaylistDraft transfer(String input){
+        Matcher literal=LITERAL.matcher(input);
+        if(!literal.find())return null;
+        String name=literal.group().substring(1,literal.group().length()-1).trim();
+        String masked=input.substring(0,literal.start())+"@"+input.substring(literal.end());
+        if(name.isEmpty()||name.length()>64||name.matches("(?s).*[\\p{Cntrl}《》「」“”\"].*")||literal.find())return null;
+        String raw=java.text.Normalizer.normalize(masked,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        if(AgentEvidence.blocked(raw))return null;
+        Matcher route=PICK_TO.matcher(raw);
+        if(!route.matches())return null;
+        String tail=route.group(2).replaceFirst("[。!]$","");
+        if(!tail.isEmpty()){
+            // Parse one complete constraint at a time. In particular, neither
+            // "不要播放" nor "如果已有同名歌单" negates the requested addition.
+            Matcher clause=RESTRICTION.matcher(tail);
+            int at=0;
+            while(at<tail.length()){
+                if(",。;".indexOf(tail.charAt(at))>=0)at++;
+                if(!clause.region(at,tail.length()).lookingAt())return null;
+                at=clause.end();
+            }
+        }
+        String source=route.group(1);
+        Set<String> scene=java.util.Collections.emptySet();
+        Matcher qualifier=SCENE.matcher(source);
+        if(qualifier.find()){
+            String subject=qualifier.group(1);
+            scene=AgentMusicMemory.facets(subject);
+            if(scene.isEmpty()||any(subject,"不","别","禁止","删除","移除","加入","播放","而非"))return null;
+            source=qualifier.replaceFirst("");
+        }
+        AgentRecommendation discovery=AgentRecommendation.parse(source);
+        if(discovery==null||!discovery.inRange())return null;
+        // Count in "recommend N" is the candidate budget, not a requirement
+        // to select all N tracks. The user may confirm any nonempty subset.
+        return new AgentPlaylistDraft(name,true,0,discovery,scene);
     }
 
     /** Match a whole affirmative creation request, never a quoted example,
@@ -53,6 +114,8 @@ final class AgentPlaylistDraft {
     static AgentPlaylistDraft parse(String input) {
         if(input==null||input.length()>160||!input.contains("歌单"))return null;
         String text=input.trim();
+        AgentPlaylistDraft transfer=transfer(text);
+        if(transfer!=null)return transfer;
         String clean=text.replaceFirst("[，, ]*(?:不要|别|不|禁止)(?:复用|使用|用|改动|修改)(?:已有|现有|原来|原有|旧|同名)(?:的)?(?:歌单)?[。！!]?$","");
         Matcher cmd=COMMAND.matcher(clean);
         if(!cmd.matches())return null;
@@ -132,6 +195,8 @@ final class AgentPlaylistDraft {
     }
     void preview(AgentToolRegistry tools){
         if(themed&&!newOnly)targets=tools.draftTargets(name);
+        if(discovery!=null&&targets.isEmpty())
+            throw new IllegalArgumentException("没找到本地歌单《"+name+"》，未新建或添加歌曲。请核对歌单名。");
     }
     JSONArray targetOptions()throws Exception{
         JSONArray options=new JSONArray();
@@ -154,7 +219,7 @@ final class AgentPlaylistDraft {
         List<ImportedPlaylist> live=newOnly?new ArrayList<>():tools.draftTargets(name);
         boolean stable=targets.size()==live.size();
         for(int i=0;stable&&i<live.size();i++)stable=same(targets.get(i),live.get(i));
-        if(live.isEmpty()&&!stable)throw new IllegalArgumentException("原歌单已变化或删除，未另建或写入");
+        if(live.isEmpty()&&(discovery!=null||!stable))throw new IllegalArgumentException("原歌单已变化或删除，未另建或写入");
         targets=live;
         if(!stable||live.size()>1&&choice<0){
             choosingTarget=true;
@@ -185,12 +250,14 @@ final class AgentPlaylistDraft {
         return true;
     }
     String insufficient(){
+        if(discovery!=null)return "本次没有找到可核对的"+discovery.style+"候选歌曲，未修改《"+name+"》。";
         return "曲库中可供核对的候选有 "+candidates.size()+" 首"+(count>0?"，不足 "+count+" 首":"")+"，没有创建歌单。可以换个曲风或歌手再试。";
     }
 
     private static String key(String tool,String query){return tool+":"+AgentMusicMemory.normalize(query);}
     String validate(String tool,JSONObject args){
         if(AgentTask.LOOKUP.equals(tool)||AgentTask.REC.equals(tool)){
+            if(discovery!=null)return discovery.validate(tool,args);
             String raw=args.optString(AgentTask.LOOKUP.equals(tool)?"query":"style","").trim();
             String query=AgentMusicMemory.normalize(raw);
             String topic=AgentMusicMemory.normalize(name),genre=AgentMusicMemory.normalize(style());
@@ -202,7 +269,7 @@ final class AgentPlaylistDraft {
                 return "候选检索必须限定在用户指定的歌单主题或曲风内";
             if(sources.size()>=2||enough()||!sources.add(key(tool,raw)))return "候选检索已完成或达到本次检索上限";
         }else if(CREATE.equals(tool)){
-            if(name.isEmpty()||!name.equals(args.optString("name"))||!targetId.isEmpty()||themed&&!approved())
+            if(discovery!=null||name.isEmpty()||!name.equals(args.optString("name"))||!targetId.isEmpty()||themed&&!approved())
                 return "未确认创建该歌单，或名称与本轮要求不符";
         }else if(GET.equals(tool)||ADD.equals(tool)){
             if(targetId.isEmpty()||!targetId.equals(args.optString("playlist")))return "只能读取或修改本轮已核对的歌单 ID";
@@ -236,7 +303,11 @@ final class AgentPlaylistDraft {
             if(song==null||song.optString("title","").trim().isEmpty()||song.optString("song_ref","").isEmpty())continue;
             String key=song.optString("key","");
             if(key.isEmpty()||candidates.containsKey(key))continue;
-            candidates.put(key,new JSONObject(song.toString()).put("track_number",candidates.size()+1));
+            JSONObject item=new JSONObject(song.toString()).put("track_number",candidates.size()+1);
+            if(discovery!=null&&item.has("catalog_category"))
+                item.put("label","第 "+(candidates.size()+1)+" 首 · "+item.optString("title")+" · "+item.optString("artist")
+                        +" · "+item.getString("catalog_category")+" 分类歌单");
+            candidates.put(key,item);
         }
     }
     JSONArray options()throws Exception{
@@ -259,12 +330,14 @@ final class AgentPlaylistDraft {
     }
     AgentGoalLoop.Call next(String stage)throws Exception{
         if(AgentTask.LOOKUP_TRACK.equals(stage)){
+            // Never treat keyword-only catalog matches as genre evidence.
+            if(discovery!=null)return discovery.attempted()?null:discovery.next(AgentTask.DISCOVER);
             String read=nextLookup();
             return read.isEmpty()?null:new AgentGoalLoop.Call(read,query(read));
         }
         if(CREATE.equals(stage)&&!reused)return new AgentGoalLoop.Call(CREATE,new JSONObject().put("name",name));
         if(ADD.equals(stage))return new AgentGoalLoop.Call(ADD,addArguments());
-        if(CHECK.equals(stage)||CREATE.equals(stage))
+        if(CHECK.equals(stage)||targetStep().equals(stage))
             return new AgentGoalLoop.Call(GET,new JSONObject().put("playlist",targetId));
         return null;
     }
@@ -285,7 +358,23 @@ final class AgentPlaylistDraft {
     JSONObject verify(String tool,JSONObject result,boolean ensuring)throws Exception{
         if(!result.optBoolean("success")||!result.optBoolean("verified"))return result;
         if(AgentTask.LOOKUP.equals(tool)||AgentTask.REC.equals(tool)){
-            collect(result.optJSONArray("tracks"));
+            JSONArray rows=result.optJSONArray("tracks");
+            if(discovery!=null&&rows!=null){
+                // Time-of-day is a soft metadata preference, never an audio claim.
+                // Promote actual title/album matches; preserve source order on ties.
+                if(!scene.isEmpty()){
+                    JSONArray preferred=new JSONArray();
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject r=rows.getJSONObject(i);
+                        if(!java.util.Collections.disjoint(scene,AgentMusicMemory.facets(r.optString("title")+" "+r.optString("album"))))
+                            preferred.put(r);
+                    }
+                    collect(preferred);
+                }
+                collect(rows);
+                if(!enough())return result.put("success",false).put("verified",false).put("error",insufficient());
+                result.put("tracks",options());
+            }else collect(rows);
             return result;
         }
         JSONObject list=result.optJSONObject("playlist");

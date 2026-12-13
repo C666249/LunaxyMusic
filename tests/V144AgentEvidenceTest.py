@@ -41,7 +41,8 @@ assert 'verified.containsAll(required)' in runtime
 assert 'AgentEvidence.checkFinish' in runtime
 assert 'awaitPlayback(song.key(),true' in registry
 assert 'AgentEvidence.playbackReady' in registry and 'preparing' in registry
-assert 'expected.equals(queueKeys(after))' in registry
+assert 'sameRecordings(p.after,after)' in registry
+assert 'first-cursor!=p.receipt.optInt("requested_upcoming_number",-1)' in registry
 assert 'task.get(1500L' in main and 'task.cancel(false)' in main
 assert 'new AgentSemanticGlyph' in (p.parent/'ui/AgentToolTimelineRow.java').read_text()
 print('PASS: V144 Agent policy, response completion and native receipt contracts')

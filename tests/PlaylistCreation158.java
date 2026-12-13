@@ -18,10 +18,21 @@ final class PlaylistCreation158 implements AgentRuntime.Listener {
     final class StoreEnv extends FakeMusicEnv {
         int creates,recommendations;
         boolean ignoreAdd,ignoreCreation,badRead,lateCollision,loseAck,swapGeneration;
-        String query,style;
+        String query,style,mode;
+        int categoryReads;
+        AgentEnvironment.CategoryTracks category;
+        Runnable duringCategory;
+        boolean discoveryFailed;
+        @Override public CategoryTracks agentCategoryRecommendations(String style){
+            categoryReads++;
+            if(duringCategory!=null)duringCategory.run();
+            return category;
+        }
         @Override public List<Song> agentSearchCatalog(String q,int limit){query=q;return super.agentSearchCatalog(q,limit);}
         @Override public List<Song> agentRecommendations(String mode,int limit,String tag){
-            recommendations++;style=tag;return super.agentRecommendations(mode,limit);
+            recommendations++;style=tag;this.mode=mode;
+            if(discoveryFailed)throw new IllegalStateException("发现服务暂不可用");
+            return super.agentRecommendations(mode,limit);
         }
         LibraryStore store(){return new LibraryStore(context);}
         public List<ImportedPlaylist> agentPlaylists(){

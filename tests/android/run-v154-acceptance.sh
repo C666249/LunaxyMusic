@@ -54,6 +54,21 @@ queuepkg=com.xingyu.music.queueaccept155
 queueclass=com.xingyu.music.validation.Queue154Instrumentation
 choicepkg=com.xingyu.music.choiceaccept155
 choiceclass=com.xingyu.music.qa.V154ChoiceInstrumentation
+if [[ "${LUNAXY_161_REPORTED:-0}" == 1 ]]; then
+    build_runner "$choicepkg" "$choiceclass" "$root/tests/android/V154ChoiceInstrumentation.java"
+    "${adb[@]}" install -t "$debug"
+    "${adb[@]}" install --no-incremental -r -t "$work/$choicepkg/test.apk"
+    "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+    timeout 240 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e v161_reported 1 "$choicepkg/$choiceclass" 2>&1 | tee "$out/choice.log"
+    grep -F 'INSTRUMENTATION_CODE: -1' "$out/choice.log"
+    grep -F 'reported queue wording places exact song third' "$out/choice.log"
+    grep -F 'reported choice writes exact existing list' "$out/choice.log"
+    for shot in v161-queue-offset v161-playlist-picker v161-playlist-done; do
+        "${adb[@]}" exec-out run-as com.xingyu.music cat "files/$shot.png" > "$out/$shot.png"
+        test -s "$out/$shot.png"
+    done
+    exit 0
+fi
 if [[ "${LUNAXY_160_RECOMMEND:-0}" == 1 ]]; then
     build_runner "$choicepkg" "$choiceclass" "$root/tests/android/V154ChoiceInstrumentation.java"
     "${adb[@]}" install -t "$debug"

@@ -1,3 +1,8 @@
+# Lunaxy Stable V161 · 实际队列落点与推荐选歌
+
+- 基线 V160 Stable `f1dfe1e5c1c71f89998d1e89b17a32fa0fb3259e`，版本 161-stable / 1612。保留原包名、固定签名、播放链路和 Stable 更新渠道。
+- 参见 [V161 发布说明](RELEASE_NOTES_V161.md) 与 [真机反馈复现记录](dev-logs/V161-queue-and-playlist.md)。
+
 # Lunaxy Stable V160 · 只读推荐与截断恢复
 
 - 基线 V159 Stable `cef0a5d8050990be70535950cca2768e602d52e7`，目标 160-stable / 1602；保留包名、固定签名、更新及播放链路。

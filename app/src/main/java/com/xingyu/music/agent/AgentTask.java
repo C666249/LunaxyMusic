@@ -26,6 +26,7 @@ final class AgentTask {
     private static final String[] PLAYLIST_WRITES={"create_playlist","rename_playlist","delete_playlist",
             "add_songs_to_playlist","remove_songs_from_playlist","reorder_playlist"};
     final String goal;
+    final boolean queuePositionCheck;
     final AgentSelection selection;
     final AgentPlaylistDraft draft;
     final AgentRecommendation recommendation;
@@ -47,7 +48,8 @@ final class AgentTask {
 
     AgentTask(String input) throws Exception {this(input,null,false);}
     AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites) throws Exception {
-        selection=reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
+        queuePositionCheck=!reconcileFavorites&&AgentQueuePlacement.asksPosition(input);
+        selection=queuePositionCheck?null:reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
         draft=selection==null?AgentPlaylistDraft.parse(input):null;
         recommendation=selection==null&&draft==null?AgentRecommendation.parse(input):null;
@@ -61,21 +63,24 @@ final class AgentTask {
             if(draft.name.isEmpty()){awaiting=true;need("确认歌单名");}
             else {
                 if(draft.themed){
-                    need(LOOKUP_TRACK);enable(LOOKUP,REC);
+                    need(LOOKUP_TRACK);enable(REC);
+                    if(draft.discovery==null)enable(LOOKUP);
                 }
-                need(AgentPlaylistDraft.CREATE,LOOKUP_TRACK);
-                enable(AgentPlaylistDraft.CREATE,AgentPlaylistDraft.GET);
+                need(draft.targetStep(),LOOKUP_TRACK);
+                enable(AgentPlaylistDraft.GET);
+                if(draft.discovery==null)enable(AgentPlaylistDraft.CREATE);
                 if(draft.themed){
-                    need(AgentPlaylistDraft.ADD,AgentPlaylistDraft.CREATE);
+                    need(AgentPlaylistDraft.ADD,draft.targetStep());
                     enable(AgentPlaylistDraft.ADD);
                 }
-                need(AgentPlaylistDraft.CHECK,AgentPlaylistDraft.CREATE,AgentPlaylistDraft.ADD);
+                need(AgentPlaylistDraft.CHECK,draft.targetStep(),AgentPlaylistDraft.ADD);
             }
         }else if(recommendation!=null){
             need(DISCOVER);
             if(recommendation.inRange())enable(REC);
             else awaiting=true;
-        }else if(selection==null)derive(AgentEvidence.intentText(input));
+        }else if(queuePositionCheck){need(QUEUE_VIEW);enable(QUEUE);}
+        else if(selection==null)derive(AgentEvidence.intentText(input));
         else if(selection.op==AgentSelection.Operation.ASK){awaiting=true;need("确认歌曲");}
         else {
             if(selection.byTitle)enable(LOOKUP);
@@ -226,7 +231,7 @@ final class AgentTask {
     // destination ID; a new same-name object is never proof of that create.
     JSONObject pendingPlaylistEdit(){
         JSONObject open=state.optJSONObject("in_flight");
-        if(draft==null||!draft.themed||draft.id().isEmpty()||!verified.contains(AgentPlaylistDraft.CREATE)
+        if(draft==null||!draft.themed||draft.id().isEmpty()||!verified.contains(draft.targetStep())
                 ||verified.contains(AgentPlaylistDraft.ADD)||open==null||open.length()!=1)return null;
         JSONObject action=open.optJSONObject(AgentPlaylistDraft.ADD);
         if(action==null||!AgentPlaylistDraft.ADD.equals(action.optString("name")))return null;
@@ -245,8 +250,8 @@ final class AgentTask {
         if(draft!=null){
             if(REC.equals(name))return LOOKUP_TRACK;
             if(AgentPlaylistDraft.GET.equals(name)&&pendingPlaylistEdit()!=null)return AgentPlaylistDraft.ADD;
-            if(AgentPlaylistDraft.GET.equals(name))return draft.reused()&&!verified.contains(AgentPlaylistDraft.CREATE)
-                    ?AgentPlaylistDraft.CREATE:AgentPlaylistDraft.CHECK;
+            if(AgentPlaylistDraft.GET.equals(name))return draft.reused()&&!verified.contains(draft.targetStep())
+                    ?draft.targetStep():AgentPlaylistDraft.CHECK;
         }
         return switch(name){
             case RECENT -> HISTORY;case PROFILE -> ANALYZE;case REC,"find_similar_songs" -> DISCOVER;
@@ -522,7 +527,7 @@ final class AgentTask {
                     receipts.add("写入回执中断，已回读核验《"+draft.boundName()+"》的歌曲和顺序 · 新增 "
                             +state.getJSONObject("draft_proof").getInt("added")+" 首，未重复写入");
                 }
-                if(draft!=null&&AgentPlaylistDraft.CREATE.equals(k)){
+                if(draft!=null&&draft.targetStep().equals(k)){
                     state.put("draft_proof",draft.proof());
                     if(!write&&draft.reused()&&result.optBoolean("reused")){
                         receipts.add("已复用并核验歌单《"+draft.boundName()+"》");
@@ -560,14 +565,15 @@ final class AgentTask {
             JSONObject event=old.getJSONObject(i);events.put(event);
             String k=event.optString("step");
             // Volatile reads must run again; song_refs are never restored across process death.
-            if(writeStep(k)&&required.contains(k)&&!event.optBoolean("ignored",true)&&event.optBoolean("success",false)
+            boolean bound=AgentPlaylistDraft.BIND.equals(k)&&state.has("draft_proof")&&event.optBoolean("reused");
+            if((writeStep(k)||bound)&&required.contains(k)&&!event.optBoolean("ignored",true)&&event.optBoolean("success",false)
                     &&event.optBoolean("verified",false)&&"verified".equals(event.optString("state"))){
                 verified.add(k);steps.getJSONObject(k).put("state","verified").put("tool",event.optString("name"));
                 receipts.add(event.optBoolean("reused")?"保留已核验的原歌单，未重复创建":
                         "保留上次已核验的"+label(k)+"，未重复写入");
             }
         }
-        if(draft!=null&&state.has("draft_proof")&&verified.contains(AgentPlaylistDraft.CREATE)){
+        if(draft!=null&&state.has("draft_proof")&&verified.contains(draft.targetStep())){
             if(draft.themed&&"verified".equals(prior.getJSONObject("steps").getJSONObject(LOOKUP_TRACK).optString("state"))){
                 verified.add(LOOKUP_TRACK);
                 steps.put(LOOKUP_TRACK,prior.getJSONObject("steps").getJSONObject(LOOKUP_TRACK));
@@ -590,6 +596,7 @@ final class AgentTask {
         }
     }
     String stepLabel(String k){
+        if(draft!=null&&draft.discovery!=null&&LOOKUP_TRACK.equals(k))return DISCOVER;
         if(draft!=null&&draft.themed&&AgentPlaylistDraft.CREATE.equals(k)){
             if(draft.reused())return "复用已有歌单";
             if(draft.id().isEmpty())return "确认目标歌单";

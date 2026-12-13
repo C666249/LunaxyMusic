@@ -53,14 +53,33 @@ public final class AgentQueuePlacement {
     }
     private static final String NUM="([0-9]{1,6}|[零〇一二两三四五六七八九十百千]{1,8})";
     private static final String UNIT="(?:首|个(?:位置)?|位(?:置)?|曲|项)";
+    // "第 N 个待播位置" is relative even without an explicit playhead prefix.
+    // Bind the complete ordinal *before* considering an immediate-next default.
+    // The native single-title route and provider preflight share this grammar.
+    private static final String CURRENT="(?:当前(?:正在播放的)?(?:这首)?|这首|现在播放的|正在播放的)(?:歌曲|曲目|歌|音乐)?";
+    private static final String RELATIVE="(?:下(?:面的)?|待播(?:队列|列表)?(?:里|中|的)?|接下来(?:(?:要|会|将|准备)?(?:播放|播|听|放))?(?:的)?"
+            +"|(?:从)?"+CURRENT+"(?:之后|后面|后边|往后数|向后数|起往后|往后|向后|后))(?:排在|排到|排|的)?";
+    private static final String PENDING_UNIT="(?:个|首|位)?待播(?:位置|顺位|位|歌曲|曲目|歌)?";
+    private static final String UPCOMING_UNIT="(?:"+PENDING_UNIT+"|"+UNIT+")";
     private static final java.util.regex.Pattern UPC=java.util.regex.Pattern.compile(
-        "(?:下(?:面的)?|待播(?:队列|列表)?(?:里|中|的)?|接下来(?:(?:要|会|将|准备)?(?:播放|播|听|放))?(?:的)?|从(?:当前|这首)(?:歌曲|歌|曲目)?(?:往后数|向后数|起往后)|(?:当前|这首)(?:歌|曲目)?(?:之后|后面|后))(?:排在|排到|排|的)?第"+NUM+UNIT);
+            RELATIVE+"第"+NUM+UPCOMING_UNIT+"|第"+NUM+PENDING_UNIT);
+    private static final java.util.regex.Pattern PLACE=java.util.regex.Pattern.compile(
+            "(?:"+RELATIVE+"第"+NUM+UPCOMING_UNIT+"|第"+NUM+PENDING_UNIT+"|(?:播放队列|队列)?(?:的)?第"+NUM+UNIT+")(?:歌曲|歌)?");
+    static boolean singleDestination(String text){return PLACE.matcher(text).matches();}
+    /** This is a read-only reference to the previous placement, never permission
+     * to move a track or skip playback in response to "怎么变成下一首了". */
+    static boolean asksPosition(String input){
+        String text=norm(input);
+        if(text.length()>90||text.matches(".*(?:[《「“]|不要|别查|别读|不许|禁止|别调用|只解释|重排|从队列|重新|改到|挪到|移动到).*"))return false;
+        return text.matches(".*(?:怎么|为什么|为啥).*(?:变|排|放|加).*(?:下一首|待播|第"+NUM+UNIT+").*")
+                ||text.matches("(?:刚刚|刚才|那首|这首|它|现在|目前|到底|实际|最新|的|歌|曲|呢|又|在|排|队列|待播){1,20}第几(?:个|位|首|个位置)?[啊呀吗呢。?!]*");
+    }
     private static final java.util.regex.Pattern GAP=java.util.regex.Pattern.compile(
         "第"+NUM+UNIT+"(?:歌曲|歌)?(?:的)?(后面|后边|之后|后|前面|前边|之前|前)");
     private static final java.util.regex.Pattern FIN=java.util.regex.Pattern.compile(
         "(?:(?:插|放|排|加|移|调|挪)(?:入|进|到|在|为|成|至)?(?:播放)?(?:队列|列表|清单)?(?:的|中|里)?|(?:播放)?(?:队列|列表)(?:的|中|里)?|位置(?:是|为))第"+NUM+UNIT);
     private static final java.util.regex.Pattern QUOTED=java.util.regex.Pattern.compile("[《「“]([^》」”]+)[》」”](?:的)?(后面|后边|之后|后|前面|前边|之前|前)");
-    private static final java.util.regex.Pattern SOURCE_ONE=java.util.regex.Pattern.compile("^(?:把|将|从|请把|帮我把)(?:当前|我的)?(?:播放)?(?:队列|列表)(?:中的|里的|中|里|的)?第"+NUM+UNIT+"(?:歌曲|歌)?(?=(?:放到|放在|加到|加进|加在|加入|添加|插到|插在|排到|排在|挪到|移到))");
+    private static final java.util.regex.Pattern SOURCE_ONE=java.util.regex.Pattern.compile("^(?:把|将|从|请把|帮我把)(?:当前|我的)?(?:播放)?(?:队列|列表)(?:中的|里的|中|里|的)?第"+NUM+UNIT+"(?:歌曲|歌)?(?=(?:放到|放在|加到|加进|加在|加入|添加|插到|插在|排到|排在|挪到|移到|移动到|挪动到))");
     static int sourceNumber(String raw){java.util.regex.Matcher m=SOURCE_ONE.matcher(norm(raw));return m.find()?ordinal(m.group(1)):-1;}
     private static String norm(String s){return java.text.Normalizer.normalize(s==null?"":s,java.text.Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("\\s+","");}
     static int ordinal(String s){
@@ -79,9 +98,13 @@ public final class AgentQueuePlacement {
         // “把队列第2首放到第5首” has one source ordinal and one destination, not two targets.
         plain=SOURCE_ONE.matcher(plain).replaceFirst("");
         java.util.regex.Matcher m=UPC.matcher(plain);
-        while(m.find())found.add(new Intent(Kind.UPCOMING,ordinal(m.group(1)),"",""));
+        while(m.find())found.add(new Intent(Kind.UPCOMING,ordinal(m.group(1)!=null?m.group(1):m.group(2)),"",""));
         // The suffix of "接下来的第三首" is not an additional absolute destination.
         plain=UPC.matcher(plain).replaceAll("相对落点");
+        // A new or malformed relative expression must not collapse to NEXT or FINAL.
+        if(plain.matches(".*"+CURRENT+"(?:之后|后面|后边|往后|向后|后)[^,。;!?]{0,15}第[0-9零〇一二两三四五六七八九十百千].*")
+                ||plain.matches(".*第[^,。;!?]{1,15}待播位置.*"))
+            throw new IllegalArgumentException("待播位置不明确，请指定从当前歌曲往后数的第几首，未改动队列");
         m=GAP.matcher(plain);while(m.find())found.add(new Intent(m.group(2).startsWith("后")||m.group(2).equals("之后")?Kind.AFTER:Kind.BEFORE,ordinal(m.group(1)),"",""));
         plain=GAP.matcher(plain).replaceAll("序号锚点");
         m=FIN.matcher(plain);while(m.find())found.add(new Intent(Kind.FINAL,ordinal(m.group(1)),"",""));
