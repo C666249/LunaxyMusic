@@ -407,15 +407,24 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
             check(options(card).getCount()>=2&&!imeOpen(),"reported native picker has real fixture options and no keyboard");
             return null;
         });
-        pickOption(0);
+        int targetOption=ui(()->{
+            ListView rows=options((View)read(panel,"choicePanel"));
+            for(int i=0;i<rows.getCount();i++)
+                if(String.valueOf(rows.getItemAtPosition(i)).contains("源头回声"))return i;
+            throw new AssertionError("Fixture recording missing from rendered picker");
+        });
+        pickOption(targetOption);
         check(newSongWrites==0&&newPlaylistWrites==0,"reported picker selection alone does not write");
         screenshot("v161-playlist-picker.png");
         click("确认选择");waitForDone();
         List<ImportedPlaylist> result=freshLists();
-        check(result.size()==1&&existing.id.equals(result.get(0).id)&&newPlaylistWrites==0&&newSongWrites==1
+        if(!(result.size()==1&&existing.id.equals(result.get(0).id)&&newPlaylistWrites==0&&newSongWrites==1
             &&result.get(0).songs.size()==2&&songKeys(result.get(0).songs).containsAll(songKeys(existing.songs))
-            &&songKeys(result.get(0).songs).contains(recommendation("a","源头回声").key()),
-            "reported choice writes exact existing list and preserves old songs");
+            &&result.get(0).songs.stream().anyMatch(s->"qa-rnb-a".equals(s.sourceId))))
+            throw new AssertionError("Wrong verified playlist state after selecting named row: "+result.stream()
+                .map(l->l.name+" "+l.id+" "+l.songs.stream().map(s->s.sourceId).toList()).toList()
+                +"; create="+newPlaylistWrites+" add="+newSongWrites+" task="+persistedTask());
+        check(true,"reported choice writes exact existing list and preserves old songs");
         check("done".equals(persistedTask().optString("phase")),"actual playlist goal completed after persisted readback");
         JSONObject playbackAfter=main.agentPlaybackState();
         check(queueWrites==1&&before.equals(songKeys(queue))&&queue.get(cursor)==active
