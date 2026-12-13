@@ -140,6 +140,11 @@ final class AgentTask {
         Set<String> writes=AgentEvidence.required(text);
         hasExplicitFollowUp=any(text,"上一条","刚才","那几首","这几首","上面几首","刚推荐","上面那","它们","这首","那首","上面第","上一首推荐");
         if(AgentEvidence.blocked(text)||any(text,"不要读取","别读取","不要查询","不要调用工具"))return;
+        if(AgentPlaylistDraft.unresolvedChoice(goal)){
+            awaiting=true;need("确认选曲要求");
+            state.put("reason","还没确定你想选的歌曲或目标。请指定曲风和已有歌单名，未替你选歌或写入。");
+            return;
+        }
         boolean recall=AgentEvidence.memoryQuery(text);
         boolean memoryWrite=writes.contains("taste");
         boolean related=any(text,"相似","类似","推荐","私人雷达","每日发现","找新歌","首新歌","没听过");

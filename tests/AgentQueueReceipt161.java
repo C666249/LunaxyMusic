@@ -101,6 +101,28 @@ final class AgentQueueReceipt161 {
         }finally{rt.shutdown();listener.runtime.shutdown();}
         System.out.println("PASS 161 playhead changed after journal commit → unverified, no repeat write");
     }
+    static void modelMove()throws Exception{
+        for(int source:List.of(5,19)){
+            AgentNativeWire157 t=scenario();
+            try{
+                Song requested=t.env.queue.get(source-1), playing=t.env.playing;
+                json(envelope(text("{}"),"stop"));
+                json(envelope(message(fn("r","get_play_queue","{}"),fn("s","get_now_playing","{}")),"tool_calls"));
+                // Provider's absolute 'to' is wrong, even the cursor itself can shift.
+                json(envelope(message(fn("m","edit_play_queue",new JSONObject().put("action","move")
+                        .put("from",source-1).put("to",18).toString())),"tool_calls"));
+                t.turn("把播放队列第"+source+"首移动到当前歌曲之后的第3个待播位置");
+                int gap=t.env.queue.indexOf(requested)-t.env.queue.indexOf(playing);
+                expect(t.env.playing==playing&&gap==3&&t.env.writes==1&&t.env.playbackChanges==0
+                        &&t.tools.equals(List.of("get_play_queue","get_now_playing","edit_play_queue"))&&"completed".equals(t.status),
+                        "unbound model move: "+t.status+" "+t.tools+" "+gap+" "+t.answer);
+                t.turn(QUESTION);
+                expect(t.tools.equals(List.of("get_play_queue"))&&t.answer.contains("待播第 3 首")&&t.env.writes==1,
+                        "failed to recheck prior edit: "+t.answer);
+            }finally{t.runtime.shutdown();}
+        }
+        System.out.println("PASS 161 provider edit_play_queue: source on either side of cursor, stale destination corrected, live recheck");
+    }
     public static void main(String[] args)throws Exception{
         fakeHttps();replay(GOAL,",\"position\":\"next\"");
         expect(bodies.isEmpty(),"simple request used provider");
@@ -108,6 +130,6 @@ final class AgentQueueReceipt161 {
             replay("请处理一下："+GOAL,arg);
             expect(bodies.size()==3&&script.isEmpty(),"provider preflight not exercised");
         }
-        followupAndIdentity();placements();changedAfterCommit();
+        followupAndIdentity();placements();changedAfterCommit();modelMove();
     }
 }

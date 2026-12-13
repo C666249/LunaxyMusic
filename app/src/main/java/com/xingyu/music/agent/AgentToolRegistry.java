@@ -905,6 +905,8 @@ public final class AgentToolRegistry {
                 result.put("first_upcoming_number",first-cursor).put("first_track_number",first+1)
                         .put("current_track_number",cursor+1).put("last_track_number",first+p.selected.size());
             }
+            if(p.selected.size()==1&&result.has("first_upcoming_number"))
+                result.put("placed_song_ref",songWithRef(p.selected.get(0)).getString("song_ref"));
             lastQueueRecordings=new ArrayList<>(after);lastReadCursor=p.active;
             result.put("queue",songsWithRefs(after,100));
         }else{

@@ -36,8 +36,9 @@ final class AgentPlaylistDraft {
     // extra positive instruction may not disappear behind a negative suffix.
     private static final Pattern LITERAL=Pattern.compile("《[^《》]+》|「[^「」]+」|“[^“”]+”|\"[^\"]+\"");
     private static final String SEP="[,。;]?";
+    private static final Pattern USER_PICKS=Pattern.compile("(?:让我|给我|由我|我来|供我)(?:自己)?(?:点选|选择|挑选|挑|选)");
     private static final Pattern PICK_TO=Pattern.compile(
-            "^([^,。;]{1,56}?)"+SEP+"(?:让我|给我|由我|我来)(?:自己)?(?:点选|选择|挑选|挑|选)(?:一下|几首|歌曲|喜欢的)?"+SEP
+            "^([^,。;]{1,56}?)"+SEP+USER_PICKS+"(?:一下|几首|歌曲|喜欢的)?"+SEP
             +"(?:(?:等我|我)?(?:选完|选好|挑好|点选)(?:之)?后"+SEP+"|然后|再)?"
             +"(?:再)?(?:把|将)?(?:我)?(?:选中|挑中|选好|选|挑)(?:的)(?:歌曲|歌|曲目|那些|几首)?"
             +"(?:加入|添加到|加到|加进|放进|放到|存到)(?:我的)?(?:已有的?|本地)?(?:歌单@|@(?:的)?歌单)(.*)$");
@@ -68,6 +69,15 @@ final class AgentPlaylistDraft {
         this.name=name;this.themed=themed;this.count=count;this.discovery=discovery;this.scene=scene;
     }
     String targetStep(){return discovery==null?CREATE:BIND;}
+
+    // When another recommendation/selection phrasing falls outside the native
+    // route, the generic model must not replace a required user decision.
+    static boolean unresolvedChoice(String input){
+        if(!input.contains("歌单"))return false;
+        String text=LITERAL.matcher(input).replaceAll("@").replaceAll("\\s+","");
+        if(text.equals("@"))text=input;
+        return text.contains("歌单")&&USER_PICKS.matcher(text).find()&&any(text,"加入","加到","添加","加进","放进","放到","存到");
+    }
 
     /** Existing-list transfers grant no creation right, even when users
      * qualify "use the existing one" with a conditional. Keep spaces in IDs. */
@@ -179,7 +189,8 @@ final class AgentPlaylistDraft {
                 :"只调用 create_playlist，name 必须与用户指定的《"+name+"》完全相同。不要加歌。";
     }
     boolean approved(){return approved!=null&&approved.length()>0;}
-    boolean enough(){return candidates.size()>=Math.max(count,1);}
+    private int candidateCount(){return discovery!=null?discovery.count:count;}
+    boolean enough(){return candidates.size()>=Math.max(candidateCount(),1);}
     String id(){return targetId;}
     String boundName(){return targetName;}
     String before(){return before;}
@@ -250,7 +261,11 @@ final class AgentPlaylistDraft {
         return true;
     }
     String insufficient(){
-        if(discovery!=null)return "本次没有找到可核对的"+discovery.style+"候选歌曲，未修改《"+name+"》。";
+        if(discovery!=null){
+            String reason=candidates.isEmpty()?"本次没有找到可核对的"+discovery.style+"候选歌曲":
+                    "只找到 "+candidates.size()+" 首可核对的候选歌曲，不足 "+candidateCount()+" 首";
+            return reason+"，未修改《"+name+"》。";
+        }
         return "曲库中可供核对的候选有 "+candidates.size()+" 首"+(count>0?"，不足 "+count+" 首":"")+"，没有创建歌单。可以换个曲风或歌手再试。";
     }
 

@@ -441,6 +441,9 @@ public final class AgentRuntime {
             localState.checkpoint(task.state);
             if(listener!=null)listener.onStatus("正在分析本轮目标");
             progress(task,listener);
+            if(task.awaiting&&task.state.has("reason")){
+                end(task,listener,task.state.getString("reason"));return;
+            }
             if(task.draft!=null){
                 if(previous!=null&&task.verified.contains(task.draft.targetStep())){
                     // No replay after process death. Read back the prior target
@@ -1123,11 +1126,10 @@ public final class AgentRuntime {
                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
                 if(task.queuePositionCheck&&AgentTask.QUEUE.equals(name)&&result.optBoolean("success"))
                     result=tools.checkPlacement(result,lastPlacement.ref(),lastPlacement.actual());
-                if("add_to_queue".equals(name)&&result.optBoolean("success")&&result.optBoolean("verified")
-                        &&result.has("first_upcoming_number")&&result.optInt("placed_count")==1){
-                    JSONObject added=result.getJSONArray("added").getJSONObject(0);
-                    lastPlacement=new Placement(added.getString("song_ref"),result.getInt("first_upcoming_number"),System.nanoTime());
-                }
+                if(("add_to_queue".equals(name)||"edit_play_queue".equals(name))
+                        &&result.optBoolean("success")&&result.optBoolean("verified")
+                        &&result.has("first_upcoming_number")&&result.has("placed_song_ref"))
+                    lastPlacement=new Placement(result.getString("placed_song_ref"),result.getInt("first_upcoming_number"),System.nanoTime());
                 AgentRecommendation source=task.draft!=null&&AgentTask.REC.equals(name)
                         ?task.draft.discovery:task.recommendation;
                 if(source!=null){
