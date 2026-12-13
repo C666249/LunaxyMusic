@@ -130,6 +130,7 @@ public final class AgentTasteFeedback {
     final class Pass {
         private final List<Rule> rules;
         private boolean observed,filtered;
+        private final java.util.Set<String> blockedStyles=new java.util.HashSet<>();
         private final java.util.Map<String,Item> items=new java.util.LinkedHashMap<>();
         Pass(List<Rule> rules){this.rules=rules;}
 
@@ -143,7 +144,7 @@ public final class AgentTasteFeedback {
             if(!tag.isEmpty())for(Rule r:rules)if(r.action==Action.MUTE&&r.seed.style.equals(tag))return true;
             return false;
         }
-        void blockedCategory(){observed=true;filtered=true;}
+        void blockedCategory(String style){filtered=true;blockedStyles.add(MusicStyleEvidence.exactTag(style));}
         boolean filtered(){return filtered;}
 
         /** Never promote a search keyword, song title or inferred listening habit to a genre tag. */
@@ -162,18 +163,21 @@ public final class AgentTasteFeedback {
                 if(r.action==Action.MORE){
                     // The seed itself isn't "more". Prefer a different recording,
                     // with the same artist first, then a verified matching category.
-                    if(sameTrack)return -1;
+                    if(sameTrack){
+                        if(r.scope==Scope.NEXT)return -1;
+                        continue; // A lasting boost must not permanently suppress its own seed.
+                    }
                     if(sameArtist||sameStyle)best=Math.max(best,(r.scope==Scope.NEXT?4:0)+(sameArtist?2:1));
                 }
             }
             return best;
         }
         List<Song> rank(List<Song> source,String style,int limit) {
-            observed=true;
             if(source==null||source.isEmpty())return Collections.emptyList();
             List<Song> kept=new ArrayList<>();
             java.util.Map<Song,Integer> scores=new java.util.IdentityHashMap<>();
             for(Song song:source)if(song!=null){
+                observed=true;
                 int rank=rules.isEmpty()?0:score(seed(song.title,song.artist,song.album,style));
                 if(rank<0){filtered=true;continue;}
                 kept.add(song);scores.put(song,rank);
@@ -200,6 +204,7 @@ public final class AgentTasteFeedback {
             JSONArray out=new JSONArray();
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.getJSONObject(i);
+                observed=true;
                 Item item=seed(row.optString("title",""),row.optString("artist",""),row.optString("album",""),"");
                 if(muted(style)||score(item)<0){filtered=true;continue;}
                 out.put(row);
@@ -207,8 +212,13 @@ public final class AgentTasteFeedback {
             result.put("tracks",out);remember(out,"");
         }
         Offer finish(JSONArray displayed) {
-            if(!observed)return null;
-            synchronized(AgentTasteFeedback.this){once.removeAll(rules);}
+            if(!observed&&!filtered)return null;
+            synchronized(AgentTasteFeedback.this){
+                // An empty/unavailable catalog isn't a recommendation. A category blocked
+                // before requesting rows spends only its own explicit one-shot mute.
+                if(observed)once.removeAll(rules);
+                else once.removeIf(r->r.action==Action.MUTE&&blockedStyles.contains(r.seed.style)&&rules.contains(r));
+            }
             List<Item> shown=new ArrayList<>();
             if(displayed!=null)for(int i=0;i<displayed.length();i++){
                 JSONObject row=displayed.optJSONObject(i);

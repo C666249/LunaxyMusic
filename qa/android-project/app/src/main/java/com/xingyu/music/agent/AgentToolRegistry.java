@@ -179,7 +179,7 @@ public final class AgentToolRegistry {
                             .put("style_requested",style);
                     JSONArray tracks;
                     if(pass.muted(style)){
-                        pass.blockedCategory();tracks=new JSONArray();receipt.put("feedback_excluded_category",true);
+                        pass.blockedCategory(style);tracks=new JSONArray();receipt.put("feedback_excluded_category",true);
                     }else{
                         List<Song> songs=env.agentRecommendations(mode,pass.pool(limit),style);
                         String evidence="daily".equals(mode)?style:"";
@@ -225,7 +225,7 @@ public final class AgentToolRegistry {
                     AgentTasteFeedback.Pass pass=feedbackPass();
                     String style=args.optString("style","").trim();
                     List<Song> matches;
-                    if(pass.muted(style)){pass.blockedCategory();matches=java.util.Collections.emptyList();}
+                    if(pass.muted(style)){pass.blockedCategory(style);matches=java.util.Collections.emptyList();}
                     else matches=pass.rank(excludeAvoidedArtist(env.agentFindSimilarSongs(seed,style,Math.min(12,pass.pool(limit)))),"",limit);
                     JSONArray tracks=songsWithRefs(matches,limit);pass.remember(tracks,"");
                     return ok().put("seed",songWithRef(seed)).put("method","artist_catalog_plus_personal_discovery")
@@ -568,7 +568,7 @@ public final class AgentToolRegistry {
 
     private List<Song> smartCandidates(String style,int limit)throws Exception {
         AgentTasteFeedback.Pass pass=feedbackPass();
-        if(pass.muted(style)){pass.blockedCategory();return java.util.Collections.emptyList();}
+        if(pass.muted(style)){pass.blockedCategory(style);return java.util.Collections.emptyList();}
         int pool=Math.min(20,limit+8);
         return pass.rank(excludeAvoidedArtist(env.agentRecommendations("private",pool,style)),"",pool);
     }

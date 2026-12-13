@@ -84,15 +84,27 @@ final class AgentTaste162 implements AgentRuntime.Listener {
                 &&offer.items().get(1).style().isEmpty()&&answer.contains("曲风未核实")&&!answer.contains("— 甲"),
                 "filtered category or keyword fallback bypass / invented tag");
         Rule night=store.add(seed,Action.MUTE,Scope.NIGHT);
+        Rule next=store.add(seed,Action.MORE,Scope.NEXT);
         int reads=env.reads,search=env.searchCalls,extra=env.categories;
         turn(ask);
-        expect(offer!=null&&offer.items().isEmpty()&&!status.equals("completed")&&answer.contains("避开 R&B")
+        expect(offer!=null&&offer.items().isEmpty()&&"rejected".equals(status)&&answer.contains("避开 R&B")
+                &&store.rules().contains(next)
                 &&reads==env.reads&&search==env.searchCalls&&extra==env.categories,"mute leaked via fallback");
         turn("播放刚推荐的第1首");
         expect(env.playbackChanges==0,"muted list left previous ordinal playable");
         JSONObject lookup=new JSONObject(registry.execute("search_music_catalog",new JSONObject().put("query","蓝色")));
         expect(lookup.getJSONArray("tracks").length()==2,"preference blocked explicit catalog search");
         store.remove(night);store.remove(fixed);
+        env.extra=List.of();env.keywords=List.of();
+        turn(ask);
+        expect(offer==null&&store.rules().contains(next),"empty catalog consumed NEXT");
+        env.disconnected=true;env.keywords=List.of(c);
+        turn(ask);
+        expect(offer!=null&&offer.items().size()==1&&store.rules().isEmpty(),"keyword fallback did not consume NEXT");
+        env.disconnected=false;
+        Rule onceMute=store.add(seed,Action.MUTE,Scope.NEXT);
+        turn(ask);
+        expect(offer!=null&&offer.items().isEmpty()&&!store.rules().contains(onceMute),"one-shot mute kept blocking");
         store.add(seed,Action.MORE,Scope.NEXT);
         env.discoveries.addAll(List.of(a,b,c,d));
         turn("给我 3 首歌");
@@ -118,6 +130,10 @@ final class AgentTaste162 implements AgentRuntime.Listener {
         expect(afterMidnight.begin().muted("RnB"),"lost mute at midnight");
         expect(!new AgentTasteFeedback(context,Clock.fixed(end,zone)).begin().muted("R&B"),"mute survived expiry");
         afterMidnight.remove(mute);
+        Rule boost=store.add(seed,Action.MORE,Scope.ALWAYS);
+        List<Song> boosted=store.begin().rank(env.discoveries,"R&B",5);
+        expect(boosted.stream().anyMatch(song->song.title.equals("夜色")),"positive lasting boost became permanent dislike");
+        store.remove(boost);
         Rule one=store.add(seed,Action.HIDE_TRACK,Scope.NEXT);
         AgentTasteFeedback.Pass before=store.begin();
         Rule replacement=store.change(one,Scope.ALWAYS);
