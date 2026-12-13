@@ -34,20 +34,28 @@ final class AgentPlaylistDraft {
     // Recommendation source, selection and destination are distinct slots. A
     // quoted name is never a search query. Match complete clauses only: an
     // extra positive instruction may not disappear behind a negative suffix.
-    private static final Pattern LITERAL=Pattern.compile("《[^《》]+》|「[^「」]+」|“[^“”]+”|\"[^\"]+\"");
+    static final Pattern LITERAL=Pattern.compile("《[^《》]+》|「[^「」]+」|“[^“”]+”|\"[^\"]+\"");
     private static final String SEP="[,。;]?";
-    private static final Pattern USER_PICKS=Pattern.compile("(?:让我|给我|由我|我来|供我)(?:自己)?(?:点选|选择|挑选|挑|选)");
+    // Detect the request broadly for the no-write fallback, but validate the
+    // *whole* referent before binding it. It is not safe to strip arbitrary
+    // words between "让我" and "选": they can name a different source.
+    private static final String ACTOR="(?:让我|给我|由我|我来|供我|我(?=自己|亲自|从|在))";
+    private static final String PICK="(?:点选|选择|挑选|挑|选)";
+    private static final Pattern USER_PICKS=Pattern.compile(ACTOR+"[^,。;@]{0,24}?"+PICK);
+    private static final String TRACK_SET="(?:这(?:些|几首))?(?:候选|(?:你)?推荐(?:的|结果)?)?(?:歌曲|歌|曲目)?";
+    private static final String CURRENT_POOL="(?:(?:从|在)?(?:其中|这里|里面)|(?:从|在)"+TRACK_SET+"(?:中|里面|里))";
+    private static final String PICK_CURRENT=ACTOR+"(?:(?:自己|亲自)?(?<pool>"+CURRENT_POOL+"))?(?:自己|亲自)?(?:来)?"+PICK;
     private static final String N="(?:[0-9]{1,3}|[零〇一二两三四五六七八九十百]{1,6})";
-    private static final String DESTINATION="(?:加入|添加到|加到|加进|放进|放到|存到)(?:我的)?(?:已有的?|本地)?(?:歌单@?|@(?:的)?歌单)(.*)$";
+    private static final String DESTINATION="(?:加入|添加到|加到|加进|放进|放到|存到)(?:我的)?(?:已有的?|本地)?(?:歌单@?|@(?:的)?歌单)(?<tail>.*)$";
     private static final Pattern PICK_TO=Pattern.compile(
-            "^([^,。;]{1,56}?)"+SEP+USER_PICKS+"(?:一下|几首|歌曲|喜欢的|("+N+")首)?"+SEP
+            "^(?<source>[^,。;]{1,56}?)"+SEP+PICK_CURRENT+"(?:一下|几首|歌曲|喜欢的|(?<amount>"+N+")首(?:歌曲|歌)?)?"+SEP
             +"(?:(?:等我|我)?(?:选完|选好|挑好|点选)(?:之)?后"+SEP+"|然后|再)?"
             +"(?:再)?(?:(?:把|将)?(?:我)?(?:选中|挑中|选好|选|挑)(?:的)(?:歌曲|歌|曲目|那些|几首)?)?"
             +DESTINATION);
     // A request to pick N recordings is NOT "recommend N": the candidate
     // budget and exact approved membership count are independent constraints.
     private static final Pattern PICK_N=Pattern.compile(
-            "^(?:请|麻烦)?(?:帮我|给我|让我|我来|由我)?(?:挑选|选择|选|挑)("+N+")首([^,。;]{1,36}?)"
+            "^(?:请|麻烦)?(?:帮我|给我|让我|我来|由我)?(?:挑选|选择|选|挑)(?<amount>"+N+")首(?<source>[^,。;]{1,36}?)"
             +SEP+"(?:再|然后)?"+DESTINATION);
     private static final Pattern SHORT_SCENE=Pattern.compile(
             "(?<=首)(夜晚|晚上|睡前|夜间|深夜|清晨|早晨|通勤|运动|学习|专注|放松)(?:听)?(?:的)?");
@@ -57,7 +65,7 @@ final class AgentPlaylistDraft {
             "(?:(?:然后|接着|并且|再|并|最后|加完后|完成后)(?:再)?)?(?:帮我|给我)?(?:设置|设定|设|开)?(?:一个|个)?"
             +"("+N+"分钟|"+N+"个?小时(?:"+N+"分钟)?|"+N+"个半小时|半个?小时)"
             +"(?:后(?:自动)?(?:暂停(?:播放|音乐)?|停止播放)|(?:的)?(?:睡眠定时器?|定时关闭|定时暂停))");
-    private static final Pattern RESTRICTION=Pattern.compile(
+    static final Pattern RESTRICTION=Pattern.compile(
             "(?:(?:如果|若)?(?:已经有|已有|有)(?:同名)?歌单"+SEP+"(?:就|则)?)?(?:直接)?(?:复用|使用|用)(?:已有|现有|原来|同名)(?:的)?(?:歌单)?"
             +"|(?:也|并|先)?(?:不要|不用|无需|别|禁止|不)(?:再|自动|重复)?(?:新建|创建|建|播放|切歌)(?:歌单)?");
     private static final Pattern SCENE=Pattern.compile("(?:适合|适宜)([一-龥]{1,8})听的");
@@ -72,6 +80,17 @@ final class AgentPlaylistDraft {
     private JSONArray approved;
     private String targetId="",targetName="",before="",after="";
     private boolean reused,newOnly,choosingTarget;
+    private boolean contextualPool,modelProposal;
+    boolean contextualPool(){return contextualPool;}
+
+    /** A proposed plan never owns a native ID. BIND is existing-only, and
+     * approve() still requires a fresh user tap on real catalog candidates. */
+    static AgentPlaylistDraft fromProposal(String name,String style,String source,int pool,int picks,int minutes){
+        AgentPlaylistDraft result=new AgentPlaylistDraft(name,true,picks,
+                AgentRecommendation.forPicker(style,pool,picks),AgentMusicMemory.facets(source),minutes>0?minutes:-1);
+        result.modelProposal=true;
+        return result;
+    }
     private int added,requested,finalCount;
     private List<ImportedPlaylist> targets=new ArrayList<>();
     private List<Song> picked=new ArrayList<>();
@@ -117,14 +136,14 @@ final class AgentPlaylistDraft {
             route=PICK_N.matcher(raw);
             if(!route.matches())return null;
         }
-        String amount=route.group(compact?1:2);
+        String amount=route.group("amount"),source=route.group("source");
         int picks=0,minutes=-1;
         if(amount!=null){
             try{picks=AgentQueuePlacement.ordinal(amount);}catch(IllegalArgumentException bad){return null;}
             if(picks<1||picks>20)return null;
         }
-        String tail=route.group(3).replaceFirst("[。!]$","");
-        if(tail.contains("@")||route.group(compact?2:1).contains("@"))return null;
+        String tail=route.group("tail").replaceFirst("[。!]$","");
+        if(tail.contains("@")||source.contains("@"))return null;
         Matcher clause=RESTRICTION.matcher(tail),sleep=SLEEP.matcher(tail);
         for(int at=0;at<tail.length();){
             if(",。;".indexOf(tail.charAt(at))>=0)at++;
@@ -136,7 +155,7 @@ final class AgentPlaylistDraft {
         }
         // Preserve previous selection semantics for untimed shorthand.
         if(minutes<0&&(compact||name.isEmpty()))return null;
-        String source=compact?"推荐"+(picks<=5?"几":Integer.toString(picks))+"首"+route.group(2):route.group(1);
+        if(compact)source="推荐"+(picks<=5?"几":Integer.toString(picks))+"首"+source;
         Set<String> scene=java.util.Collections.emptySet();
         Matcher shortScene=SHORT_SCENE.matcher(source);
         if(shortScene.find()){
@@ -153,7 +172,9 @@ final class AgentPlaylistDraft {
         AgentRecommendation discovery=AgentRecommendation.parse(source);
         if(discovery==null||!discovery.inRange())return null;
         if(picks>discovery.limit())return null;
-        return new AgentPlaylistDraft(name,true,picks,discovery,scene,minutes);
+        AgentPlaylistDraft result=new AgentPlaylistDraft(name,true,picks,discovery,scene,minutes);
+        result.contextualPool=!compact&&route.group("pool")!=null;
+        return result;
     }
 
     /** Match a whole affirmative creation request, never a quoted example,
@@ -241,6 +262,10 @@ final class AgentPlaylistDraft {
     }
     private String baseTitle(){
         if(!themed)return "确认新建空歌单";
+        if(modelProposal){
+            String scope=count==0?"任选后加入":"选好后加入";
+            return targets.size()>1?"选歌后确认加入哪个《"+name+"》":scope+"已有《"+name+"》";
+        }
         if(targets.size()>1)return "选择歌曲，再选同名歌单";
         if(!targets.isEmpty())return "选择歌曲，加入已有《"+name+"》";
         return "选择歌曲，新建《"+name+"》";

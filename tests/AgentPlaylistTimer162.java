@@ -10,11 +10,50 @@ import static com.xingyu.music.agent.PlaylistCreation158.*;
 /** Exercise the real composer runtime, selection, goal graph, LibraryStore, journal
  * and restart paths. Only Android ports, HTTPS and catalog rows are synthetic. */
 final class AgentPlaylistTimer162 {
+    // This is the exact message from the handset, including spaces, punctuation and scope.
+    static final String PHONE="推荐几首适合夜晚听的 R&B，让我从中选 3 首。选完后加到已有的《夜晚 R&B》歌单，再设置 30 分钟后暂停。不要重复创建歌单，也别切歌。";
     static final String SHORT="选三首夜晚 R&B，加到歌单，再设 30 分钟后暂停";
     static final String NAMED="推荐几首适合夜晚听的 R&B，让我点选三首。选完后，把选中的歌加到「夜晚 R&B」歌单。"
             +"如果已有同名歌单，就用已有的，不要重复创建，也不要播放。再设 30 分钟后暂停。";
     static final String ADD=AgentPlaylistDraft.ADD, GET=AgentPlaylistDraft.GET, TIMER=AgentTask.TIMER, REC=AgentTask.REC;
 
+    static void handset(PlaylistCreation158 t)throws Exception{
+        t.config.selected=new AgentConfigStore.Provider(false,"https://apihub.agnes-ai.com/v1","agnes-3.0-flash",""); // offline path
+        t.seed("mine","A");t.turn(PHONE);
+        t.check(AgentRuntime.nativeQueueChoice(PHONE)&&t.form!=null&&t.form.expectedCount==3
+                &&t.form.labels.size()==5&&t.form.title.contains("30 分钟")&&t.form.title.contains(NAME)
+                &&t.tools.equals(List.of(REC))&&t.env.timerWrites==0&&t.env.playlistWrites==0,"handset picker before writes");
+        t.choose(2,0,1);
+        t.check("completed".equals(t.status)&&t.tools.equals(List.of(REC,GET,ADD,GET,TIMER))
+                &&keys(t.fetch("mine")).equals(List.of("Z","X","Y","A"))&&t.env.playlistWrites==1
+                &&t.env.timerWrites==1&&t.env.timer==1800000L,"handset goal not verified");
+        System.out.println("PASS handset verbatim → picker before any writes, membership and 30 minute countdown verified");
+    }
+    static void candidateScope(PlaylistCreation158 t)throws Exception{
+        t.config.selected=new AgentConfigStore.Provider(false,"https://apihub.agnes-ai.com/v1","agnes-3.0-flash",""); // offline path
+        t.seed("mine","A");
+        for(String request:List.of("让我选 3 首","我来自己从中挑三首","我从这些候选歌曲里选择 ３ 首歌",
+                "让我在推荐结果里亲自挑选三首", "由我从里面点选三首","供我从你推荐的歌曲中选三首")){
+            String text=PHONE.replace("让我从中选 3 首",request);
+            t.turn(text);
+            t.check(t.form!=null&&t.form.expectedCount==3&&t.tools.equals(List.of(REC))
+                    &&"R&B".equals(t.env.style)&&t.form.title.contains(NAME),"unbound current-candidate referent "+request);
+            t.choose((int[])null);
+        }
+        for(String scope:List.of("从播放队列里","从我收藏里","从上次的结果里","从另一个歌单里","不要","先播放再",
+                "让你帮我","从中选两首再","从中别","从中删除后")){
+            String text=PHONE.replace("从中",scope);
+            AgentTask task=new AgentTask(text);
+            t.check(task.draft==null&&!task.hasWrites()&&task.awaiting,"source or action drift "+scope+": "+task.required);
+            // A provider proposal cannot resolve the missing source, mint native IDs or authorize writes.
+            t.check(task.interpretation("{\"kind\":\"intent\",\"action\":\"queue_insert\",\"title\":\"夜晚 R&B\",\"upcoming\":3}")==null,
+                    "proposal bypassed preflight");
+            t.turn(text);
+            t.check(t.form==null&&t.tools.isEmpty()&&!"completed".equals(t.status),"unsafe scope picker "+scope);
+        }
+        t.check(t.env.timerWrites==0&&t.env.playlistWrites==0,"scope tests committed side effects");
+        System.out.println("PASS current result references, source substitution/negation rejection, no proposal authorization");
+    }
     static void named(PlaylistCreation158 t)throws Exception {
         t.seed("mine","A","X");t.turn(NAMED);
         System.out.println("162 composer: "+t.status+" "+t.tools+" "+t.answer);
@@ -133,7 +172,8 @@ final class AgentPlaylistTimer162 {
     }
     public static void main(String[] args)throws Exception{
         fakeHttps();
-        for(Scenario run:List.<Scenario>of(AgentPlaylistTimer162::named,AgentPlaylistTimer162::targets,AgentPlaylistTimer162::missingTimer,
+        for(Scenario run:List.<Scenario>of(AgentPlaylistTimer162::handset,AgentPlaylistTimer162::candidateScope,
+                 AgentPlaylistTimer162::named,AgentPlaylistTimer162::targets,AgentPlaylistTimer162::missingTimer,
                  AgentPlaylistTimer162::mismatch,AgentPlaylistTimer162::unknown,AgentPlaylistTimer162::changed,AgentPlaylistTimer162::lost,
                  AgentPlaylistTimer162::ackLost,AgentPlaylistTimer162::finishingCrash,AgentPlaylistTimer162::policy)){
             reset();var t=new PlaylistCreation158();

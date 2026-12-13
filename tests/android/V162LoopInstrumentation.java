@@ -31,23 +31,27 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
+import org.json.JSONArray;
 
-/** Real Android composer, LibraryStore and PlaybackService. Only the catalog
- * and one simulated disconnection are injected. Run on a disposable AVD. */
+/** Real Android composer, LibraryStore and PlaybackService. The catalog, model HTTPS
+ * response and one disconnection are injected. Run on a disposable AVD. */
 public final class V162LoopInstrumentation extends Instrumentation {
-    private static final String NAME="星夜循环验收";
+    private static final String NAME="夜晚 R&B";
+    private static final String PHONE="推荐几首适合夜晚听的 R&B，让我从中选 3 首。选完后加到已有的《夜晚 R&B》歌单，再设置 30 分钟后暂停。不要重复创建歌单，也别切歌。";
+    private static final String NOVEL="让已有歌单《夜晚 R&B》添点 R&B，先推五首作备选，我自己勾三首放进去，再定时十五分钟后暂停。";
     private static final String ASK="推荐几首适合夜晚听的 R&B，让我点选三首。选完后，把选中的歌加到「"+NAME
             +"」歌单。如果已有同名歌单，就用已有的，不要重复创建，也不要播放。再设 30 分钟后暂停。";
     private MainActivity main;
     private AgentPanel panel;
     private AgentRuntime runtime;
-    private boolean isolated;
+    private boolean isolated,semantic;
     private volatile boolean disconnected;
-    private volatile int recommendations,adds,timers;
+    private volatile int recommendations,adds,timers,proposals;
     private final StringBuilder report=new StringBuilder();
     @Override public void onCreate(Bundle args){
         super.onCreate(args);
         isolated=args!=null&&"1".equals(args.getString("isolated_emulator"));
+        semantic=args!=null&&"1".equals(args.getString("semantic_planner"));
         start();
     }
     @Override public void onStart(){
@@ -75,10 +79,13 @@ public final class V162LoopInstrumentation extends Instrumentation {
             String originalId=list().id;
             JSONObject before=main.agentPlaybackState();
             check(before.getLong("sleep_timer_remaining_ms")==0L,"no previous timer");
+            if(semantic)injectProposalHttps();
             installRuntime();
             disconnected=true;
-            ask(ASK);
+            ask(semantic?PHONE:ASK);
             waitForPicker();
+            if(semantic)check(proposals==1&&"validated".equals(task().getJSONObject("planner").getString("state"))
+                    &&task().getJSONObject("playlist_plan_v1").getInt("minutes")==30,"semantic handset proposal via isolated native call");
             check(adds==0&&timers==0&&recommendations==1&&list().songs.size()==1,"picker precedes writes");
             select(2);select(0);
             check(ui(()->!button().isEnabled()),"incomplete selection cannot submit");
@@ -101,7 +108,7 @@ public final class V162LoopInstrumentation extends Instrumentation {
             installRuntime();
             ask("继续上次任务");waitDone();
             JSONObject done=task();
-            check(taskId.equals(done.getString("id"))&&"done".equals(done.optString("phase"))
+            check(proposals==(semantic?1:0)&&taskId.equals(done.getString("id"))&&"done".equals(done.optString("phase"))
                     &&done.getJSONArray("receipts").length()==7&&adds==1&&timers==1&&recommendations==1,
                     "fresh runtime read target again and set only the missing timer");
             check(samePlaylist(originalId)&&timerIs(30)&&visible("睡眠定时：已核验"),"verified 30-minute PlaybackService countdown");
@@ -111,6 +118,13 @@ public final class V162LoopInstrumentation extends Instrumentation {
             select(0);select(1);select(2);confirm();waitDone();
             check("done".equals(task().optString("phase"))&&samePlaylist(originalId)&&adds==1&&timers==2
                     &&recommendations==2&&timerIs(15)&&visible("已在歌单"),"already present: timer continues without another add");
+            if(semantic){
+                ask(NOVEL);waitForPicker();
+                check(proposals==2&&recommendations==3&&adds==1&&timers==2,"semantic paraphrase stays read-only before user choice");
+                select(0);select(1);select(2);confirm();waitDone();
+                check("done".equals(task().optString("phase"))&&samePlaylist(originalId)&&adds==1&&timers==3
+                        &&proposals==2&&timerIs(15)&&visible("已在歌单"),"semantic paraphrase verified without duplicate write");
+            }
             JSONObject after=main.agentPlaybackState();
             check(before.optInt("queue_size")==after.optInt("queue_size")
                     &&before.optInt("queue_index")==after.optInt("queue_index")
@@ -125,6 +139,46 @@ public final class V162LoopInstrumentation extends Instrumentation {
             try{result.putString("task",task().toString());}catch(Exception ignored){}
             finish(Activity.RESULT_CANCELED,result);
         }
+    }
+    /** Isolated disposable AVD only. Substitute the HTTP boundary, not the
+     * runtime, model wire decoder, choices, library or timer. No real API key. */
+    private void injectProposalHttps()throws Exception{
+        java.net.URL.setURLStreamHandlerFactory(scheme->!"https".equals(scheme)?null:new java.net.URLStreamHandler(){
+            protected java.net.URLConnection openConnection(java.net.URL url)throws java.io.IOException{
+                if(!"https://planner.invalid/v1/chat/completions".equals(url.toString()))
+                    throw new java.io.IOException("No external HTTPS in planner QA");
+                return new java.net.HttpURLConnection(url){
+                    final java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
+                    byte[] body;
+                    public void connect(){} public void disconnect(){} public boolean usingProxy(){return false;}
+                    public java.io.OutputStream getOutputStream(){return out;}
+                    public int getResponseCode()throws java.io.IOException{
+                        try{
+                            JSONObject request=new JSONObject(out.toString("UTF-8"));
+                            JSONArray messages=request.getJSONArray("messages"),tools=request.getJSONArray("tools");
+                            String name=tools.getJSONObject(0).getJSONObject("function").getString("name");
+                            String goal=messages.getJSONObject(1).getString("content");
+                            boolean phone=PHONE.equals(goal);
+                            if(messages.length()!=2||tools.length()!=1||!"propose_playlist_pick".equals(name)
+                                    ||!(phone||NOVEL.equals(goal))||proposals!=(phone?0:1))
+                                throw new java.io.IOException("Unexpected tool, history, request or replay");
+                            JSONObject args=new JSONObject().put("selection",phone?"我选3首":"你推荐5首，我选3首")
+                                    .put("minutes",phone?30:15);
+                            JSONObject fn=new JSONObject().put("name",name).put("arguments",args.toString());
+                            JSONObject call=new JSONObject().put("id","pick_"+(++proposals)).put("type","function").put("function",fn);
+                            JSONObject msg=new JSONObject().put("role","assistant").put("tool_calls",new JSONArray().put(call));
+                            JSONObject choice=new JSONObject().put("index",0).put("message",msg).put("finish_reason","tool_calls");
+                            body=new JSONObject().put("choices",new JSONArray().put(choice)).toString().getBytes("UTF-8");
+                            return 200;
+                        }catch(org.json.JSONException malformed){throw new java.io.IOException("Invalid planner HTTP",malformed);}
+                    }
+                    public String getContentType(){return "application/json";}
+                    public java.io.InputStream getInputStream(){return new java.io.ByteArrayInputStream(body);}
+                };
+            }
+        });
+        AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
+        check(config.saveProvider(false,"https://planner.invalid/v1","fixture","fixture-only"),"QA profile only");
     }
     private static Song track(String id){
         return new Song("wy","qa-162-"+id,"循环样本"+id,"合成歌手","样本曲目","",123000);

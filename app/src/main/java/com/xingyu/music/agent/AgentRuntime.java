@@ -444,6 +444,17 @@ public final class AgentRuntime {
             workingProvider=new ProviderStamp(provider);
             client.beginTurn(this::checkActive);
             task=new AgentTask(input,previous==null?displayed:null,previous!=null&&previous.getJSONObject("in_flight").has("favorites"));
+            if(previous!=null&&previous.has(AgentPlaylistPlanner.CHECKPOINT)){
+                task=AgentPlaylistPlanner.restore(task,previous);
+            }else if(previous==null){
+                AgentPlaylistPlanner plan=AgentPlaylistPlanner.inspect(task);
+                if(plan!=null){
+                    task=plan.resolve(task,provider,client,listener,()->{
+                        checkActive();
+                        if(!workingProvider.matches(config.snapshot()))throw new IllegalStateException("模型配置已变化，已停止选曲");
+                    });
+                }
+            }
             if(task.selection==null){displayed=null;lastFavoriteKeys=null;}
             if(!task.queuePositionCheck)lastPlacement=null;
             tools.beginMusicTurn(input);
@@ -458,7 +469,7 @@ public final class AgentRuntime {
             localState.checkpoint(task.state);
             if(listener!=null)listener.onStatus("正在分析本轮目标");
             progress(task,listener);
-            if(task.awaiting&&task.state.has("reason")){
+            if((task.awaiting||task.state.optBoolean("plan_stopped"))&&task.state.has("reason")){
                 end(task,listener,task.state.getString("reason"));return;
             }
             if(task.draft!=null){

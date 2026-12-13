@@ -35,6 +35,12 @@ final class AgentRecommendation {
 
     private AgentRecommendation(String style,int count){this.style=style;this.count=count;}
 
+    static AgentRecommendation forPicker(String style,int pool,int picks){
+        if(style.isEmpty()||!MusicStyleEvidence.exactTag(style).equals(style)||pool<0||pool>20||picks<0||picks>20
+                ||pool!=0&&picks>pool)throw new IllegalArgumentException("曲风或选曲数量无效");
+        return new AgentRecommendation(style,pool==0&&picks>5?picks:pool);
+    }
+
     static AgentRecommendation parse(String input){
         if(input==null||input.length()>120||!input.contains("首"))return null;
         String s=Normalizer.normalize(input,Normalizer.Form.NFKC).replaceAll("\\s+","");
