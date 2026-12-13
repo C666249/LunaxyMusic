@@ -92,10 +92,26 @@ final class PlaylistCreation158 implements AgentRuntime.Listener {
         System.out.println("PASS 158 configured chip: "+tools+" → restored LibraryStore "+actual.name+" [Z,X], verified, one HTTPS request");
         runtime.choose(f,new int[]{4},this).get(10,TimeUnit.SECONDS);
         check("rejected".equals(status)&&env.playlistWrites==1,"double tap");
-        reset();search("夜晚 R&B");turn(CHIP);if(form!=null)choose(1);
-        check(!"completed".equals(status)&&env.creates==1&&env.playlistWrites==1&&answer.contains("同名"),"duplicate list");
-        check(env.store().playlists().size()==1&&env.store().playlists().get(0).songs.size()==2,"duplicate modified existing playlist");
-        System.out.println("PASS 158 duplicate and replay never mutate existing list");
+        tools.clear();receipts.clear();
+        reset();search("夜晚 R&B");turn(CHIP);
+        check(form!=null,"missing repeat picker");
+        choose(1);
+        check("completed".equals(status)&&env.creates==1&&env.playlistWrites==2,"existing playlist did not advance to adding selected song");
+        check(tools.equals(List.of(AgentTask.LOOKUP,"get_playlist","add_songs_to_playlist","get_playlist"))
+            &&receipts.stream().allMatch(r->r.optBoolean("verified"))&&bodies.size()==1,"unexpected reuse trace");
+        var after=env.store().playlists();
+        check(after.size()==1&&after.get(0).id.equals(actual.id)&&keys(after.get(0)).equals(List.of("Y","Z","X")),"wrong row or lost old songs");
+        check(answer.contains("复用")&&answer.contains("新增 1 首")&&!answer.contains("创建歌单：已核验")&&
+                !answer.contains("未完成"),"false claim: newly created an existing list");
+        System.out.println("PASS 159 exact rerun: "+tools+" → same ID [Y,Z,X], no extra create or model call");
+        reset();search("R&B");turn(CHIP);
+        check(form.title.contains("已有《夜晚 R&B》"),"ambiguous picker intent");choose(1,0,2);
+        check("completed".equals(status)&&env.creates==1&&env.playlistWrites==2&&!tools.contains("add_songs_to_playlist")
+                &&answer.contains("已在")&&keys(env.store().playlists().get(0)).equals(List.of("Y","Z","X")),"already satisfied must not reorder or mutate");
+        System.out.println("PASS 159 no-op: "+tools+"; all selected already exist; no writes");
+    }
+    static List<String> keys(ImportedPlaylist list){
+        return list.songs.stream().map(s->s.sourceId).toList();
     }
     void check(boolean ok,String why){
         expect(ok,why+" status="+status+" tools="+tools+" answer="+answer+" receipts="+receipts);

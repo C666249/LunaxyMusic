@@ -321,10 +321,33 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
         }
         SystemClock.sleep(1000);
         screenshot("v158-playlist-done.png");
-        tapPlaylistChip();pickOption(1);click("确认选择");waitForDone();
+        tapPlaylistChip();
+
+        pickOption(1);
+        check(newPlaylistWrites==1&&newSongWrites==1,"selecting a missing song does not write before confirmation");
+        click("确认选择");waitForDone();
         List<ImportedPlaylist> again=freshLists();
-        check(again.size()==1&&newPlaylistWrites==1&&newSongWrites==1&&again.get(0).toJson().toString().equals(rows.get(0).toJson().toString())
-                &&!"done".equals(persistedTask().optString("phase")),"repeat chip cannot overwrite or duplicate same title");
+        check(again.size()==1&&newPlaylistWrites==1&&newSongWrites==2&&again.get(0).id.equals(rows.get(0).id)
+                &&again.get(0).songs.size()==3
+                &&"qa-158-b".equals(again.get(0).songs.get(0).sourceId)
+                &&"qa-158-c".equals(again.get(0).songs.get(1).sourceId)
+                &&"qa-158-a".equals(again.get(0).songs.get(2).sourceId)
+                &&"done".equals(persistedTask().optString("phase")),
+            "existing exact playlist goal resumes through add and readback with same ID and existing order");
+        var reuse=persistedTask().getJSONArray("receipts");
+        String[] reuseExpected={"search_music_catalog","get_playlist","add_songs_to_playlist","get_playlist"};
+        check(reuse.length()==reuseExpected.length,"reuse records observed and written events separately");
+        for(int i=0;i<reuseExpected.length;i++){
+            JSONObject event=reuse.getJSONObject(i);
+            check(reuseExpected[i].equals(event.optString("name"))&&event.optBoolean("verified")&&event.optBoolean("success")
+                &&!event.optBoolean("ignored"),"reuse verified "+reuseExpected[i]);
+        }
+        waitUntil(()->read(panel,"retiringChoicePanel")==null&&read(panel,"activeTrace")==null);
+        screenshot("v159-playlist-reused.png");
+        tapPlaylistChip();pickOption(1);click("确认选择");waitForDone();
+        check(newPlaylistWrites==1&&newSongWrites==2&&"done".equals(persistedTask().optString("phase"))
+                &&freshLists().get(0).toJson().toString().equals(again.get(0).toJson().toString()),
+            "already present exact song is verified on replay without another write");
         JSONObject after=main.agentPlaybackState();
         check(queueWrites==previousQueueWrites&&queue.equals(original)&&active==cursor&&
               before.optBoolean("playing")==after.optBoolean("playing")&&before.optInt("queue_index",-1)==after.optInt("queue_index",-1)

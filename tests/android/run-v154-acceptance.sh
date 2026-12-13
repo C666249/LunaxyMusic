@@ -108,10 +108,16 @@ if [[ "${LUNAXY_158_PLAYLIST:-0}" == 1 ]]; then
     grep -F 'cancelling themed picker leaves Android library empty' "$out/choice.log"
     grep -F 'fresh Android LibraryStore readback: local theme, one create, one add, exact C then A' "$out/choice.log"
     grep -F 'actual chip finished only with four stored receipts' "$out/choice.log"
-    grep -F 'repeat chip cannot overwrite or duplicate same title' "$out/choice.log"
+    grep -F 'existing exact playlist goal resumes through add and readback with same ID and existing order' "$out/choice.log"
+    grep -F 'already present exact song is verified on replay without another write' "$out/choice.log"
     grep -F 'playlist-only task leaves player and queue untouched' "$out/choice.log"
     for frame in pick done; do
         "${adb[@]}" exec-out run-as com.xingyu.music cat "files/v158-playlist-$frame.png" > "$out/playlist-$frame.png"
         test -s "$out/playlist-$frame.png"
     done
+fi
+
+if [[ "${LUNAXY_158_PLAYLIST:-0}" == 1 ]]; then
+    "${adb[@]}" exec-out run-as com.xingyu.music cat files/v159-playlist-reused.png > "$out/playlist-reused.png"
+    test -s "$out/playlist-reused.png"
 fi
