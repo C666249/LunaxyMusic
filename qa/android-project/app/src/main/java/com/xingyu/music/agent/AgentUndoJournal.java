@@ -157,7 +157,7 @@ final class AgentUndoJournal {
         }
         return found;
     }
-    private static String fingerprint(ImportedPlaylist list,String name,List<Song> tracks) throws Exception {
+    static String fingerprint(ImportedPlaylist list,String name,List<Song> tracks) throws Exception {
         MessageDigest md=MessageDigest.getInstance("SHA-256");
         if(list!=null)md.update(new JSONArray().put(list.id).put(name).put(list.source).put(list.importedAt)
                 .toString().getBytes(StandardCharsets.UTF_8));

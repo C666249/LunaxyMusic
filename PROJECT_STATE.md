@@ -1,3 +1,8 @@
+# Lunaxy Stable V159 · 已有结果核验与持续执行
+
+- 基线为 V158 Stable `800f009ba10bc958c785c8ee4a8d6209d952291d`，版本 159-stable / 1592，包名、固定签名、Stable 更新渠道与四线程下载不变。
+- 按经真实工具核验的目标状态推进；主题歌单已存在时，可以保留原歌单并继续添加缺少的已选录音。参见 [Agent 目标](docs/LUNAXY_AGENT_GOAL.md)、[开发记录](dev-logs/V159-goal-loop.md) 和 [发布说明](RELEASE_NOTES_V159.md)。
+
 # Lunaxy Stable V158 · 主题歌单可执行链路
 
 - 基线为 V157 Stable `ab922b878065130eeabeb619a24c4839b1c3a56c`，目标 158-stable / 1582，包名、固定签名和应用内更新通道不变。

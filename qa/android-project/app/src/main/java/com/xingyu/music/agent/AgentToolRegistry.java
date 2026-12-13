@@ -518,6 +518,8 @@ public final class AgentToolRegistry {
         private final int cursor,mode;
         private final String selector;
         private final List<ImportedPlaylist> lists;
+        // Set only by the host after exact-name lookup or native disambiguation.
+        private String pinnedId;
         private final AnchorChoice anchor;
         Destination(String tool,JSONObject args,ChoiceKind kind,String title,boolean dependsOnQueue,
                     String selector,List<ImportedPlaylist> lists,AnchorChoice anchor)throws Exception{
@@ -580,7 +582,7 @@ public final class AgentToolRegistry {
                         .put("position",options.getJSONObject(row).getString("value"));
             }
             JSONObject resolved=new JSONObject(original.toString());
-            if(lists!=null)resolved.put("playlist",lists.get(kind==null?0:row).id);
+            if(lists!=null)resolved.put("playlist",pinnedId!=null?pinnedId:lists.get(kind==null?0:row).id);
             return resolved;
         }
         JSONObject expectedShortPosition(JSONObject args,int row)throws Exception{
@@ -632,16 +634,44 @@ public final class AgentToolRegistry {
                 .put("created_at",observed[0].importedAt).put("playlist",playlistSummary(observed[0]));
     }
 
-    /** A native continuation is bound to the fresh empty identity, not to
-     * a provider suggestion or a same-name list returned by a later lookup. */
-    Destination createdDestination(JSONObject args,String name,long importedAt)throws Exception{
+    /** Only actual same-name, writable local lists are eligible for a themed
+     * selection. A provider-supplied ID or an imported list cannot grant access. */
+    List<ImportedPlaylist> draftTargets(String name){
+        List<ImportedPlaylist> result=playlistMatches(name,true);
+        for(ImportedPlaylist p:result)if(!name.equalsIgnoreCase(p.name))
+            throw new IllegalArgumentException("歌单名称与其他歌单标识冲突，未修改");
+        if(!result.isEmpty()){
+            result.removeIf(p->!"local".equals(p.source));
+            if(result.isEmpty())throw new IllegalArgumentException("同名歌单不是本地创建的，未向导入歌单写入");
+        }
+        return result;
+    }
+
+    /** Compact, ordered proof of all recordings, not just the first page of
+     * public get_playlist. Reading it cannot evict the picker song_refs. */
+    static String sequenceDigest(List<Song> songs)throws Exception{
+        return AgentUndoJournal.fingerprint(null,"",songs);
+    }
+    List<Song> approvedRecordings(JSONArray refs)throws Exception{
+        return checkedRefs(new JSONObject().put("song_refs",refs),"song_refs",20);
+    }
+    JSONObject readDraftPlaylist(String id,String name)throws Exception{
+        for(ImportedPlaylist p:draftTargets(name))if(p.id.equals(id))
+            return ok().put("verified",true).put("object_id",p.id).put("playlist",playlistSummary(p))
+                    .put("created_at",p.importedAt).put("order_digest",sequenceDigest(p.songs));
+        return fail("原歌单已变化，不会转向其他歌单");
+    }
+    Destination draftDestination(JSONObject args,String name,long importedAt,String before)throws Exception{
         List<ImportedPlaylist> lists=playlistMatches(name,true);
-        if(lists.size()!=1)throw new IllegalArgumentException("新歌单已变化，不会向其他歌单添加歌曲");
-        ImportedPlaylist p=lists.get(0);
-        if(!p.id.equals(args.optString("playlist"))||!p.name.equals(name)||!"local".equals(p.source)
-                ||p.importedAt!=importedAt||!p.songs.isEmpty())
-            throw new IllegalArgumentException("新歌单内容或标识已变化，未添加歌曲");
-        return new Destination("add_songs_to_playlist",args,null,"",false,name,lists,null);
+        for(ImportedPlaylist p:lists){
+            if(!p.id.equals(args.optString("playlist")))continue;
+            if(!p.name.equals(name)||!"local".equals(p.source)||p.importedAt!=importedAt
+                    ||!sequenceDigest(p.songs).equals(before))break;
+            Destination target=new Destination("add_songs_to_playlist",args,null,"",false,name,lists,null);
+            target.pinnedId=p.id;
+            return target;
+        }
+        throw new IllegalArgumentException("歌单内容或标识已变化，未添加歌曲");
     }
 
     private static final Pattern NAMED_LIST=Pattern.compile(
@@ -858,6 +888,16 @@ public final class AgentToolRegistry {
         boolean[] invoked={false};
         env.agentRunMusicEdit(()->{if(active.getAsBoolean()){invoked[0]=true;edit.run();}});
         return invoked[0];
+    }
+    boolean confirmedFavorites(JSONArray refs)throws Exception{
+        List<Song> now=env.agentStoredFavorites();
+        if(!queueKeys(now).equals(lastFavoriteRead)||refs==null||refs.length()==0)return false;
+        for(Song chosen:approvedRecordings(refs)){
+            boolean found=false;
+            for(Song saved:now)if(sameRecording(chosen,saved)){found=true;break;}
+            if(!found)return false;
+        }
+        return true;
     }
     boolean favoritesContain(JSONArray keys){
         List<String> saved=queueKeys(env.agentStoredFavorites());
@@ -1203,7 +1243,7 @@ public final class AgentToolRegistry {
 
     // Song.key() intentionally merges providers and rounds durations. That is useful
     // for canonical playback identity, but cannot distinguish two selectable recordings.
-    private static boolean sameRecording(Song a,Song b){
+    static boolean sameRecording(Song a,Song b){
         return a!=null&&b!=null&&(a==b||a.source.equals(b.source)&&a.sourceId.equals(b.sourceId)
                 &&a.durationMs==b.durationMs&&a.album.equals(b.album)&&a.artist.equals(b.artist)&&a.title.equals(b.title));
     }

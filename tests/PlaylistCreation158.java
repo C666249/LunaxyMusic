@@ -17,7 +17,7 @@ final class PlaylistCreation158 implements AgentRuntime.Listener {
     final AgentRuntime runtime=new AgentRuntime(context,config,registry);
     final class StoreEnv extends FakeMusicEnv {
         int creates,recommendations;
-        boolean ignoreAdd,ignoreCreation,badRead,lateCollision;
+        boolean ignoreAdd,ignoreCreation,badRead,lateCollision,loseAck,swapGeneration;
         String query,style;
         @Override public List<Song> agentSearchCatalog(String q,int limit){query=q;return super.agentSearchCatalog(q,limit);}
         @Override public List<Song> agentRecommendations(String mode,int limit,String tag){
@@ -33,7 +33,17 @@ final class PlaylistCreation158 implements AgentRuntime.Listener {
             if(lateCollision)onEdit=()->store().renamePlaylist(created.get(0).id,"其他标题");
             return created;}
         public List<ImportedPlaylist> agentAddSongsToPlaylist(String id,List<Song> songs){
-            playlistWrites++;return ignoreAdd?List.of(new ImportedPlaylist(id,"伪造","local",songs)):store().addSongsToPlaylist(id,songs);
+            playlistWrites++;
+            if(ignoreAdd)return List.of(new ImportedPlaylist(id,"伪造","local",songs));
+            var result=store().addSongsToPlaylist(id,songs);
+            if(loseAck){
+                if(swapGeneration){
+                    var list=fetch(id);
+                    store().savePlaylist(new ImportedPlaylist(id,list.name,"local",list.songs,list.importedAt+1));
+                }
+                throw new IllegalStateException("transport failed after persistence");
+            }
+            return result;
         }
     }
     String status,answer;
@@ -42,6 +52,12 @@ final class PlaylistCreation158 implements AgentRuntime.Listener {
     final List<JSONObject> plans=new ArrayList<>();
     public void onTaskProgress(String steps){plans.add(new JSONObject(steps));}
     AgentRuntime.ChoiceForm form;
+    void resumeFresh()throws Exception{
+        status=answer=null;tools.clear();receipts.clear();plans.clear();form=null;
+        var fresh=new AgentRuntime(context,config,new AgentToolRegistry(context,env));
+        try{fresh.sendCancellable("继续上次任务",this).get(10,TimeUnit.SECONDS);}
+        finally{fresh.shutdown();}
+    }
     public void onTaskOutcome(String s){status=s;}
     public void onToolStart(String name,String args){tools.add(name);}
     public void onToolResult(String name,boolean ok,String result){
@@ -92,10 +108,26 @@ final class PlaylistCreation158 implements AgentRuntime.Listener {
         System.out.println("PASS 158 configured chip: "+tools+" → restored LibraryStore "+actual.name+" [Z,X], verified, one HTTPS request");
         runtime.choose(f,new int[]{4},this).get(10,TimeUnit.SECONDS);
         check("rejected".equals(status)&&env.playlistWrites==1,"double tap");
-        reset();search("夜晚 R&B");turn(CHIP);if(form!=null)choose(1);
-        check(!"completed".equals(status)&&env.creates==1&&env.playlistWrites==1&&answer.contains("同名"),"duplicate list");
-        check(env.store().playlists().size()==1&&env.store().playlists().get(0).songs.size()==2,"duplicate modified existing playlist");
-        System.out.println("PASS 158 duplicate and replay never mutate existing list");
+        tools.clear();receipts.clear();
+        reset();search("夜晚 R&B");turn(CHIP);
+        check(form!=null,"missing repeat picker");
+        choose(1);
+        check("completed".equals(status)&&env.creates==1&&env.playlistWrites==2,"existing playlist did not advance to adding selected song");
+        check(tools.equals(List.of(AgentTask.LOOKUP,"get_playlist","add_songs_to_playlist","get_playlist"))
+            &&receipts.stream().allMatch(r->r.optBoolean("verified"))&&bodies.size()==1,"unexpected reuse trace");
+        var after=env.store().playlists();
+        check(after.size()==1&&after.get(0).id.equals(actual.id)&&keys(after.get(0)).equals(List.of("Y","Z","X")),"wrong row or lost old songs");
+        check(answer.contains("复用")&&answer.contains("新增 1 首")&&!answer.contains("创建歌单：已核验")&&
+                !answer.contains("未完成"),"false claim: newly created an existing list");
+        System.out.println("PASS 159 exact rerun: "+tools+" → same ID [Y,Z,X], no extra create or model call");
+        reset();search("R&B");turn(CHIP);
+        check(form.title.contains("已有《夜晚 R&B》"),"ambiguous picker intent");choose(1,0,2);
+        check("completed".equals(status)&&env.creates==1&&env.playlistWrites==2&&!tools.contains("add_songs_to_playlist")
+                &&answer.contains("已在")&&keys(env.store().playlists().get(0)).equals(List.of("Y","Z","X")),"already satisfied must not reorder or mutate");
+        System.out.println("PASS 159 no-op: "+tools+"; all selected already exist; no writes");
+    }
+    static List<String> keys(ImportedPlaylist list){
+        return list.songs.stream().map(s->s.sourceId).toList();
     }
     void check(boolean ok,String why){
         expect(ok,why+" status="+status+" tools="+tools+" answer="+answer+" receipts="+receipts);
@@ -195,12 +227,130 @@ final class PlaylistCreation158 implements AgentRuntime.Listener {
         choose(3);check("completed".equals(status)&&bodies.isEmpty()&&env.creates==1&&env.playlistWrites==1,"local write");
         System.out.println("PASS 158 key-free local route with the same selected rows and receipts");
     }
+    static final String NAME="夜晚 R&B";
+    ImportedPlaylist seed(String id,String... ids){
+        return env.store().savePlaylist(new ImportedPlaylist(id,NAME,"local",
+                Arrays.stream(ids).map(FakeMusicEnv::song).toList(),3456L)).get(0);
+    }
+    ImportedPlaylist fetch(String id){
+        return env.agentPlaylists().stream().filter(p->p.id.equals(id)).findFirst().orElseThrow();
+    }
+    void mixed()throws Exception{
+        seed("mine","A","X","B");
+        reset();search("R&B");turn(CHIP);choose(2,0,1);
+        check("completed".equals(status)&&env.creates==0&&env.playlistWrites==1&&keys(fetch("mine")).equals(List.of("Z","Y","A","X","B")),
+                "did not preserve original order/missing-only prefix");
+        check(receipts.get(2).optInt("added_count")==2&&receipts.get(2).optInt("already_present_count")==1&&answer.contains("新增 2 首"),
+                "reported all rather than newly inserted");
+        List<Song> big=new ArrayList<>();
+        for(int i=0;i<141;i++)big.add(FakeMusicEnv.song("song"+i));
+        big.add(FakeMusicEnv.song("Y"));
+        env.store().savePlaylist(new ImportedPlaylist("mine",NAME,"local",big,3456L));
+        reset();search("R&B");turn(CHIP);choose(1,2);
+        check("completed".equals(status)&&env.creates==0&&env.playlistWrites==2&&keys(fetch("mine")).size()==143
+                &&"Z".equals(keys(fetch("mine")).get(0))&&"Y".equals(keys(fetch("mine")).get(142)),"truncated readback or duplicate beyond first page");
+        check(!receipts.get(1).has("tracks")&&receipts.get(3).getString("order_digest").length()==64,"not using bounded ordered proof");
+        System.out.println("PASS 159 mixed membership and >100-track readback: only missing IDs prepended in picked order, originals unchanged");
+    }
+    void ambiguous()throws Exception{
+        seed("first","A");seed("second","B","C");
+        reset();search("R&B");turn(CHIP);choose(2,1);
+        check(form!=null&&!form.multiple&&form.labels.size()==2&&"waiting_confirmation".equals(status)
+                &&env.playlistWrites==0&&env.creates==0,"silent ambiguous write");
+        choose((int[])null);
+        check("cancelled".equals(status)&&env.playlistWrites==0,"ambiguous cancellation wrote");
+        reset();search("R&B");turn(CHIP);choose(2,1);
+        var stale=form;
+        int selected=form.labels.get(0).contains("1 首")?0:1;
+        choose(selected);
+        check("completed".equals(status)&&env.creates==0&&env.playlistWrites==1
+                &&keys(fetch("first")).equals(List.of("Z","Y","A"))&&keys(fetch("second")).equals(List.of("B","C")),"wrong named target");
+        runtime.choose(stale,new int[]{1-selected},this).get(10,TimeUnit.SECONDS);
+        check("rejected".equals(status)&&env.playlistWrites==1,"replayed second panel");
+        System.out.println("PASS 159 two live same-name IDs: choose after songs, cancel, inert double-tap and explicit non-first ID");
+    }
+    void scopes()throws Exception{
+        seed("target","A");
+        for(String goal:List.of("只新建一个夜晚 R&B 歌单","另创建一个夜晚 R&B 歌单",
+                "创建一个夜晚 R&B 歌单，不要复用已有歌单")){
+            reset();search("R&B");turn(goal);
+            if(form!=null)choose(0);
+            check(!"completed".equals(status)&&env.creates==0&&env.playlistWrites==0&&keys(fetch("target")).equals(List.of("A")),
+                    "new-only intent silently widened");
+        }
+        reset();json(envelope(message(fn("empty","create_playlist","{\"name\":\"夜晚 R&B\"}")),"tool_calls"));
+        turn("新建一个名为《夜晚 R&B》的空歌单");
+        check(!"completed".equals(status)&&env.creates==0&&env.playlistWrites==0&&keys(fetch("target")).equals(List.of("A")),"empty intent widened");
+        env.store().savePlaylist(new ImportedPlaylist("target",NAME,"qq",List.of(FakeMusicEnv.song("A")),456L));
+        reset();search("R&B");turn(CHIP);if(form!=null)choose(0);
+        check(!"completed".equals(status)&&env.creates==0&&env.playlistWrites==0&&keys(fetch("target")).equals(List.of("A")),"wrote imported playlist");
+        System.out.println("PASS 159 explicit new-only, empty and imported-only lists never inherit implicit write authority");
+    }
+    void races()throws Exception{
+        seed("old","A");
+        reset();search("R&B");turn(CHIP);
+        env.store().removePlaylist("old");seed("new","B");choose(0);
+        check(form!=null&&!form.multiple&&env.playlistWrites==0&&env.creates==0,"adopted silent replacement");
+        env.store().removePlaylist("new");choose(0);
+        check(!"completed".equals(status)&&env.creates==0&&env.playlistWrites==0&&env.agentPlaylists().isEmpty(),"created on disappearance");
+        seed("local","A");reset();search("R&B");turn(CHIP);
+        env.onEdit=()->env.store().renamePlaylist("local","手动修改");choose(0);
+        check(!"completed".equals(status)&&env.playlistWrites==0&&"手动修改".equals(fetch("local").name),"missed rename in main-thread commit");
+        seed("local","A");reset();search("R&B");turn(CHIP);
+        env.onEdit=()->seed("local","A","B");choose(0);
+        check(!"completed".equals(status)&&env.playlistWrites==0&&keys(fetch("local")).equals(List.of("A","B")),"overrode changed membership");
+        System.out.println("PASS 159 stale panel, deletion, replacement and commit-time rename/membership edits remain inert");
+    }
+    void lostAck()throws Exception{
+        seed("mine","A");env.loseAck=true;
+        reset();search("R&B");turn(CHIP);choose(0,2);
+        check("completed".equals(status)&&env.playlistWrites==1&&env.creates==0&&keys(fetch("mine")).equals(List.of("X","Z","A"))
+                &&tools.equals(List.of(AgentTask.LOOKUP,"get_playlist","add_songs_to_playlist","get_playlist")),
+                "lost acknowledgment must trigger one read and never a second write");
+        var saved=new AgentLocalState(context).object("task");
+        var events=saved.getJSONArray("receipts");
+        check(!receipts.get(2).optBoolean("verified")&&receipts.get(3).optBoolean("reconciled")&&events.length()==4
+                &&!events.getJSONObject(3).optBoolean("write",true)&&saved.getJSONObject("in_flight").length()==0
+                &&answer.contains("回读")&&!answer.contains("未确认完成"),"contradictory recovery trail");
+        var id=saved.getString("id");
+        env.swapGeneration=true;
+        reset();search("R&B");turn(CHIP);choose(1);
+        check(!"completed".equals(status)&&env.playlistWrites==2&&env.creates==0&&tools.size()==4
+                &&!receipts.get(3).optBoolean("verified")&&!id.equals(new AgentLocalState(context).object("task").getString("id")),
+                "same name/count/order on another generation cannot prove the write");
+        resumeFresh();
+        check(!"completed".equals(status)&&env.playlistWrites==2,"failed reconciliation replayed a dispatched write");
+        System.out.println("PASS 159 lost acknowledgment: one exact read completes; stale generation stays unverified even after restart, never rewritten");
+    }
+    void restore()throws Exception{
+        seed("orig","A");env.badRead=true;reset();search("R&B");turn(CHIP);choose(2,0);
+        check("partial".equals(status)&&env.playlistWrites==1&&env.creates==0,"bad final read not partial");
+        String id=new AgentLocalState(context).object("task").getString("id");
+        env.badRead=false;reset();resumeFresh();
+        check(!"completed".equals(status)&&tools.equals(List.of("get_playlist"))&&env.playlistWrites==1&&bodies.isEmpty(),"restart trusted stale evidence");
+        var list=fetch("orig");Collections.reverse(list.songs);env.store().setPlaylistSongOrder(list.id,list.songs);
+        resumeFresh();
+        check("completed".equals(status)&&env.playlistWrites==1&&env.creates==0&&tools.equals(List.of("get_playlist"))
+                &&bodies.isEmpty()&&id.equals(new AgentLocalState(context).object("task").getString("id")),"read-only restart did not verify original task");
+        System.out.println("PASS 159 restart after conflicting final read: same task + original ID only, no provider or replay, exact order required");
+    }
+    void favoriteAndTimer()throws Exception{
+        env.favorites.add(env.queue.get(0));
+        reset();turn("收藏播放队列第1首，然后设置30分钟后暂停。");
+        check("completed".equals(status)&&tools.equals(List.of(AgentTask.QUEUE,AgentSelection.FAVORITES,AgentTask.TIMER))
+                &&env.favoriteWrites==0&&env.timer==1_800_000L&&bodies.isEmpty(),"satisfied favorite should advance to timer");
+        var prior=new AgentLocalState(context).object("task").getJSONArray("receipts");
+        check("favorites".equals(prior.getJSONObject(1).getString("also_verified"))
+                &&"goal_loop".equals(prior.getJSONObject(2).getString("route")),"no native read proof or loop route");
+        System.out.println("PASS 159 non-playlist goal loop: real favorite read satisfies membership → timer verified, no extra favorite write");
+    }
     interface Scenario {void run(PlaylistCreation158 t)throws Exception;}
     public static void main(String[] args)throws Exception{
         fakeHttps();
         for(Scenario test:List.<Scenario>of(PlaylistCreation158::exact,PlaylistCreation158::alternate,PlaylistCreation158::trustedEmpty,
                 PlaylistCreation158::failure,PlaylistCreation158::changedFinalRead,PlaylistCreation158::stale,PlaylistCreation158::noCandidate,PlaylistCreation158::protocol,
-                PlaylistCreation158::noPermission,PlaylistCreation158::local)){
+                PlaylistCreation158::noPermission,PlaylistCreation158::local,PlaylistCreation158::mixed,
+                PlaylistCreation158::ambiguous,PlaylistCreation158::scopes,PlaylistCreation158::races,PlaylistCreation158::lostAck,PlaylistCreation158::restore,PlaylistCreation158::favoriteAndTimer)){
             PlaylistCreation158 t=new PlaylistCreation158();
             Song playing=t.env.playing;List<Song> original=new ArrayList<>(t.env.queue);
             try {

@@ -3,6 +3,10 @@ package com.xingyu.music.agent;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import com.xingyu.music.model.ImportedPlaylist;
+import com.xingyu.music.model.Song;
+import java.util.List;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -12,17 +16,16 @@ import java.util.regex.Pattern;
 import static com.xingyu.music.agent.AgentEvidence.any;
 
 /**
- * One NEW playlist. The name comes from the current user, recordings from read
- * receipts, selection from a one-use native form and destination from the NEW
- * store identity. No one source can supply the others. Never restore these
- * transient capabilities from a history bubble, a model reply or a checkpoint.
+ * One user-scoped playlist goal. A themed picker can ensure a writable local
+ * object and the membership of its chosen recordings. A literal empty/new-only
+ * request never authorizes reuse. No provider text or old tap supplies an ID.
  */
 final class AgentPlaylistDraft {
     static final String CREATE="create_playlist", ADD="add_songs_to_playlist", GET="get_playlist";
-    static final String CHECK="核对新歌单内容";
+    static final String CHECK="核对歌单内容";
     private static final Pattern COMMAND=Pattern.compile(
             "^(?:(?:请|麻烦|帮我|给我|为我|替我|我想|我要|立即|现在|先|只|一下)\\s*){0,4}"
-            +"(?:创建|新建|建立|建|制作|做|生成)(?:一下)?\\s*(?:[一1]?[个张份组])?\\s*(.+?)(?:吧|一下)?[。!！]?$");
+            +"(?:必须|另外|另|重新|再)?\\s*(?:创建|新建|建立|建|制作|做|生成)(?:一下)?\\s*(?:[一1]?[个张份组])?\\s*(.+?)(?:吧|一下)?[。!！]?$");
     private static final Pattern NAMING=Pattern.compile("^(?:名为|名字叫|叫做?|取名为?|命名为|名称为|叫作)\\s*(.+)$");
     private static final Pattern QUOTED=Pattern.compile("^(?:《([^《》]+)》|「([^「」]+)」|“([^“”]+)”|\"([^\"]+)\")$");
     private static final Pattern COUNT=Pattern.compile("(?:包含|含有|有|含)?([0-9]{1,3}|[一二两三四五六七八九十百]{1,5})\\s*首(?:歌曲|歌)?(?:的)?");
@@ -34,7 +37,11 @@ final class AgentPlaylistDraft {
     private final LinkedHashMap<String,JSONObject> candidates=new LinkedHashMap<>();
     private final Set<String> sources=new LinkedHashSet<>();
     private JSONArray approved;
-    private String createdId="";
+    private String targetId="",targetName="",before="",after="";
+    private boolean reused,newOnly,choosingTarget;
+    private int added,requested,finalCount;
+    private List<ImportedPlaylist> targets=new ArrayList<>();
+    private List<Song> picked=new ArrayList<>();
     private long importedAt;
 
     private AgentPlaylistDraft(String name,boolean themed,int count){
@@ -45,7 +52,9 @@ final class AgentPlaylistDraft {
      * existing-list edit, question, or one convenient half of a mixed request. */
     static AgentPlaylistDraft parse(String input) {
         if(input==null||input.length()>160||!input.contains("歌单"))return null;
-        Matcher cmd=COMMAND.matcher(input.trim());
+        String text=input.trim();
+        String clean=text.replaceFirst("[，, ]*(?:不要|别|不|禁止)(?:复用|使用|用|改动|修改)(?:已有|现有|原来|原有|旧|同名)(?:的)?(?:歌单)?[。！!]?$","");
+        Matcher cmd=COMMAND.matcher(clean);
         if(!cmd.matches())return null;
         String body=cmd.group(1).trim().replaceFirst("[,， ]*(?:不用|不要|不|别)(?:自动|立即)?播放$","");
         Matcher emptyEnd=EMPTY_END.matcher(body);
@@ -96,19 +105,85 @@ final class AgentPlaylistDraft {
         if(body.length()>64||body.matches(".*[\\p{Cntrl}].*")||body.contains("歌单"))return null;
         if(body.isEmpty()||any(body,"就好","就行")||body.matches("我的|本地|叫|名为|新的?|一个|一份|这个|那个|空白?"))
             return new AgentPlaylistDraft("",false,0);
-        return new AgentPlaylistDraft(body,!empty&&!named,count);
+        AgentPlaylistDraft result=new AgentPlaylistDraft(body,!empty&&!named,count);
+        result.newOnly=!clean.equals(text)||text.matches("^(?:请|麻烦|帮我|给我|为我|替我|我想|我要|现在|立即|先|一下|\\s)*(?:只|必须|另外|另|重新|再)\\s*(?:创建|新建|建立|建|制作|做|生成).*");
+        return result;
     }
 
     String brief(){
         return themed?"只为《"+name+"》查找真实曲库候选。调用一次 search_music_catalog（query 用主题或其中的曲风）或"
-                +" get_personalized_recommendations（style 用原文曲风）。不要代替用户选歌；应用在用户确认选曲后创建、写入并回读。"
+                +" get_personalized_recommendations（style 用原文曲风）。不要代替用户选歌；应用在用户确认选曲后核对本地目标，仅加入缺少的歌曲并回读。"
                 :"只调用 create_playlist，name 必须与用户指定的《"+name+"》完全相同。不要加歌。";
     }
     boolean approved(){return approved!=null&&approved.length()>0;}
     boolean enough(){return candidates.size()>=Math.max(count,1);}
-    String id(){return createdId;}
+    String id(){return targetId;}
+    String boundName(){return targetName;}
+    String before(){return before;}
+    boolean reused(){return reused;}
+    boolean alreadyPresent(){return reused&&requested>0&&added==0;}
+    boolean choosingTarget(){return choosingTarget;}
     long generation(){return importedAt;}
-    String title(){return themed?"选择歌曲，新建《"+name+"》":"确认新建空歌单";}
+    String title(){
+        if(!themed)return "确认新建空歌单";
+        if(targets.size()>1)return "选择歌曲，再选同名歌单";
+        if(!targets.isEmpty())return "选择歌曲，加入已有《"+name+"》";
+        return "选择歌曲，新建《"+name+"》";
+    }
+    void preview(AgentToolRegistry tools){
+        if(themed&&!newOnly)targets=tools.draftTargets(name);
+    }
+    JSONArray targetOptions()throws Exception{
+        JSONArray options=new JSONArray();
+        for(int i=0;i<targets.size();i++){
+            ImportedPlaylist p=targets.get(i);
+            String first=p.songs.isEmpty()?"": " · "+p.songs.get(0).title;
+            options.put(new JSONObject().put("label",p.name+" · 本地 · "+p.songs.size()+" 首"+first+" · 第 "+(i+1)+" 个"));
+        }
+        return options;
+    }
+    private static boolean same(ImportedPlaylist a,ImportedPlaylist b)throws Exception{
+        return a.id.equals(b.id)&&a.importedAt==b.importedAt&&a.name.equals(b.name)&&a.source.equals(b.source)
+                &&AgentToolRegistry.sequenceDigest(a.songs).equals(AgentToolRegistry.sequenceDigest(b.songs));
+    }
+    /** Compare the list behind the picker to current storage. Never turn a
+     * disappeared target into a fresh create, or silently adopt a replacement. */
+    boolean bind(AgentToolRegistry tools,int choice)throws Exception{
+        if(!themed)return true;
+        if(!approved())throw new IllegalStateException("尚未选择歌曲");
+        List<ImportedPlaylist> live=newOnly?new ArrayList<>():tools.draftTargets(name);
+        boolean stable=targets.size()==live.size();
+        for(int i=0;stable&&i<live.size();i++)stable=same(targets.get(i),live.get(i));
+        if(live.isEmpty()&&!stable)throw new IllegalArgumentException("原歌单已变化或删除，未另建或写入");
+        targets=live;
+        if(!stable||live.size()>1&&choice<0){
+            choosingTarget=true;
+            return false;
+        }
+        choosingTarget=false;
+        List<Song> old=new ArrayList<>();
+        if(!live.isEmpty()){
+            ImportedPlaylist chosen=live.get(choice<0?0:choice);
+            targetId=chosen.id;targetName=chosen.name;importedAt=chosen.importedAt;
+            reused=true;old=chosen.songs;
+        }
+        LinkedHashMap<String,Song> present=new LinkedHashMap<>();
+        for(Song s:old)if(s==null||present.put(s.key(),s)!=null)
+            throw new IllegalArgumentException("歌单含重复或不完整录音，请先核对");
+        JSONArray missing=new JSONArray();
+        List<Song> expected=new ArrayList<>();
+        for(int i=0;i<picked.size();i++){
+            Song track=picked.get(i),existing=present.get(track.key());
+            if(existing==null){missing.put(approved.get(i));expected.add(track);}
+            else if(!AgentToolRegistry.sameRecording(track,existing))
+                throw new IllegalArgumentException("歌单有同名的其他录音，无法按原曲目准确写入");
+        }
+        requested=picked.size();added=missing.length();approved=missing;
+        expected.addAll(old);finalCount=expected.size();
+        before=AgentToolRegistry.sequenceDigest(old);
+        after=AgentToolRegistry.sequenceDigest(expected);
+        return true;
+    }
     String insufficient(){
         return "曲库中可供核对的候选有 "+candidates.size()+" 首"+(count>0?"，不足 "+count+" 首":"")+"，没有创建歌单。可以换个曲风或歌手再试。";
     }
@@ -127,10 +202,10 @@ final class AgentPlaylistDraft {
                 return "候选检索必须限定在用户指定的歌单主题或曲风内";
             if(sources.size()>=2||enough()||!sources.add(key(tool,raw)))return "候选检索已完成或达到本次检索上限";
         }else if(CREATE.equals(tool)){
-            if(name.isEmpty()||!name.equals(args.optString("name"))||!createdId.isEmpty()||themed&&!approved())
+            if(name.isEmpty()||!name.equals(args.optString("name"))||!targetId.isEmpty()||themed&&!approved())
                 return "未确认创建该歌单，或名称与本轮要求不符";
         }else if(GET.equals(tool)||ADD.equals(tool)){
-            if(createdId.isEmpty()||!createdId.equals(args.optString("playlist")))return "只能使用刚创建的歌单 ID";
+            if(targetId.isEmpty()||!targetId.equals(args.optString("playlist")))return "只能读取或修改本轮已核对的歌单 ID";
             if(ADD.equals(tool)&&(!themed||!approved()||args.has("song_queries")||!approved.toString().equals(String.valueOf(args.optJSONArray("song_refs")))))
                 return "仅允许添加用户刚刚选中的真实录音";
         }
@@ -168,39 +243,71 @@ final class AgentPlaylistDraft {
         if(!themed)return new JSONArray().put(new JSONObject().put("label","创建《"+name+"》 · 暂不添加歌曲"));
         return new JSONArray(candidates.values());
     }
-    void approve(int[] selected)throws Exception{
+    void approve(int[] selected,AgentToolRegistry tools)throws Exception{
         if(!themed)return;
         if(!enough()||selected.length==0||count>0&&count!=selected.length)throw new IllegalArgumentException("请核对选择数量");
         JSONArray rows=options(),picked=new JSONArray();
         for(int index:selected)picked.put(rows.getJSONObject(index).getString("song_ref"));
+        this.picked=tools.approvedRecordings(picked);
+        for(int i=0;i<selected.length;i++)
+            if(!this.picked.get(i).key().equals(rows.getJSONObject(selected[i]).getString("key")))
+                throw new IllegalArgumentException("选曲引用发生变化");
         approved=picked;
     }
     JSONObject addArguments()throws Exception{
-        return new JSONObject().put("playlist",createdId).put("song_refs",new JSONArray(approved.toString()));
+        return new JSONObject().put("playlist",targetId).put("song_refs",new JSONArray(approved.toString()));
     }
-    JSONObject verify(String tool,JSONObject result)throws Exception{
+    AgentGoalLoop.Call next(String stage)throws Exception{
+        if(AgentTask.LOOKUP_TRACK.equals(stage)){
+            String read=nextLookup();
+            return read.isEmpty()?null:new AgentGoalLoop.Call(read,query(read));
+        }
+        if(CREATE.equals(stage)&&!reused)return new AgentGoalLoop.Call(CREATE,new JSONObject().put("name",name));
+        if(ADD.equals(stage))return new AgentGoalLoop.Call(ADD,addArguments());
+        if(CHECK.equals(stage)||CREATE.equals(stage))
+            return new AgentGoalLoop.Call(GET,new JSONObject().put("playlist",targetId));
+        return null;
+    }
+    /** Only non-executable evidence is persisted. No old song_ref or authorization
+     * is used to write after a restart. A completed add may still be audited. */
+    JSONObject proof()throws Exception{
+        return new JSONObject().put("id",targetId).put("name",targetName).put("at",importedAt)
+                .put("before",before).put("after",after).put("size",finalCount)
+                .put("reused",reused).put("requested",requested).put("added",added);
+    }
+    void restoreReadOnly(JSONObject proof)throws Exception{
+        if(proof==null||!name.equalsIgnoreCase(proof.getString("name"))||proof.getString("id").isEmpty()
+                ||proof.getString("after").length()!=64)throw new IllegalArgumentException("原歌单缺少可核对的身份和曲序");
+        targetId=proof.getString("id");targetName=proof.getString("name");importedAt=proof.getLong("at");
+        before=proof.getString("before");after=proof.getString("after");finalCount=proof.getInt("size");
+        reused=proof.getBoolean("reused");requested=proof.getInt("requested");added=proof.getInt("added");
+    }
+    JSONObject verify(String tool,JSONObject result,boolean ensuring)throws Exception{
         if(!result.optBoolean("success")||!result.optBoolean("verified"))return result;
         if(AgentTask.LOOKUP.equals(tool)||AgentTask.REC.equals(tool)){
             collect(result.optJSONArray("tracks"));
             return result;
         }
         JSONObject list=result.optJSONObject("playlist");
-        if(list==null||!name.equals(list.optString("name"))||!"local".equals(list.optString("source")))
-            return unverified("新歌单名称或来源未核实");
+        if(list==null||!name.equalsIgnoreCase(list.optString("name"))||!"local".equals(list.optString("source")))
+            return unverified("歌单名称或来源未核实");
         String id=list.optString("playlist_id","");
         long stamp=result.optLong("created_at",-1);
         int size=list.optInt("track_count",-1);
         if(CREATE.equals(tool)){
-            if(id.isEmpty()||stamp<0||size!=0)return unverified("未核对到唯一的新建本地歌单");
-            createdId=id;importedAt=stamp;
+            if(id.isEmpty()||stamp<0||size!=0||!name.equals(list.optString("name")))return unverified("未核对到唯一的新建本地歌单");
+            targetId=id;targetName=name;importedAt=stamp;
+            if(!themed)before=after=AgentToolRegistry.sequenceDigest(new ArrayList<>());
         }else{
-            if(!id.equals(createdId)||size!=(themed?approved.length():0))return unverified("歌单或歌曲数量已变化，请核对");
-            if(ADD.equals(tool)&&result.optInt("added_count",-1)!=size)return unverified("写入数量与选曲不一致");
-            if(GET.equals(tool)){
-                JSONArray tracks=list.optJSONArray("tracks");
-                if(tracks==null||tracks.length()!=size)return unverified("未读取到完整的新歌单");
-                for(int i=0;i<size;i++)if(!approved.getString(i).equals(tracks.getJSONObject(i).optString("song_ref")))
-                    return unverified("回读歌曲或次序与选择不一致，请检查新歌单");
+            if(!id.equals(targetId)||!targetName.equals(list.optString("name")))return unverified("歌单标识或名称已变化，请核对");
+            if(ADD.equals(tool)){
+                if(size!=finalCount||result.optInt("added_count",-1)!=added)return unverified("写入数量与选曲不一致");
+                result.put("already_present_count",requested-added);
+            }else if(GET.equals(tool)){
+                if(stamp!=importedAt||!(ensuring?before:after).equals(result.optString("order_digest"))
+                        ||size!=(ensuring?finalCount-added:finalCount))return unverified("回读歌曲或次序与选择不一致，请检查歌单");
+                if(ensuring)result.put("reused",true).put("changed",false)
+                        .put("already_present_count",requested-added).put("all_present",alreadyPresent());
             }
         }
         return result;
