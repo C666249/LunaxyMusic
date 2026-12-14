@@ -82,6 +82,17 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             Context c = getTargetContext();
             if (!("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))
                     || (c.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) throw new AssertionError("isolated debug emulator required");
+            if(index<0 || index>SONGS.length)throw new AssertionError("invalid playback slot");
+            if(index==0) {
+                // No fixture runs before this point. Audit persistent storage before
+                // starting the Activity; never clear production data or cooldowns.
+                for(String store:List.of("source_health_v8","lunaxy_track_routes_v1",
+                        "xingyu_playback_urls_v8","lunaxy_track_variants_v1"))
+                    if(!c.getSharedPreferences(store,Context.MODE_PRIVATE).getAll().isEmpty())
+                        throw new AssertionError("first slot requires a vacant emulator: "+store);
+                note("online_start=EMPTY_HEALTH_ROUTES_URLS_VARIANTS");
+                note("online_count="+SONGS.length);
+            }
             c.getSharedPreferences("lunaxy_onboarding", Context.MODE_PRIVATE).edit().putBoolean("first_run_guide_v1_done",true).commit();
             ActivityMonitor monitor = addMonitor(MainActivity.class.getName(), null, false);
             c.startActivity(new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -95,28 +106,16 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 SystemClock.sleep(200);
             }
             if (player == null) throw new AssertionError("PlaybackService not connected");
-            if(index == -1){
+            if(index == SONGS.length) {
+                // Terminal controls only. The fixed online cohort has already been
+                // scored, even if it stopped at the first or second threshold.
+                verifyWebViewDeadline(c);
                 Song control = new Song("local","qa-tone", "QA 440 Hz PCM", "QA synthetic", "", "", 12000);
                 File wav = makeTone(c);
                 new OfflineStore(c).putLocalCopy(control,wav,"audio/wav");
                 if (!observe(control,12_000L)) throw new AssertionError("Generated audio did not reach READY and advance");
                 note("offline_control=PLAYING_AND_ADVANCING");
-                SourceHealthStore health = new SourceHealthStore(c);
-                if (health.totalOk("qdy") != 0 || health.totalFail("qdy") != 0)
-                    throw new AssertionError("a fresh disposable emulator is required for preflight");
-                verifyLoopback(c,wav,false);
-                // Preflight also discovers the probe count. The artificial wy
-                // loopback must not train the subsequent real catalog search.
-                // Only this disposable debug emulator, never between real songs.
-                // The production learning reset explicitly preserves cooldowns.
-                health.resetLearning();
-                if (health.ok("qdy","wy","128k") != 0 || health.peekLearningScore("qdy","wy","128k") != 0f)
-                    throw new AssertionError("loopback inference leaked into real observations");
-                note("preflight_synthetic_learning=REMOVED_BEFORE_COHORT");
-                note("online_count="+SONGS.length);
-            } else if(index == SONGS.length) {
-                verifyWebViewDeadline(c);
-                verifyLoopback(c,makeTone(c),true);
+                verifyLoopback(c,wav);
             } else {
                 probe(SONGS[index][0],SONGS[index][1]);
             }
@@ -169,7 +168,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             Files.deleteIfExists(pin);
         }
     }
-    private void verifyLoopback(Context c, File wav, boolean denialMode) throws Exception {
+    private void verifyLoopback(Context c, File wav) throws Exception {
         byte[] audio=Files.readAllBytes(wav.toPath());
         AtomicInteger gets=new AtomicInteger(), denials=new AtomicInteger();
         try(ServerSocket listener=new ServerSocket(0,4,InetAddress.getByName("127.0.0.1"))){
@@ -181,7 +180,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                     if(first==null)continue;
                     for(String line;(line=in.readLine())!=null&&!line.isEmpty();) { }
                     var bytes=request.getOutputStream();
-                    if(denialMode && first.startsWith("GET /deny/")){
+                    if(first.startsWith("GET /deny/")){
                         String code=first.substring(10,13);
                         if(!List.of("401","403","429").contains(code))continue;
                         denials.incrementAndGet();
@@ -196,17 +195,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 }catch(Exception ignored){ }
             },"qa-loopback-wave");
             server.setDaemon(true);server.start();
-            if(denialMode) {
-                verifyHttpDenials(c,"http://127.0.0.1:"+listener.getLocalPort(),denials,gets);
-                return;
-            }
-            Song s=new Song("wy","qa-valid-128","QA HTTP 128k cache","QA synthetic","","",12000L);
-            new PlaybackUrlStore(c).put("wy",s.sourceId,"128k","http://127.0.0.1:"+listener.getLocalPort()+"/tone.wav","qdy","QA loopback");
-            if(!observe(s,12_000L)||gets.get()<1)throw new AssertionError("Known exact lower-quality route did not play over HTTP");
-            String trace=player.diagnostics();
-            if(!trace.contains("ready-cache")||!trace.contains("playback-ok")||trace.contains(" · score="))
-                throw new AssertionError("Cache playback must not wait on a fresh provider");
-            note("cache_control=HTTP_GET_READY_AND_ADVANCING");
+            verifyHttpDenials(c,"http://127.0.0.1:"+listener.getLocalPort(),denials,gets);
         }
     }
 
@@ -235,6 +224,16 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         var cache=new PlaybackUrlStore(qa);
         try {
             runOnMainSync(()->{try{field.set(player,isolated);}catch(Exception e){throw new AssertionError(e);}});
+            // Use only the control coordinator and synthetic preferences. A real
+            // 401/403/429 from the live gate cannot affect or be erased by this.
+            Song cached=new Song("wy","qa-valid-128","QA HTTP 128k cache","QA synthetic","","",12000L);
+            cache.put("wy",cached.sourceId,"128k",base+"/tone.wav","qdy","QA loopback");
+            if(!observe(cached,12_000L)||playable.get()<1)
+                throw new AssertionError("Known exact lower-quality route did not play over HTTP");
+            String cacheTrace=player.diagnostics();
+            if(!cacheTrace.contains("ready-cache")||!cacheTrace.contains("playback-ok")||cacheTrace.contains(" · score="))
+                throw new AssertionError("Cache playback must not wait on a fresh provider");
+            note("cache_control=HTTP_GET_READY_AND_ADVANCING");
             for(int code:new int[]{401,403,429}){
                 String catalog=code==401?"wy":code==403?"kw":"kg";
                 Song song=new Song(catalog,suffix+"-"+code,"QA access "+code,"synthetic","","",12000L);
@@ -390,6 +389,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
     private boolean observeStarted(Song song,long timeout) throws Exception {
         outcome="NOT_VERIFIED_TIMEOUT";
         long started=SystemClock.elapsedRealtime(), deadline = started+timeout, first = -1;
+        long durationDeadline = -1;
         JSONObject actual = null;
         // The live app intentionally keeps only its last 36 lines. Snapshot
         // that window here so the start of a failed search is not lost. No
@@ -411,7 +411,25 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                         if(index>=0 && index<SONGS.length) {
                             long duration=liveDuration(song);
                             long tolerance=Math.max(7000L,Math.min(12_000L,Math.round(song.durationMs*.03d)));
-                            if(duration<=0||Math.abs(duration-song.durationMs)>tolerance){
+                            // Some containers expose an unknown duration briefly.
+                            // No restart or replay: allow at most five more seconds of the
+                            // same observation, never beyond the original slot deadline.
+                            if(duration<=0 || (Math.abs(duration-song.durationMs)<=tolerance
+                                    && actual.optLong("duration_ms",-1L)!=duration)) {
+                                long now=SystemClock.elapsedRealtime();
+                                if(durationDeadline<0) {
+                                    durationDeadline=Math.min(deadline,now+5_000L);
+                                    note("native_duration_pending_ms="+duration);
+                                }
+                                outcome="NOT_VERIFIED_MEDIA3_DURATION";
+                                if(now<durationDeadline){
+                                    SystemClock.sleep(Math.min(220L,durationDeadline-now));
+                                    continue;
+                                }
+                                note("unverified_duration_ms="+duration);
+                                break;
+                            }
+                            if(Math.abs(duration-song.durationMs)>tolerance){
                                 outcome="NOT_VERIFIED_MEDIA3_DURATION";
                                 note("unverified_duration_ms="+duration);
                                 break;

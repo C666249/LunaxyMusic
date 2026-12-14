@@ -57,12 +57,9 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     "${adb[@]}" install -t "$debug"
     "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
     "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-    timeout 115 "${adb[@]}" shell am instrument -w -r "$pkg/$class" 2>&1 | tee "$out/playback.log"
-    grep -F 'offline_control=PLAYING_AND_ADVANCING' "$out/playback.log"
-    grep -F 'cache_control=HTTP_GET_READY_AND_ADVANCING' "$out/playback.log"
-    grep -F 'INSTRUMENTATION_CODE: -1' "$out/playback.log"
-    count=$(sed -n 's/.*online_count=\([0-9][0-9]*\).*/\1/p' "$out/playback.log" | tail -1)
-    [[ "$count" == 20 ]] || exit 1
+    # No synthetic track before the first live slot. Android and host
+    # independently verify the fixed count and fresh persistent stores.
+    count=20
     # Each gate extends the *same* cohort. The next gate must never replace,
     # retry or skip a failure. Process boundaries only discard late callbacks:
     # preferences, provider cooldowns and route learning are not reset.
@@ -86,9 +83,11 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
         passed=$end
         begin=$end
     done
-    # Run the timing control last, outside every online observation.
+    # All synthetic controls run after scoring, even after a failed gate.
     "${adb[@]}" shell am force-stop com.xingyu.music
-    timeout 115 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
+    timeout 180 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
+    grep -F 'offline_control=PLAYING_AND_ADVANCING' "$out/clock.log"
+    grep -F 'cache_control=HTTP_GET_READY_AND_ADVANCING' "$out/clock.log"
     grep -F 'webview_clock_control=DEFER_WARM_AND_IGNORE_LATE_RESULT' "$out/clock.log"
     grep -F 'http_policy_control=DENY_SCOPE_AND_PLAY_AUTHORIZED_ALTERNATE' "$out/clock.log"
     grep -F 'switch_control=SKIP_QUEUED_AND_IGNORE_LATE_FAILURE' "$out/clock.log"

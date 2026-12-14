@@ -32,9 +32,21 @@ def read_slot(slot, trace):
     try:
         if 'INSTRUMENTATION_CODE: -1' not in trace or 'HARNESS_ERROR' in trace:
             return row
+        if slot == 1 and (one(r'^online_start=(\S+)$', trace) != 'EMPTY_HEALTH_ROUTES_URLS_VARIANTS'
+                          or int(one(r'^online_count=(\d+)$', trace)) != len(SONGS)):
+            return row
         observed, status = one(r'^online_result (.+) (\S+)$', trace)
         if observed != name:
             return row
+        # Diagnostic facts only; details cannot upgrade an unverified result.
+        # No media URLs, provider bodies or request credentials are retained.
+        def events(kind):
+            return len(re.findall(r'^[\d:.]+ +' + kind + r' +', trace, re.M))
+        codes = sorted(set(re.findall(
+            r'^[\d:.]+ +candidate-reject +[^\r\n]+? / HTTP (401|403|404|410|429)\b', trace, re.M)))
+        row.update(probe_http=[int(code) for code in codes],
+                   routes=events('route'), deferred=events('matrix-defer'),
+                   budgets=events('matrix-budget'), refreshes=events('matrix-revisit'))
         if status in FAILURES:
             row['status'] = status
             return row
@@ -83,11 +95,12 @@ def report(directory, n):
     stats = dict(attempted=n, minimum=GATES[n], verified=good, passed=passed, tracks=rows)
     (directory / f'gate-{n}.json').write_text(json.dumps(stats, ensure_ascii=False, indent=2) + '\n')
     lines = [f"### Live gate {n}: {good}/{n} (minimum {GATES[n]}) — {'PASS' if passed else 'STOP'}",
-             '', '| # | Original track / artist | Result | READY route | Progress ms |',
-             '|--:|---|---|---|---:|']
+             '', '| # | Original track / artist | Result | READY route | Progress ms | Rejected HTTP | Deferred |',
+             '|--:|---|---|---|---:|---|---:|']
     for row in rows:
         advance = f"{row['from_ms']} → {row['to_ms']}" if row['status'] == OK else '—'
-        lines.append(f"| {row['slot']} | {row['track']} | {row['status']} | {row.get('route', '—')} | {advance} |")
+        http = ', '.join(map(str, row.get('probe_http', []))) or '—'
+        lines.append(f"| {row['slot']} | {row['track']} | {row['status']} | {row.get('route', '—')} | {advance} | {http} | {row.get('deferred', '—')} |")
     print('\n'.join(lines))
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
@@ -105,6 +118,22 @@ PLAYBACK_STATE 稻香 elapsed_ms=9358 {"connected":true,"playing":true,"position
 online_result 稻香 周杰伦 PLAYING_AND_ADVANCING
 INSTRUMENTATION_CODE: -1"""
     assert read_slot(3, fixture)['status'] == OK
+    assert read_slot(3, fixture.replace('media3_live_ready duration_ms=223561', 'native_duration_pending_ms=-9223372036854775807'))['status'] == 'INVALID_EVIDENCE'
+    assert read_slot(3, 'native_duration_pending_ms=-9223372036854775807\n' + fixture)['status'] == OK
+    first = fixture.replace('稻香', '我不配').replace('online_slot=3', 'online_slot=1')
+    assert read_slot(1, first)['status'] == 'INVALID_EVIDENCE'
+    clean = 'online_start=EMPTY_HEALTH_ROUTES_URLS_VARIANTS\nonline_count=20\n' + first
+    assert read_slot(1, clean)['status'] == OK
+    rejected = clean.replace('PLAYING_AND_ADVANCING', 'NOT_VERIFIED_ERROR')
+    rejected += ('\n12:04:01.015  candidate-reject  provider / HTTP 410 · HTTP 410\n'
+                 '12:04:03.041  matrix-defer  delayed\n'
+                 '12:04:05.000  matrix-revisit  once\n'
+                 '12:04:06.000  candidate-reject  provider / HTTP 403 · HTTP 403\n')
+    evidence = read_slot(1, rejected)
+    assert evidence['status'] == 'NOT_VERIFIED_ERROR' and evidence['probe_http'] == [403, 410]
+    assert evidence['deferred'] == evidence['refreshes'] == 1
+    assert read_slot(1, clean.replace('count=20', 'count=15'))['status'] == 'INVALID_EVIDENCE'
+    assert read_slot(1, clean.replace('EMPTY_HEALTH', 'STALE_HEALTH'))['status'] == 'INVALID_EVIDENCE'
     assert read_slot(2, fixture)['status'] != OK
     for old, new in [('lx-script', 'ready-cache'), ('Media3 READY', 'HTTP 200'), ('周杰伦', 'cover'),
                      ('from_ms=524', 'from_ms=900'), ('223561', '30000'), ('|112', '|111'),
