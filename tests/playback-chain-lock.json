@@ -61,5 +61,5 @@
   "app/src/main/java/com/xingyu/music/model/Song.java": "d9917b36648085e661dca0061b62b3141829a33f164c8cdbeb23a0039cfc02f8",
   "app/src/main/java/com/xingyu/music/model/SourceVariant.java": "333af304393ce3eb126f6b168dbcfafb0fed7c0e30a056860db99a9d52cb18fb",
   "app/src/main/java/com/xingyu/music/playback/BeatAudioProcessor.java": "cd99b6b52d344af9ab2782cea7fa58957a4f38be7fd5650ee489f51db2e9b72f",
-  "app/src/main/java/com/xingyu/music/playback/PlaybackService.java": "aa5016040a7d2533f7e7304e3d4374080b6d82630d8f2d10daa7a8d08a3b957a"
+  "app/src/main/java/com/xingyu/music/playback/PlaybackService.java": "3cd33104a9c8648941e8318a7d2f6571229a9376c82c608bef5a84d95ca39c3d"
 }

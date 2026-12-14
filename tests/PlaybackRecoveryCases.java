@@ -559,6 +559,8 @@ public final class PlaybackRecoveryCases {
     }
 
     public static void main(String[] args){
+        for(String kind:List.of("container","duration","transport","wrong-artist","http-401","http-403","http-429","http-410"))
+            run("content rejection scope: "+kind,()->{Context c=new Context();new PlayerFailureHost(c).verifySibling(c,kind);});
         for(String service:List.of("wy","kg","kw"))
             for(String mode:List.of("deep","raw","pair","rank","foreign","empty","borderline","version","denial"))
                 run("catalog "+service+" "+mode,()->catalogDiscovery(service,mode));
