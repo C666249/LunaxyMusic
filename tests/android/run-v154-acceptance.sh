@@ -77,6 +77,11 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     done
     verified=$(awk '/online_result .* PLAYING_AND_ADVANCING/{n++} END {print n+0}' "$out"/playback-*.log)
     printf 'Online evidence: %s/%s tracks verified; harness errors: %s\n' "$verified" "$count" "$errors"
+    # Run the timing control last, outside every online observation.
+    "${adb[@]}" shell am force-stop com.xingyu.music
+    timeout 70 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
+    grep -F 'webview_clock_control=DEFER_WARM_AND_IGNORE_LATE_RESULT' "$out/clock.log"
+    grep -F 'INSTRUMENTATION_CODE: -1' "$out/clock.log"
     (( errors == 0 )) || exit 1
     exit 0
 fi

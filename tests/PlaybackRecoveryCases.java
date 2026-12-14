@@ -24,6 +24,8 @@ class LxSourceRuntime {
     static String mode;
     static final List<String> calls=new ArrayList<>();
     static int constructed;
+    static long initWait, songWait;
+    static final List<String> checked=new ArrayList<>();
     private final String id;
     private final boolean initFailed;
     static class RuntimeResult {
@@ -36,23 +38,40 @@ class LxSourceRuntime {
         initFailed="init".equals(mode);
     }
     String initError(){return initFailed?"初始化失败：网络超时":null;}
-    boolean isReady(){return !initFailed;}
+    boolean isReady(){return !initFailed && !"cold-all".equals(mode) && !(("warm".equals(mode)||"slow-init".equals(mode)) && id.equals("juhe"));}
     String capabilitySummary(){return "";}
     boolean supportsPlatform(SourceVariant v) throws Exception {return supportsPlatform(v.source);}
     boolean supportsPlatform(String platform) throws Exception {
+        return supportsPlatform(platform,14_000L);
+    }
+    boolean supportsPlatform(String platform,long waitMs)throws Exception{
+        checked.add(id);
+        if("cold-all".equals(mode))throw new java.util.concurrent.TimeoutException("script still loading");
+        if(id.equals("juhe") && "slow-init".equals(mode)){
+            initWait=waitMs;
+            if(waitMs<14_000L)throw new java.util.concurrent.TimeoutException("starting");
+        }
         if(initFailed) throw new Exception(initError());
         return true;
     }
     boolean supportsRoute(String p,String q){return true;}
     RuntimeResult musicUrl(SourceVariant v, Song song, String q) throws Exception {
+        return musicUrl(v,song,q,34_000L);
+    }
+    RuntimeResult musicUrl(SourceVariant v, Song song, String q,long waitMs) throws Exception {
         calls.add(id+"|"+v.source+"|"+q);
+        if ("check-budget".equals(mode)) songWait=waitMs;
+        if("slow-stream".equals(mode) && id.equals("huibq")){
+            songWait=waitMs;
+            if(waitMs<25_000L)throw new java.util.concurrent.TimeoutException("stream wait");
+        }
         int code=200;
         if(q.equals("320k")) switch(mode){
             case "invalid": throw new Exception("invalid musicUrl result");
             case "unsupported": throw new Exception("UNSUPPORTED wy/320k");
-            case "404":
+            case "404": case "410":
                 if(!id.equals("qdy"))throw new Exception("音质不支持");
-                code=404;
+                code=Integer.parseInt(mode);
                 break;
             case "stack": throw new Exception("Error: bad url\n   at parseResult (<anonymous>:429:18)");
             case "rate": throw new Exception("HTTP 429 Too Many Requests");
@@ -82,6 +101,8 @@ public final class PlaybackRecoveryCases {
         total++;
         LxSourceRuntime.mode="ok";
         LxSourceRuntime.constructed=0;
+        LxSourceRuntime.checked.clear();
+        LxSourceRuntime.initWait=LxSourceRuntime.songWait=0;
         TrackVariantEnricher.searches=0;
         calls.clear();
         try {test.run();System.out.println("PASS "+title);}
@@ -245,6 +266,74 @@ public final class PlaybackRecoveryCases {
         run("Retired lx no longer surfaces via its cached 128k URL",()->cacheFence("lx","retired"));
         run("Known HTTP 429 applies before URL cache",()->cacheFence("qdy","cool"));
         run("Ancient 128k does not outrank a valid 320k",()->{cacheFence("qdy","ancient");cacheFence("qdy","future");});
+        run("404/410 advances to alternate route without recreating runtime",()->{
+            for(String code:List.of("404","410")){
+                calls.clear();
+                checkLower(code);
+                require(Collections.frequency(calls,"qdy|wy|320k")==1,"same dead URL requested twice");
+            }
+        });
+        run("already initialized LX outranks cold default on a new track",()->{
+            LxSourceRuntime.mode="warm";
+            Song s=new Song("tx","3","测试","歌手","","",120000);
+            var r=new SourceCoordinator(new Context()).resolve(s,new PlaybackTrace(),Set.of());
+            require("qdy".equals(r.providerId)&&LxSourceRuntime.checked.equals(List.of("qdy")),
+                    "waiting on a cold script ahead of initialized route");
+        });
+        run("prior exact READY still stronger than a small initialization bonus",()->{
+            LxSourceRuntime.mode="warm";
+            Context c=new Context();
+            Song s=new Song("tx","3","测试","歌手","","",120000);
+            new TrackRouteStore(c).markReady(s.key(),"tx","320k","juhe","Juhe");
+            var r=new SourceCoordinator(c).resolve(s,new PlaybackTrace(),Set.of());
+            require(r.providerId.equals("juhe"),"lost actual READY affinity");
+        });
+        run("bounded startup defers the pending script without a global outage",()->{
+            LxSourceRuntime.mode="slow-init";
+            Context c=new Context();
+            Song s=new Song("tx","3","测试","歌手","","",120000);
+            new TrackRouteStore(c).markReady(s.key(),"tx","320k","juhe","Juhe");
+            var r=new SourceCoordinator(c).resolve(s,new PlaybackTrace(),Set.of());
+            require(LxSourceRuntime.initWait>0&&LxSourceRuntime.initWait<=4_000L,"unbounded initialization");
+            require(r.providerId.equals("qdy")&&calls.size()==1,"no progress after slow initialization");
+            var health=new SourceHealthStore(c);
+            require(!health.cooling("juhe","tx","320k")&&health.fail("juhe","tx","320k")==0,"premature failure recorded");
+        });
+        run("bounded slow URL wait moves on while download scope keeps old budget",()->{
+            LxSourceRuntime.mode="slow-stream";
+            Context c=new Context();
+            new TrackRouteStore(c).markReady(ONE.key(),"wy","320k","huibq","Huibq");
+            var r=resolve(new SourceCoordinator(c));
+            require(LxSourceRuntime.songWait>0&&LxSourceRuntime.songWait<=8_000L,"unbounded direct route");
+            require(r.providerId.equals("qdy")&&calls.size()==2,"no continuation from slow route");
+            var health=new SourceHealthStore(c);
+            require(!health.cooling("huibq","wy","320k")&&health.fail("huibq","wy","320k")==0,
+                    "local limit should not blacklist a slow route");
+            var regular=new LxAudioProvider(c,new ResolverProvider("huibq","Huibq","","",102,false));
+            regular.resolve(ONE.variant("wy"),ONE,"320k",new PlaybackTrace());
+            require(LxSourceRuntime.songWait==34_000L,"download budget changed");
+        });
+        run("aggregate wait bounded without discarding fast candidate",()->{
+            LxSourceRuntime.mode="check-budget";
+            var r=resolve(new SourceCoordinator(new Context()));
+            require(r.providerId.equals("qdy")&&LxSourceRuntime.songWait>0L&&LxSourceRuntime.songWait<=15_000L,"aggregate budget missing");
+        });
+        run("all scripts cold: defer without poisoning health and reuse after warming",()->{
+            LxSourceRuntime.mode="cold-all";
+            Context c=new Context(); SourceCoordinator sc=new SourceCoordinator(c);
+            PlaybackTrace tr=new PlaybackTrace();
+            try { sc.resolve(ONE,tr,Set.of()); throw new AssertionError("cold resolver was treated as playable"); }
+            catch(ResolverFailure expected) { require(expected.getMessage().contains("等待"),"budget pause reported as outage"); }
+            require(calls.isEmpty()&&tr.text().contains("matrix-defer"),"cold route should not request audio");
+            SourceHealthStore health=new SourceHealthStore(c);
+            for(String id:SOURCES) for(String q:List.of("320k","128k"))
+                require(!health.cooling(id,"wy",q)&&health.fail(id,"wy",q)==0,"cold startup poisoned provider "+id);
+            int previous=LxSourceRuntime.constructed;
+            LxSourceRuntime.mode="ok";
+            var result=resolve(sc);
+            require(calls.size()==1&&result.quality.equals("320k")&&LxSourceRuntime.constructed==previous,
+                    "subsequent play should reuse warmed runtimes immediately");
+        });
         System.out.println("Playback routing: "+(total-failures)+"/"+total);
         if(failures>0)throw new AssertionError("Failures: "+failures);
     }

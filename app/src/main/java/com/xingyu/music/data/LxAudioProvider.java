@@ -8,6 +8,9 @@ public final class LxAudioProvider implements AudioProvider {
     private final android.content.Context context;
     private final ResolverProvider spec;
     private volatile LxSourceRuntime runtime;
+    private static final long INIT_WAIT_MS = 3_500L;
+    private static final long DIRECT_WAIT_MS = 7_000L;
+    private static final long AGGREGATE_WAIT_MS = 15_000L;
 
     public LxAudioProvider(android.content.Context context, ResolverProvider spec) {
         this.context = context.getApplicationContext();
@@ -25,7 +28,10 @@ public final class LxAudioProvider implements AudioProvider {
     @Override public boolean aggregate() { return spec.aggregateFallback; }
 
     @Override public int basePriority(String platform) {
-        int base = spec.basePriority;
+        // A warm engine can beat a tiny default preference, never an actual READY affinity.
+        // Read only the existing object; ranking must not fetch or initialize scripts.
+        LxSourceRuntime current = runtime;
+        int base = spec.basePriority + (current != null && current.isReady() ? 32 : 0);
         // Tiny platform hints only shape the very first attempt.  Once a track has
         // a Media3 READY affinity, TrackRouteStore outranks these defaults.
         if ("wy".equals(platform) && "qdy".equals(spec.id)) return base + 22;
@@ -41,6 +47,11 @@ public final class LxAudioProvider implements AudioProvider {
         return runtime().supportsPlatform(variant.source);
     }
 
+    @Override public boolean supportsPlatform(SourceVariant variant, long remainingMs) throws Exception {
+        if (variant == null) return false;
+        return runtime().supportsPlatform(variant.source, Math.min(remainingMs, INIT_WAIT_MS));
+    }
+
     @Override public boolean supports(SourceVariant variant, String quality) throws Exception {
         if (variant == null) return false;
         return runtime().supportsRoute(variant.source, quality);
@@ -53,8 +64,17 @@ public final class LxAudioProvider implements AudioProvider {
 
     @Override public AudioCandidate resolve(SourceVariant variant, Song song, String quality,
                                             PlaybackTrace trace) throws Exception {
+        return resolveWithWait(variant, song, quality, 34_000L);
+    }
+
+    @Override public AudioCandidate resolve(SourceVariant variant, Song song, String quality,
+                                            PlaybackTrace trace, long remainingMs) throws Exception {
+        return resolveWithWait(variant, song, quality, Math.min(remainingMs, aggregate() ? AGGREGATE_WAIT_MS : DIRECT_WAIT_MS));
+    }
+
+    private AudioCandidate resolveWithWait(SourceVariant variant, Song song, String quality, long waitMs) throws Exception {
         long start = System.currentTimeMillis();
-        LxSourceRuntime.RuntimeResult result = runtime().musicUrl(variant, song, quality);
+        LxSourceRuntime.RuntimeResult result = runtime().musicUrl(variant, song, quality, waitMs);
         long latency = Math.max(1L, System.currentTimeMillis() - start);
         return new AudioCandidate(
                 result.url,

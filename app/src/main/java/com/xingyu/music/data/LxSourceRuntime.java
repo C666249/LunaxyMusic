@@ -115,8 +115,13 @@ public final class LxSourceRuntime {
     }
 
     public boolean supportsPlatform(String platform) throws Exception {
+        return supportsPlatform(platform, 14_000L);
+    }
+
+    boolean supportsPlatform(String platform, long waitMs) throws Exception {
         if (destroyed) return false;
-        if (!ready.await(14, TimeUnit.SECONDS)) throw new Exception(provider.label + " 音源初始化超时");
+        if (!ready.await(waitMs, TimeUnit.MILLISECONDS))
+            throw new java.util.concurrent.TimeoutException(provider.label + " 音源初始化超时");
         if (initError != null) throw new Exception(provider.label + " 初始化失败：" + initError);
         JSONObject info = sourceInfo;
         if (info == null) return true;
@@ -133,6 +138,10 @@ public final class LxSourceRuntime {
     }
 
     public RuntimeResult musicUrl(SourceVariant variant, Song song, String quality) throws Exception {
+        return musicUrl(variant, song, quality, 34_000L);
+    }
+
+    RuntimeResult musicUrl(SourceVariant variant, Song song, String quality, long waitMs) throws Exception {
         if (destroyed) throw new Exception(provider.label + " 音源环境已关闭");
         if (!ready.await(14, TimeUnit.SECONDS)) throw new Exception(provider.label + " 音源初始化超时");
         if (initError != null) throw new Exception(provider.label + " 初始化失败：" + initError);
@@ -152,6 +161,7 @@ public final class LxSourceRuntime {
                 + JSONObject.quote(variant.source) + "," + JSONObject.quote("musicUrl") + ","
                 + JSONObject.quote(info.toString()) + ");";
         main.post(() -> {
+            if (!pending.containsKey(requestId)) return;
             WebView w = webView;
             if (w == null || destroyed) {
                 CompletableFuture<String> f = pending.remove(requestId);
@@ -166,15 +176,17 @@ public final class LxSourceRuntime {
         });
 
         try {
-            String url = future.get(34, TimeUnit.SECONDS);
+            String url = future.get(waitMs, TimeUnit.MILLISECONDS);
             if (url == null || !url.startsWith("http")) throw new Exception(provider.label + " 返回了无效播放地址");
             return new RuntimeResult(url, quality, variant.source);
         } catch (java.util.concurrent.TimeoutException e) {
-            pending.remove(requestId);
-            throw new Exception(provider.label + " 获取播放地址超时");
+            throw new java.util.concurrent.TimeoutException(provider.label + " 获取播放地址超时");
         } catch (java.util.concurrent.ExecutionException e) {
             Throwable cause = e.getCause();
             throw new Exception(cause == null || cause.getMessage() == null ? provider.label + " 解析失败" : cause.getMessage());
+        } finally {
+            // Late callbacks cannot resurrect a timed-out or interrupted attempt.
+            pending.remove(requestId);
         }
     }
 

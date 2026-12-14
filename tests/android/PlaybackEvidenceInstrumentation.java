@@ -16,6 +16,9 @@ import com.xingyu.music.data.KuwoMusicApi;
 import com.xingyu.music.data.KugouMusicApi;
 import com.xingyu.music.data.SearchRanker;
 import com.xingyu.music.data.ExactTrackMatcher;
+import com.xingyu.music.data.LxAudioProvider;
+import com.xingyu.music.data.PlaybackTrace;
+import com.xingyu.music.data.ResolverProvider;
 import com.xingyu.music.data.PlaybackUrlStore;
 import com.xingyu.music.download.OfflineStore;
 import com.xingyu.music.model.Song;
@@ -86,6 +89,8 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 note("offline_control=PLAYING_AND_ADVANCING");
                 verifyCachedLowRate(c,wav);
                 note("online_count="+SONGS.length);
+            } else if(index == SONGS.length) {
+                verifyWebViewDeadline(c);
             } else {
                 probe(SONGS[index][0],SONGS[index][1]);
             }
@@ -95,6 +100,47 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             note("HARNESS_ERROR "+Log.getStackTraceString(t));
             out.putString("stream","\n"+report);
             finish(Activity.RESULT_CANCELED,out);
+        }
+    }
+    // Controlled, offline timing probe in the real Android WebView. No catalog, URL
+    // transport, or player success is inferred from these reserved .invalid strings.
+    private void verifyWebViewDeadline(Context c) throws Exception {
+        String id="qa-clock-"+SystemClock.elapsedRealtime();
+        var dir=new File(c.getFilesDir(),"lx-source-stable-v14").toPath();
+        Files.createDirectories(dir);
+        var pin=dir.resolve(id+".js");
+        String js="const api=globalThis.lx;"
+                +"api.on('request',({info})=>new Promise(resolve=>setTimeout(()=>"
+                +"resolve('https://qa.invalid/'+info.type),info.type==='320k'?1100:1700)));"
+                +"setTimeout(()=>api.send('inited',{sources:{wy:{type:'music',"
+                +"actions:['musicUrl'],qualitys:['320k','128k']}}}),1000);";
+        Files.write(pin,js.getBytes(StandardCharsets.UTF_8),java.nio.file.StandardOpenOption.CREATE_NEW);
+        var adapter=new LxAudioProvider(c,new ResolverProvider(id,"QA timing","","",0,false));
+        Song song=new Song("wy","qa-time","clock","synthetic","","",120_000L);
+        var variant=song.variant("wy");
+        try {
+            long start=SystemClock.elapsedRealtime();
+            try {
+                adapter.supportsPlatform(variant,250L);
+                throw new AssertionError("late script init did not honor its short wait");
+            }catch(java.util.concurrent.TimeoutException expected){
+                note("init_budget_elapsed_ms="+(SystemClock.elapsedRealtime()-start));
+            }
+            if(!adapter.supportsPlatform(variant))throw new AssertionError("script did not finish warming");
+            start=SystemClock.elapsedRealtime();
+            try{
+                adapter.resolve(variant,song,"320k",new PlaybackTrace(),250L);
+                throw new AssertionError("late result escaped the shortened deadline");
+            }catch(java.util.concurrent.TimeoutException expected){
+                note("url_budget_elapsed_ms="+(SystemClock.elapsedRealtime()-start));
+            }
+            var next=adapter.resolve(variant,song,"128k",new PlaybackTrace(),5500L);
+            if(!"https://qa.invalid/128k".equals(next.url))
+                throw new AssertionError("late result was attributed to the next request");
+            note("webview_clock_control=DEFER_WARM_AND_IGNORE_LATE_RESULT");
+        }finally{
+            adapter.destroy();
+            Files.deleteIfExists(pin);
         }
     }
     private void verifyCachedLowRate(Context c, File wav) throws Exception {

@@ -81,7 +81,7 @@ jobs:
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard || true
           set +e
-          timeout 1350 env LUNAXY_PLAYBACK_EVIDENCE=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
+          timeout 1450 env LUNAXY_PLAYBACK_EVIDENCE=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
           result=$?
           timeout 15 adb -s emulator-5554 logcat -d -s LunaxyPlayQA ExoPlayerImpl MediaCodec MediaCodecAudioRenderer DefaultAudioSink AndroidRuntime > emulator-logcat.log 2>&1
           exit "$result"
