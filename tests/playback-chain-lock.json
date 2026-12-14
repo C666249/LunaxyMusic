@@ -5,7 +5,7 @@
   "app/src/main/java/com/xingyu/music/data/AudioCandidate.java": "d73d274fe8c847368c715b305ed880ccb5f2b8de3051bd144ba79b51b137b308",
   "app/src/main/java/com/xingyu/music/data/AudioProvider.java": "9a10762ea5254cddb8fd0118e08945b1d16de0af09962956474b9e69bc8b08f7",
   "app/src/main/java/com/xingyu/music/data/AudioProviderHub.java": "a2fa6504b8140d63ebb6ba1f8147b288fdd461b43ff8bcbb93b334dcbac13092",
-  "app/src/main/java/com/xingyu/music/data/AudioUrlProbe.java": "522d2384d2e1b014b7eb4bbeafc5cdf56f5f34720ec695684aa4458ab928fa2c",
+  "app/src/main/java/com/xingyu/music/data/AudioUrlProbe.java": "1af7165f0ad8b80f60acc7bf698bf71a398f363ec91488ac2bf8f00022de02c8",
   "app/src/main/java/com/xingyu/music/data/ExactTrackMatcher.java": "f9ef5c0d1815261ed6ee36932027efb877c810973f0bcd68532822c4fe36f44e",
   "app/src/main/java/com/xingyu/music/data/Http.java": "42427f77105ae43b1f3f0b485341680c9a4c8a2ad72204333f9c1cb67b04f1d5",
   "app/src/main/java/com/xingyu/music/data/KugouMusicApi.java": "e7e49ab5e0490b7794b0764751921ce6e3c03d5d192819282d2c7363454cded4",
