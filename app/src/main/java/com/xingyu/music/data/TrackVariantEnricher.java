@@ -1,9 +1,12 @@
 package com.xingyu.music.data;
 
 import com.xingyu.music.model.Song;
+import com.xingyu.music.model.SourceVariant;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -12,6 +15,13 @@ import java.util.concurrent.TimeUnit;
 
 /** Low-concurrency exact identity discovery for imported/library tracks. */
 public final class TrackVariantEnricher {
+    // Same first-page width as the app's ordinary catalog search. Do not start
+    // additional requests after a genuine miss, denial or rate-limit response.
+    private static final int CATALOG_PAGE_SIZE = 20;
+    private static final int MAX_EXACT_IDS = 2;
+    private static final double EXACT = 0.98d;
+    private static final double STRONG_EXACT = 0.995d;
+
     private final KuwoMusicApi kuwo = new KuwoMusicApi();
     private final KugouMusicApi kugou = new KugouMusicApi();
     private final NeteaseApi netease = new NeteaseApi();
@@ -26,33 +36,82 @@ public final class TrackVariantEnricher {
         if (!store.shouldEnrich(current)) return current;
         store.markEnrichAttempt(current);
         String query = query(current);
-        List<Callable<List<Song>>> jobs = new ArrayList<>();
-        if (current.variant("kw") == null) jobs.add(() -> kuwo.search(query, 12));
-        if (current.variant("kg") == null) jobs.add(() -> kugou.search(query, 12));
-        // For QQ anchors, exact NetEase identity is useful because QDY/wy is the most proven
-        // route on the user's V47/V2 tests. ExactTrackMatcher still rejects covers/Live/remixes.
-        if ("tx".equals(current.source) && current.variant("wy") == null) jobs.add(() -> netease.search(query, 12));
+        List<CatalogJob> jobs = new ArrayList<>();
+        if (current.variant("kw") == null) jobs.add(new CatalogJob("kw", () -> kuwo.search(query, CATALOG_PAGE_SIZE)));
+        if (current.variant("kg") == null) jobs.add(new CatalogJob("kg", () -> kugou.search(query, CATALOG_PAGE_SIZE)));
+        // Preserve the established discovery scope, runtime budget and one
+        // metadata request per missing catalog. No new route permissions.
+        if ("tx".equals(current.source) && current.variant("wy") == null)
+            jobs.add(new CatalogJob("wy", () -> netease.search(query, CATALOG_PAGE_SIZE)));
         if (jobs.isEmpty()) return current;
 
         try {
             List<Future<List<Song>>> futures = pool.invokeAll(jobs, 7, TimeUnit.SECONDS);
-            for (Future<List<Song>> f : futures) {
-                if (f == null || f.isCancelled()) continue;
-                try { current = mergeBestExact(current, f.get()); } catch (Exception ignored) { }
+            for (int i = 0; i < futures.size(); i++) {
+                Future<List<Song>> f = futures.get(i);
+                String platform = jobs.get(i).platform;
+                if (f.isCancelled()) {
+                    if (trace != null) trace.add("identity-scan", platform + " · 查询未在预算内完成");
+                    continue;
+                }
+                try {
+                    List<Song> found = f.get();
+                    Song updated = mergeExactIds(current, platform, found);
+                    if (trace != null) trace.add("identity-scan", platform + " · 查到="
+                            + (found == null ? 0 : found.size()) + " · 新增匹配录音ID="
+                            + (updated.variants().size() - current.variants().size()));
+                    current = updated;
+                } catch (java.util.concurrent.ExecutionException e) {
+                    if (trace != null) trace.add("identity-scan", platform + " · 目录查询失败");
+                }
             }
-        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); return current; }
+        if (Thread.currentThread().isInterrupted()) return current;
         store.remember(current);
         if (trace != null) trace.add("identity", variantSummary(current));
         return current;
     }
 
-    private static Song mergeBestExact(Song anchor, List<Song> candidates) {
-        Song best = null; double bestScore = 0d;
-        if (candidates != null) for (Song s : candidates) {
-            double c = ExactTrackMatcher.confidence(anchor, s);
-            if (c >= 0.98d && c > bestScore) { bestScore = c; best = s; }
+    private static final class CatalogJob implements Callable<List<Song>> {
+        final String platform;
+        final Callable<List<Song>> request;
+        CatalogJob(String platform, Callable<List<Song>> request) { this.platform = platform; this.request = request; }
+        @Override public List<Song> call() throws Exception { return request.call(); }
+    }
+
+    private static final class Match {
+        final Song song;
+        final SourceVariant variant;
+        final double confidence;
+        Match(Song song, SourceVariant variant, double confidence) {
+            this.song = song; this.variant = variant; this.confidence = confidence;
         }
-        return best == null ? anchor : anchor.withVariant(best);
+    }
+
+    private static Song mergeExactIds(Song anchor, String platform, List<Song> candidates) {
+        if (candidates == null || candidates.isEmpty()) return anchor;
+        List<Match> qualified = new ArrayList<>();
+        for (Song candidate : candidates) {
+            double confidence = ExactTrackMatcher.confidence(anchor, candidate);
+            if (confidence < EXACT) continue;
+            for (SourceVariant v : candidate.variants()) {
+                if (!platform.equals(v.source) || v.sourceId.isEmpty()) continue;
+                double strict = Math.min(confidence, ExactTrackMatcher.variantConfidence(anchor, v));
+                if (strict >= EXACT) qualified.add(new Match(candidate, v, strict));
+            }
+        }
+        // List.sort is stable, leaving original catalog rank as the tie breaker.
+        qualified.sort((a, b) -> Double.compare(b.confidence, a.confidence));
+        Song result = anchor;
+        Set<String> added = new HashSet<>();
+        for (Match match : qualified) {
+            if (added.size() == MAX_EXACT_IDS || (!added.isEmpty() && match.confidence < STRONG_EXACT)) break;
+            if (!added.add(match.variant.sourceId)) continue;
+            Song source = match.song;
+            result = result.withVariant(new Song(source.title, source.artist, source.album, source.coverUrl,
+                    source.durationMs, java.util.Collections.singletonList(match.variant)));
+        }
+        return result;
     }
 
     private static String query(Song s) {

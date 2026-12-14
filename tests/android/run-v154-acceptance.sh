@@ -50,6 +50,56 @@ XML
     "$bt/zipalign" -f 4 "$dir/raw.apk" "$dir/aligned.apk"
     "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$dir/test.apk" "$dir/aligned.apk"
 }
+if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
+    pkg=com.xingyu.music.playevidence
+    class=com.xingyu.music.qa.PlaybackEvidenceInstrumentation
+    build_runner "$pkg" "$class" "$root/tests/android/PlaybackEvidenceInstrumentation.java"
+    "${adb[@]}" install -t "$debug"
+    "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
+    "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+    # No synthetic track before the first live slot. Android and host
+    # independently verify the fixed count and fresh persistent stores.
+    count=20
+    # Each gate extends the *same* cohort. The next gate must never replace,
+    # retry or skip a failure. Process boundaries only discard late callbacks:
+    # preferences, provider cooldowns and route learning are not reset.
+    errors=0
+    passed=0
+    begin=0
+    for end in 10 15 20; do
+        for ((i=begin; i<end; i++)); do
+            timeout 10 "${adb[@]}" shell am force-stop com.xingyu.music
+            log="$out/playback-$i.log"
+            if ! timeout 145 "${adb[@]}" shell am instrument -w -r -e song_index "$i" "$pkg/$class" 2>&1 | tee "$log" ||
+                ! grep -qF 'INSTRUMENTATION_CODE: -1' "$log" || ! grep -qF 'online_result ' "$log"; then
+                echo "online_harness_error song_index=$i"
+                errors=$((errors+1))
+            fi
+        done
+        if (( end == 10 )); then
+            # Continue even when the first ten run below the old 9/10
+            # threshold. Keep the observations, including failed slots.
+            python3 "$root/tests/android/playback_gate.py" "$out" "$end"
+        elif ! python3 "$root/tests/android/playback_gate.py" "$out" "$end" || (( errors != 0 )); then
+            echo "Stopped after $end; no expansion. Harness errors: $errors"
+            break
+        else
+            passed=$end
+        fi
+        begin=$end
+    done
+    # All synthetic controls run after scoring, even after a failed gate.
+    "${adb[@]}" shell am force-stop com.xingyu.music
+    timeout 180 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
+    grep -F 'offline_control=PLAYING_AND_ADVANCING' "$out/clock.log"
+    grep -F 'cache_control=HTTP_GET_READY_AND_ADVANCING' "$out/clock.log"
+    grep -F 'webview_clock_control=DEFER_WARM_AND_IGNORE_LATE_RESULT' "$out/clock.log"
+    grep -F 'http_policy_control=DENY_SCOPE_AND_PLAY_AUTHORIZED_ALTERNATE' "$out/clock.log"
+    grep -F 'switch_control=SKIP_QUEUED_AND_IGNORE_LATE_FAILURE' "$out/clock.log"
+    grep -F 'INSTRUMENTATION_CODE: -1' "$out/clock.log"
+    (( errors == 0 && passed == count )) || exit 1
+    exit 0
+fi
 queuepkg=com.xingyu.music.queueaccept155
 queueclass=com.xingyu.music.validation.Queue154Instrumentation
 choicepkg=com.xingyu.music.choiceaccept155

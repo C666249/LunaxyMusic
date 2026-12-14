@@ -1,3 +1,9 @@
+# Lunaxy Stable V164 · 播放选源、回退与真实起播核验
+
+- 基于 V163 Stable `afac3e2346f9de081cc03c3e2e9b78a328f032bf`，版本 `164-stable / 1642`。保留 `com.xingyu.music`、固定签名、Stable 清单、四线程下载、Agent、歌单和收藏数据。
+- 只移植 [Android 16 真播放通过的 QA 播放链](https://github.com/C666249/LunaxyMusic/actions/runs/49325339763)：按同录音保留可核验候选、过期地址有界恢复、切歌取消和真实播放器回读。
+- 同次冷启动累计 13/15、18/20 通过，两首无可核验音频，不保证其他设备或长期命中率。详见 [V164 发布说明](RELEASE_NOTES_V164.md) 和 [逐轮证据](docs/PLAYBACK_REGRESSION_2026-12-14.md)。
+
 # Lunaxy Stable V163 · 组合请求的受约束模型提案
 
 - 基于 V162 正式版 `12a89dc9b283ab8f74aebaa2c221769b33c6ec7a`，保留包名、原签名、播放核心和四线程更新链路。

@@ -23,6 +23,9 @@ public final class SourceHealthStore {
     private static final float LEARNING_MAX = 8.0f;
     private static final float LEARNING_SUCCESS_STEP = 1.20f;
     private static final float LEARNING_FAILURE_STEP = 0.85f;
+    // Several coordinators can observe the same preference store. A late
+    // success or shorter error may not rescind another in-flight denial.
+    private static final Object COOLDOWN_WRITES = new Object();
     private final SharedPreferences prefs;
 
     public SourceHealthStore(Context c) {
@@ -56,60 +59,76 @@ public final class SourceHealthStore {
         long old = prefs.getLong(k + ".lat", latencyMs);
         long ema = old <= 0 ? latencyMs : (old * 3 + Math.max(1, latencyMs)) / 4;
         long now = System.currentTimeMillis();
-        prefs.edit().putInt(k + ".ok", ok).putInt(k + ".fail", fail)
+        SharedPreferences.Editor e = prefs.edit().putInt(k + ".ok", ok).putInt(k + ".fail", fail)
                 .putLong(k + ".lat", ema).putLong(k + ".lastOk", now)
-                .remove(k + ".cooldown").remove(k + ".reason")
-                .remove(pk + ".cooldown").remove(pk + ".reason")
-                .remove(gk + ".cooldown").remove(gk + ".reason")
                 .putString(providerId + ".lastRoute", platform + "/" + quality)
-                .putLong(providerId + ".lastOk", now).apply();
+                .putLong(providerId + ".lastOk", now);
+        synchronized (COOLDOWN_WRITES) {
+            for (String scope : new String[]{k, pk, gk})
+                if (prefs.getLong(scope + ".cooldown", 0L) <= now)
+                    e.remove(scope + ".cooldown").remove(scope + ".reason");
+            e.apply();
+        }
         bumpLearning(k, LEARNING_SUCCESS_STEP, now);
     }
 
     /** Historical/statistical failure. cooldownMs is only a short route breaker, never a ranking penalty. */
     public void routeFailure(String providerId, String platform, String quality, String reason, long cooldownMs) {
+        recordFailure(providerId, platform, quality, reason, cooldownMs, true);
+    }
+
+    /** A single unavailable catalog ID is observable, not a failure for every other song. */
+    void candidateMiss(String providerId, String platform, String quality, String reason) {
+        recordFailure(providerId, platform, quality, reason, 0L, false);
+    }
+
+    private void recordFailure(String providerId, String platform, String quality, String reason, long cooldownMs, boolean learn) {
         String k = routeKey(providerId, platform, quality);
         int fail = Math.min(500, prefs.getInt(k + ".fail", 0) + 1);
         long until = cooldownMs > 0 ? System.currentTimeMillis() + cooldownMs : 0L;
         long now = System.currentTimeMillis();
+        boolean seed = !learn && prefs.getLong(k + ".learnAt", 0L) <= 0L;
+        float previous = seed ? previewDecayedLearning(k, now) : 0f;
         SharedPreferences.Editor e = prefs.edit().putInt(k + ".fail", fail)
-                .putString(k + ".reason", reason == null ? "" : reason)
                 .putLong(k + ".lastFail", now)
                 .putString(providerId + ".lastReason", reason == null ? "" : reason)
                 .putLong(providerId + ".lastFail", now);
-        if (cooldownMs > 0) e.putLong(k + ".cooldown", until);
-        e.apply();
-        bumpLearning(k, -LEARNING_FAILURE_STEP, now);
+        // Otherwise legacy seeding would turn these diagnostic misses into a penalty.
+        if (seed) e.putFloat(k + ".learnScore", previous).putLong(k + ".learnAt", now);
+        synchronized (COOLDOWN_WRITES) {
+            long existing = prefs.getLong(k + ".cooldown", 0L);
+            if (existing <= now || until >= existing) e.putString(k + ".reason", reason == null ? "" : reason);
+            if (until > existing) e.putLong(k + ".cooldown", until);
+            e.apply();
+        }
+        if (learn) bumpLearning(k, -LEARNING_FAILURE_STEP, now);
     }
 
     /** Route-only breaker without adding another historical failure count. */
     public void routeCooldown(String providerId, String platform, String quality, String reason, long cooldownMs) {
-        if (cooldownMs <= 0) return;
-        String k = routeKey(providerId, platform, quality);
-        prefs.edit().putString(k + ".reason", reason == null ? "" : reason)
-                .putLong(k + ".cooldown", System.currentTimeMillis() + cooldownMs)
-                .putString(providerId + ".lastReason", reason == null ? "" : reason)
-                .putLong(providerId + ".lastFail", System.currentTimeMillis()).apply();
+        enforceCooldown(providerId, routeKey(providerId, platform, quality), reason, cooldownMs);
     }
 
     /** Platform-only breaker: e.g. QDY's QQ route can rest while QDY Netease remains available. */
     public void platformFailure(String providerId, String platform, String reason, long cooldownMs) {
-        if (cooldownMs <= 0) return;
-        String k = platformKey(providerId, platform);
-        prefs.edit().putString(k + ".reason", reason == null ? "" : reason)
-                .putLong(k + ".cooldown", System.currentTimeMillis() + cooldownMs)
-                .putString(providerId + ".lastReason", reason == null ? "" : reason)
-                .putLong(providerId + ".lastFail", System.currentTimeMillis()).apply();
+        enforceCooldown(providerId, platformKey(providerId, platform), reason, cooldownMs);
     }
 
     /** Provider-wide breaker: reserved for real service outages, rate limits and IP blocks. */
     public void globalFailure(String providerId, String reason, long cooldownMs) {
+        enforceCooldown(providerId, globalKey(providerId), reason, cooldownMs);
+    }
+
+    private void enforceCooldown(String providerId, String k, String reason, long cooldownMs) {
         if (cooldownMs <= 0) return;
-        String k = globalKey(providerId);
-        prefs.edit().putString(k + ".reason", reason == null ? "" : reason)
-                .putLong(k + ".cooldown", System.currentTimeMillis() + cooldownMs)
-                .putString(providerId + ".lastReason", reason == null ? "" : reason)
-                .putLong(providerId + ".lastFail", System.currentTimeMillis()).apply();
+        long now = System.currentTimeMillis(), until = now + cooldownMs;
+        synchronized (COOLDOWN_WRITES) {
+            if (prefs.getLong(k + ".cooldown", 0L) >= until) return;
+            prefs.edit().putString(k + ".reason", reason == null ? "" : reason)
+                    .putLong(k + ".cooldown", until)
+                    .putString(providerId + ".lastReason", reason == null ? "" : reason)
+                    .putLong(providerId + ".lastFail", now).apply();
+        }
     }
 
     public boolean cooling(String providerId, String platform, String quality) {

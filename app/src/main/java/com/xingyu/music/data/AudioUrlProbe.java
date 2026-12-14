@@ -39,7 +39,7 @@ public final class AudioUrlProbe {
             // 416 can mean the server understood Range but the object is tiny/edge-cached;
             // let Media3 make the final decision in that rare case.
             if (okCode) return new Result(true, true, r.code, r.finalUrl, type, "");
-            if (r.code == 401 || r.code == 403 || r.code == 404 || r.code == 410) {
+            if (r.code == 401 || r.code == 403 || r.code == 404 || r.code == 410 || r.code == 429) {
                 return new Result(true, false, r.code, r.finalUrl, type, "HTTP " + r.code);
             }
             // Network oddities / 5xx are not authoritative enough to discard a candidate;

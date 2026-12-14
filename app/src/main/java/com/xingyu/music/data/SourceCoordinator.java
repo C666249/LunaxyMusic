@@ -52,7 +52,7 @@ public final class SourceCoordinator {
         return resolve(song, trace, excludedRoutes, null);
     }
 
-    /** Cancellation-aware path is used only by immersive playback attempts. */
+    /** Playback uses an active token; non-service callers can still share requests. */
     public Resolution resolve(Song song, PlaybackTrace trace, Set<String> excludedRoutes,
                               ResolutionAttempt attempt) throws Exception {
         if (attempt != null) attempt.requireActive();
@@ -62,19 +62,23 @@ public final class SourceCoordinator {
         // from its own raw metadata before it may enter Provider × Variant routing.
         Song enriched = ExactTrackMatcher.sanitizeVariants(song);
         enriched = ExactTrackMatcher.sanitizeVariants(variantStore.enrich(enriched));
-        // Never put the known-stable NetEase path behind extra catalog network calls.
-        // On-demand enrichment is reserved for TX-anchored tracks; imported playlists are also
-        // pre-enriched slowly in the background by MainActivity.
-        if ("tx".equals(song.source) && variantStore.shouldEnrich(enriched)) enriched = enricher.enrichIfNeeded(enriched, trace);
-        enriched = ExactTrackMatcher.sanitizeVariants(enriched);
+        Set<String> excluded = excludedRoutes == null ? Collections.emptySet() : excludedRoutes;
+        // A previously decoded exact route is stronger evidence than an untested
+        // high-bitrate lookup. Check both tiers before blocking on any network.
+        for (String quality : qualities(enriched)) {
+            if (attempt != null) attempt.requireActive();
+            Resolution cached = cachedRoute(enriched, quality, excluded, trace);
+            if (cached != null) return cached;
+        }
+        if ("tx".equals(song.source) && variantStore.shouldEnrich(enriched)) {
+            enriched = ExactTrackMatcher.sanitizeVariants(enricher.enrichIfNeeded(enriched, trace));
+        }
         if (attempt != null) attempt.requireActive();
         variantStore.remember(enriched);
-        List<SourceVariant> variants = enriched.variants();
-        if (variants.isEmpty()) throw new Exception("歌曲没有可用平台 ID");
+        if (enriched.variants().isEmpty()) throw new Exception("歌曲没有可用平台 ID");
         trace.add("identity", "Catalog variants=" + variantSummary(enriched) + " · anchor=" + Song.providerLabel(song.source));
 
-        Set<String> excluded = excludedRoutes == null ? Collections.emptySet() : excludedRoutes;
-        Set<String> crossQualitySkips = new HashSet<>(); // provider|platform, not whole provider
+        Set<String> crossQualitySkips = new HashSet<>();
         Exception last = null;
         for (String quality : qualities(enriched)) {
             if (attempt != null) attempt.requireActive();
@@ -87,7 +91,7 @@ public final class SourceCoordinator {
                 last = e;
                 trace.add("quality-fail", "MATRIX/" + quality + " / " + safe(e));
                 if (e instanceof ResolverFailure && !((ResolverFailure) e).lowerQualityMayHelp) {
-                    trace.add("quality-stop", "MATRIX/" + quality + " · 所有已尝试失败均与码率无关");
+                    trace.add("quality-stop", "MATRIX/" + quality + " · 未发现尚可验证的低码率路线");
                     break;
                 }
             }
@@ -105,10 +109,9 @@ public final class SourceCoordinator {
         for (SourceVariant variant : variants) {
             if (!variant.supports(quality)) continue;
             PlaybackUrlStore.Entry stored = cache.get(variant.source, variant.sourceId, quality);
-            if (stored == null) continue;
-            String route = stored.providerId.isEmpty() ? "cache|" + variant.source + "|" + quality
-                    : SourceHealthStore.routeKey(stored.providerId, variant.source, quality);
-            if (excluded.contains(route)) { trace.add("cache-skip", "cached route already failed / " + route); continue; }
+            if (!providerHub.mayUseReadyCache(stored, variant.source, quality)) continue;
+            String route = SourceHealthStore.routeKey(stored.providerId, variant.source, quality);
+            if (ResolutionAttempt.excluded(excluded, route, variant.sourceId)) { trace.add("cache-skip", "cached route already failed / " + route); continue; }
             if (!preferred.isEmpty() && !preferred.equals(variant.source + "|" + stored.providerId)) continue;
             trace.add("ready-cache", "hit " + Song.providerLabel(variant.source) + "/" + quality + " / "
                     + (stored.providerLabel.isEmpty() ? "历史 READY" : stored.providerLabel));
@@ -122,10 +125,9 @@ public final class SourceCoordinator {
         for (SourceVariant variant : variants) {
             if (!variant.supports(quality)) continue;
             PlaybackUrlStore.Entry stored = cache.get(variant.source, variant.sourceId, quality);
-            if (stored == null) continue;
-            String route = stored.providerId.isEmpty() ? "cache|" + variant.source + "|" + quality
-                    : SourceHealthStore.routeKey(stored.providerId, variant.source, quality);
-            if (excluded.contains(route)) continue;
+            if (!providerHub.mayUseReadyCache(stored, variant.source, quality)) continue;
+            String route = SourceHealthStore.routeKey(stored.providerId, variant.source, quality);
+            if (ResolutionAttempt.excluded(excluded, route, variant.sourceId)) continue;
             trace.add("ready-cache", "fallback hit " + Song.providerLabel(variant.source) + "/" + quality + " / " + stored.providerLabel);
             AudioCandidate candidate = new AudioCandidate(stored.url, quality,
                     stored.providerId.isEmpty() ? "cache" : stored.providerId,
@@ -141,7 +143,7 @@ public final class SourceCoordinator {
                                     Set<String> crossQualitySkips, PlaybackTrace trace,
                                     ResolutionAttempt attempt) throws Exception {
         if (attempt != null) {
-            // Never share an immersive worker with a different song generation. A
+            // Never share a cancellable worker with a different song generation. A
             // canceled worker may still be blocked in third-party network code.
             attempt.requireActive();
             AudioCandidate candidate = providerHub.resolveMatrix(song, quality, excluded, crossQualitySkips, trace, attempt);
@@ -170,7 +172,13 @@ public final class SourceCoordinator {
         variantStore.remember(r.song);
         if (!r.fromCache) cache.put(r.variant.source, r.variant.sourceId, r.quality, r.url, r.providerId, r.resolverLabel);
     }
-    public void markPlaybackFailure(Resolution r, String reason, long cooldownMs) { if (r != null && r.variant != null && r.song != null) providerHub.markPlaybackFailure(r.candidate, r.song, reason); }
+    public void markPlaybackFailure(Resolution r, String reason, long cooldownMs) {
+        markPlaybackFailure(r, reason, cooldownMs, -1);
+    }
+    public void markPlaybackFailure(Resolution r, String reason, long cooldownMs, int status) {
+        if (r != null && r.variant != null && r.song != null)
+            providerHub.markPlaybackFailure(r.candidate, r.song, reason, cooldownMs, status);
+    }
     public void invalidate(Resolution r) { if (r != null && r.variant != null) cache.invalidate(r.variant.source, r.variant.sourceId, r.quality); }
     public void resetCommunityScripts() { providerHub.resetCommunityScripts(); }
     public void resetRouteLearning() { providerHub.resetRouteLearning(); }
