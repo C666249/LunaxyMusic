@@ -2,7 +2,6 @@ package com.xingyu.music.ui;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.graphics.Color;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -72,11 +71,7 @@ public final class MiniResolverStatusView extends LinearLayout {
 
     public void refreshColors() {
         text.setTextColor(Ui.TEXT_2);
-        boolean solid = AppearanceSystem.reduceTransparency();
-        int bg = AppearanceSystem.isLight()
-                ? Color.argb(solid ? 255 : 240, 248, 247, 252)
-                : Color.argb(solid ? 255 : 232, 25, 26, 37);
-        setBackground(Ui.round(bg, 12, getContext()));
+
     }
 
     private boolean canSeeAnchor() {

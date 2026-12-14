@@ -146,6 +146,20 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             select("fallback","带有实际候选的长歌名");
             awaitStage("finding",Phase.FINDING,"fallback","正在寻找可播放音源");
             need(!status.isClickable()&&!status.isFocusable(),"status intercepted a transport target");
+            runOnMainSync(()->{
+                var miniGlass=bar.getBackground();
+                var badgeGlass=status.getBackground();
+                need(miniGlass instanceof com.xingyu.music.ui.LabLiquidGlassDrawable
+                        && badgeGlass instanceof com.xingyu.music.ui.LabLiquidGlassDrawable,
+                        "both surfaces must use native glass on the API36 emulator");
+                try {
+                    Object expected=com.xingyu.music.ui.LabLiquidGlassDrawable.Surface.MINI_PLAYER;
+                    need(get(miniGlass,"surface")==expected && get(badgeGlass,"surface")==expected,
+                            "badge does not share Mini surface tuning");
+                    need(get(miniGlass,"radiusDp").equals(get(badgeGlass,"radiusDp")),
+                            "badge does not share Mini radius input");
+                } catch (Exception e) {throw new AssertionError(e);}
+            });
             Map<String,Rect> first=layout();
             screen(app,"mini-resolver-01-finding.png");
             lookup.countDown();
@@ -196,6 +210,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             note("mini_switch=CANCELLED_OBSOLETE_CALLBACK_AND_CURRENT_GENERATION_ONLY");
             note("mini_geometry=TITLE_COVER_PLAY_QUEUE_FIXED");
             note("mini_status_anchor=TOP_RIGHT_10DP_GAP");
+            note("mini_glass=SHARED_MINI_PLAYER_PROFILE");
             note("mini_motion="+(reduced?"REDUCED":"NORMAL"));
         } finally {
             oldGate.countDown();newGate.countDown();lookup.countDown();switchGate.countDown();probeGate.countDown();

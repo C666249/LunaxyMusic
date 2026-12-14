@@ -1,10 +1,5 @@
-# Mini player: real resolver status
-
-QA branch only. Playback baseline is V164 Stable at 6e51262fd2b236e48dc65aca2a27d35144e1e772. Application ID, version, signing, update channel, queue controls, source permissions and route ranking/retry rules are unchanged. No Stable update, publish, or user data changes are made here.
-
-- The fixed-height mini player's secondary row temporarily gives the status a few characters' space after the artist. The full title lane, cover, playback and queue buttons, and existing drag/click surface keep their geometry. No panel or new click target.
-- The indicator is the exact Agent tool-row AgentStatusMorphView, its twelve-spoke native Canvas loading shape and geometric check/cross in place (FMV-STATUS-001). The existing system and app reduced-motion settings stop spinning. When detached or obscured it doesn't spin.
-- Lookup, actual next resolver route, and actual probe/Media3 preparation drive the captions. Previous results are fenced by selection and resolver request; the concrete Media3 item adds a per-candidate ID. Reuse the one playback snapshot listener and its existing sampling cadence; don't scroll or poll on a second timer.
-- A URL, ready event, stored song duration, stale callback or seek does not produce the success mark. The current item's route must be verified and Media3 READY + isPlaying; the real playhead must move at least 140 ms naturally. Show no line for very short clean starts, don't claim success on failure, and clear obsolete states on cancellation, track change and pause. Longer work uses factual labels; a terminal failure is brief and not a confirmation.
-
-Native QA: the two portrait widths are 390dp / 320dp (reduced motion). The app runs its actual Activity, resolver, Media3 decoder and status view; network replies and authored PCM are disposable and local. This isolates late blocking/denial/fallback and tests renderer progression rather than counting any simulated network result as an online song. It captures actual Android frames, with optional screen recording produced by adb. It is not a physical phone run or new live service-availability claim.
+# Mini 播放器 · 真实选源进度
+- 等待时在 Mini 右上方显示细线旋转与阶段短语，贴齐 Mini 右边，间隔 10dp，不占歌名、歌手和按钮的空间。
+- 与 Mini 共享原生液态玻璃 `MINI_PLAYER` 材质和外观设置；低版本 Android 跟随 Mini 使用统一回退材质。圆角按实际容器高度自动限幅。
+- 真实阶段：寻找音源、换线路、核验。音频已开始且播放位置实际前进才打勾。失败无成功勾、快速成功不闪现卡片、换歌不显示旧状态。
+- Android 模拟器测试用受控本地 HTTP 和合成音频验证真实播放状态，不用于计算线上音源的命中率。

@@ -1556,7 +1556,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (miniBar != null) applyLabGlass(miniBar, 23f);
         if (miniTitle != null) miniTitle.setTextColor(Ui.TEXT);
         if (miniArtist != null) miniArtist.setTextColor(Ui.DIM);
-        if (miniResolverStatus != null) miniResolverStatus.refreshColors();
+        if (miniResolverStatus != null) {
+            applyLabGlass(miniResolverStatus, 23f);
+            miniResolverStatus.refreshColors();
+        }
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
         if (miniQueueIcon != null) miniQueueIcon.setIconColor(Ui.TEXT_2);
         if (miniPlayButton != null) miniPlayButton.setBackground(Ui.playerControlSurface(Ui.PURPLE, 21, this));
@@ -1662,7 +1665,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (!(owner.getBackground() instanceof com.xingyu.music.ui.LabLiquidGlassDrawable)) {
             owner.setBackground(new LabLiquidGlassDrawable(owner, radius, stars,
                     privateRadioDiscoveryBackdrop, (com.xingyu.music.ui.LabBackdropFrame)pageHost,
-                    owner == miniBar ? LabLiquidGlassDrawable.Surface.MINI_PLAYER
+                    (owner == miniBar || owner == miniResolverStatus) ? LabLiquidGlassDrawable.Surface.MINI_PLAYER
                             : LabLiquidGlassDrawable.Surface.NAVIGATION));
         }
         owner.invalidate();
@@ -2042,6 +2045,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         // Use the same right inset as the Mini card (including the safe area).
         miniResolverStatus = new MiniResolverStatusView(this);
         miniResolverStatus.anchorTo(miniBar, playlistLocateButton);
+        applyLabGlass(miniResolverStatus, 23f);
         miniResolverStatus.setRendering(playerVisualsResumed);
         FrameLayout.LayoutParams statusLp = Ui.frame(-2, Ui.dp(this, 24), Gravity.RIGHT | Gravity.BOTTOM);
         statusLp.rightMargin = fp.rightMargin;
@@ -6261,6 +6265,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void refreshGlassSurfaces(View preview) {
         if (navHost != null) navHost.invalidate();
         if (miniBar != null) miniBar.invalidate();
+        if (miniResolverStatus != null && miniResolverStatus.isShown()) miniResolverStatus.invalidate();
         if (homeRecommendationCarousel != null
                 && homeRecommendationCarousel.getChildAt(0) instanceof ViewGroup) {
             ViewGroup row = (ViewGroup) homeRecommendationCarousel.getChildAt(0);
