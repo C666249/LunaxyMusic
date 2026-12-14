@@ -165,6 +165,7 @@ import com.xingyu.music.ui.StarfieldView;
 import com.xingyu.music.ui.Starfield3DView;
 import com.xingyu.music.ui.StarfieldBackdropView;
 import com.xingyu.music.ui.SpringMotion;
+import com.xingyu.music.ui.MiniResolverStatusView;
 import com.xingyu.music.ui.ThemeRevealOverlay;
 import com.xingyu.music.ui.SourceFlowView;
 import com.xingyu.music.ui.SwipeAwareScrollView;
@@ -454,6 +455,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private ImageView miniCover;
     private TextView miniTitle;
     private TextView miniArtist;
+    private MiniResolverStatusView miniResolverStatus;
     private FrameLayout miniPlayButton;
     private IconView miniPlayIcon;
     private IconView miniQueueIcon;
@@ -1159,6 +1161,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             nowSeekFlow.setRendering(true);
         }
         if (miniProgress != null) miniProgress.setRendering(true);
+        if (miniResolverStatus != null) miniResolverStatus.setRendering(true);
         if (pendingDesktopLyricsDirectEnable) {
             pendingDesktopLyricsDirectEnable = false;
             if (Settings.canDrawOverlays(this)) enableDesktopLyricsAfterOverlay(true);
@@ -1188,6 +1191,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         playerVisualsResumed = false;
         if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
         if (miniProgress != null) miniProgress.setRendering(false);
+        if (miniResolverStatus != null) miniResolverStatus.setRendering(false);
         super.onPause();
     }
 
@@ -1552,6 +1556,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (miniBar != null) applyLabGlass(miniBar, 23f);
         if (miniTitle != null) miniTitle.setTextColor(Ui.TEXT);
         if (miniArtist != null) miniArtist.setTextColor(Ui.DIM);
+        if (miniResolverStatus != null) miniResolverStatus.refreshColors();
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
         if (miniQueueIcon != null) miniQueueIcon.setIconColor(Ui.TEXT_2);
         if (miniPlayButton != null) miniPlayButton.setBackground(Ui.playerControlSurface(Ui.PURPLE, 21, this));
@@ -1987,7 +1992,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
         miniArtist.setSingleLine(true);
         miniArtist.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(miniTitle, new LinearLayout.LayoutParams(-1, 0, 1f));
-        texts.addView(miniArtist, new LinearLayout.LayoutParams(-1, 0, 1f));
+        LinearLayout secondary = Ui.row(this);
+        secondary.setGravity(Gravity.CENTER_VERTICAL);
+        secondary.addView(miniArtist, new LinearLayout.LayoutParams(0, -1, 1f));
+        miniResolverStatus = new MiniResolverStatusView(this);
+        miniResolverStatus.setRendering(playerVisualsResumed);
+        LinearLayout.LayoutParams statusParams = Ui.lp(-2, -1);
+        statusParams.setMarginStart(Ui.dp(this, 6));
+        secondary.addView(miniResolverStatus, statusParams);
+        texts.addView(secondary, new LinearLayout.LayoutParams(-1, 0, 1f));
         FrameLayout.LayoutParams tp = Ui.frame(-1, Ui.dp(this, 44), Gravity.CENTER_VERTICAL);
         tp.leftMargin = Ui.dp(this, 68);
         tp.rightMargin = Ui.dp(this, 98);
@@ -15651,6 +15664,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 queueAdapter.refresh(playback.queueSnapshot(), playback.currentQueueIndex());
             if (snapshot.song == null) {
                 miniBar.setVisibility(View.GONE);
+                if (miniResolverStatus != null) miniResolverStatus.bind(null);
                 if (playlistLocateButton != null) playlistLocateButton.setVisibility(View.GONE);
                 refreshActivePlaylistHighlights();
                 if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) finishPlayerClose();
@@ -15669,6 +15683,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             showMiniPlayerForPlayback(playerPageOpen);
             miniTitle.setText(snapshot.song.title);
             miniArtist.setText(snapshot.song.artist);
+            if (miniResolverStatus != null) miniResolverStatus.bind(snapshot.resolverProgress);
             miniPlayIcon.setPlaybackState(snapshot.playing, true);
             refreshActivePlaylistHighlights();
             updatePlaylistLocateButtonVisibility();

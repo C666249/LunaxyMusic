@@ -175,6 +175,7 @@ public final class AudioProviderHub {
                 triedByProvider.merge(provider.id(), 1, Integer::sum);
                 if (refreshing) trace.add("matrix-revisit", provider.label() + " × " + Song.providerLabel(variant.source)
                         + " / " + quality + " · 其他记录未命中，限一次重新取址");
+                if (attempt != null) attempt.routeRequested(route + "#" + variant.sourceId);
                 trace.add("route", provider.label() + " × " + Song.providerLabel(variant.source) + " → " + quality
                         + " · score=" + cell.score);
                 AudioCandidate candidate = provider.resolve(variant, song, quality, trace,
@@ -186,6 +187,7 @@ public final class AudioProviderHub {
 
                 if (provider.aggregate()) {
                     if (refreshing && remainingMs(matrixStartedAt) < 500L) { deferred = true; continue; }
+                    if (attempt != null) attempt.checkingCandidate();
                     AudioUrlProbe.Result probe = AudioUrlProbe.check(candidate.url);
                     requireActive(attempt);
                     if (probe.checked && !probe.playable) {

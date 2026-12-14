@@ -46,6 +46,7 @@ import com.xingyu.music.desktop.DesktopLyricService;
 import com.xingyu.music.download.OfflineStore;
 import com.xingyu.music.download.DownloadRouteStore;
 import com.xingyu.music.model.PlaybackSnapshot;
+import com.xingyu.music.model.PlaybackResolverProgress;
 import com.xingyu.music.model.Song;
 
 import java.util.ArrayList;
@@ -147,6 +148,9 @@ public final class PlaybackService extends Service {
     private boolean routeProven;
     private long candidateStartedAt;
     private SourceCoordinator.Resolution currentResolution;
+    private final PlaybackResolverProgress resolverFeedback = new PlaybackResolverProgress();
+    private long mediaFeedbackSerial;
+
     private boolean currentOffline;
     private boolean offlineBypassForCurrent;
     private Bitmap currentArtwork;
@@ -328,6 +332,7 @@ public final class PlaybackService extends Service {
                 lastDownloadGateHeartbeatAt = now;
             }
             maybeCheckpointSession();
+            observeResolverPlayhead();
             notifyState(); main.postDelayed(this, 500);
         }
     };
@@ -419,7 +424,12 @@ public final class PlaybackService extends Service {
                     inspectReady();
             }
 
+            @Override public void onPositionDiscontinuity(Player.PositionInfo oldPosition, Player.PositionInfo newPosition, int reason) {
+                resolverFeedback.invalidatePlayhead();
+            }
+
             @Override public void onIsPlayingChanged(boolean isPlaying) {
+                observeResolverPlayhead();
                 if (isPlaying && !currentOffline) PlaybackNetworkGate.setBusy(PlaybackService.this, true, "在线播放中");
                 else if (!preparing) PlaybackNetworkGate.setBusy(PlaybackService.this, false, "");
                 updateMediaSession();
@@ -833,6 +843,7 @@ public final class PlaybackService extends Service {
 
     private void resetAttempts() {
         playbackRequested=true; cancelFailureSkip();
+        resetResolverFeedback();
         immersiveTrackEpoch++;
         clearImmersiveDeadline();
         cancelImmersiveResolution();
@@ -884,7 +895,7 @@ public final class PlaybackService extends Service {
         // Supersede only obsolete resolution work, never a playing track.
         cancelImmersiveResolution();
         cancelNormalResolution();
-        final ResolutionAttempt attempt = new ResolutionAttempt();
+        final ResolutionAttempt attempt = observeResolverAttempt(song, generation);
         if (immersiveListening) immersiveResolutionAttempt = attempt;
         else normalResolutionAttempt = attempt;
         final Set<String> excluded = new LinkedHashSet<>(failedRoutes);
@@ -964,7 +975,9 @@ public final class PlaybackService extends Service {
                 + " / confidence=" + Math.round(resolution.matchConfidence * 100d) + "%"
                 + " / route=" + resolution.routeKey);
         try {
-            MediaItem item = MediaItem.fromUri(resolution.url);
+            String mediaId = "lunaxy-resolver-" + (++mediaFeedbackSerial);
+            MediaItem item = new MediaItem.Builder().setUri(resolution.url).setMediaId(mediaId).build();
+            resolverFeedback.prepare(resolverFeedback.state().selection(), mediaId, android.os.SystemClock.uptimeMillis());
             player.setMediaItem(item);
             applyRestoredPositionBeforePrepare();
             player.prepare();
@@ -977,6 +990,39 @@ public final class PlaybackService extends Service {
             trace.add("prepare-error", safeMessage(e));
             handlePlayerFailure(e);
         }
+    }
+
+    private void resetResolverFeedback() {
+        resolverFeedback.reset(android.os.SystemClock.uptimeMillis());
+    }
+
+    private ResolutionAttempt observeResolverAttempt(Song song, long generation) {
+        final long now = android.os.SystemClock.uptimeMillis();
+        boolean fallback = !failedRoutes.isEmpty() || !unavailableIds.isEmpty() || cacheRefreshUsed;
+        resolverFeedback.lookup(now, fallback);
+        final long selection = resolverFeedback.state().selection();
+        return new ResolutionAttempt((attempt, stage) -> main.post(() -> {
+            if (destroyed || generation != requestGeneration || song != currentSong() || !attempt.isActive()) return;
+            PlaybackResolverProgress.Phase phase = stage == ResolutionAttempt.RouteStage.SWITCHING
+                    ? PlaybackResolverProgress.Phase.SWITCHING : PlaybackResolverProgress.Phase.VERIFYING;
+            // Reuse the existing service snapshot ticker; do not force full player/UI renders
+            // for every provider callback or register a second listener.
+            resolverFeedback.route(selection, phase, android.os.SystemClock.uptimeMillis());
+        }));
+    }
+
+    // Reads the live player, not the catalog duration or PlaybackSnapshot's restore-position fallback.
+    private void observeResolverPlayhead() {
+        PlaybackResolverProgress.State state = resolverFeedback.state();
+        if (state.phase() != PlaybackResolverProgress.Phase.VERIFYING) return;
+        if (player == null || !playbackRequested || currentOffline || destroyed) {
+            resolverFeedback.invalidatePlayhead();
+            return;
+        }
+        MediaItem item = player.getCurrentMediaItem();
+        if (item == null) return;
+        resolverFeedback.sample(state.selection(), item.mediaId, player.getPlaybackState() == Player.STATE_READY,
+                player.isPlaying(), routeProven, player.getCurrentPosition(), android.os.SystemClock.uptimeMillis());
     }
 
     private void handlePlayerFailure(Throwable error) {
@@ -1237,7 +1283,11 @@ public final class PlaybackService extends Service {
             pos = Math.max(pos, restoredPositionMs);
             dur = Math.max(dur, restoredDurationMs);
         }
-        return new PlaybackSnapshot(current, playing, pos, dur, index, queue.size(), lastError);
+        PlaybackResolverProgress.State status = resolverFeedback.state();
+        if ((!playbackRequested && status.running()) || current == null)
+            status = new PlaybackResolverProgress.State(status.selection(),
+                    PlaybackResolverProgress.Phase.IDLE, status.startedAtMs(), status.changedAtMs(), -1L);
+        return new PlaybackSnapshot(current, playing, pos, dur, index, queue.size(), lastError, status);
     }
 
     public Song currentSong() { return index >= 0 && index < queue.size() ? queue.get(index) : null; }
@@ -1262,6 +1312,7 @@ public final class PlaybackService extends Service {
 
     private void notifyState() {
         if(lastError!=null && !preparing) {
+            if (playbackRequested) resolverFeedback.fail(resolverFeedback.state().selection(), android.os.SystemClock.uptimeMillis());
             if(failureSkip==null) releaseTransitionWakeLock();
             scheduleFailureSkip();
         }
@@ -1397,6 +1448,7 @@ public final class PlaybackService extends Service {
             persistSessionState(true);
         }
         requestGeneration++;
+        resetResolverFeedback();
         clearImmersiveDeadline();
         cancelImmersiveResolution();
         cancelNormalResolution();

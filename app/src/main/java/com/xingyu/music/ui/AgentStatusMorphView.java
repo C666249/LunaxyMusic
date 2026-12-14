@@ -49,13 +49,34 @@ public final class AgentStatusMorphView extends View {
         super.onDetachedFromWindow();
     }
 
+    /** Reuse the same status object for a new independent compact task. */
+    public void restart() {
+        stopMotion();
+        state = State.RUNNING;
+        spinFraction = 0f;
+        morphFraction = 0f;
+        setContentDescription("工具执行中");
+        startSpinner();
+        invalidate();
+    }
+
+    @Override public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (!isVisible) {
+            stopMotion();
+            if (state != State.RUNNING) morphFraction = 1f;
+        } else if (state == State.RUNNING && motion == null) {
+            startSpinner();
+        }
+    }
+
     private void stopMotion() {
         if (motion != null) { motion.cancel(); motion = null; }
     }
 
     private void startSpinner() {
         stopMotion();
-        if (SpringMotion.isReducedMotion() || !isAttachedToWindow()) return;
+        if (reduced() || !isAttachedToWindow() || !isShown()) return;
         motion = ValueAnimator.ofFloat(0f, 1f);
         motion.setDuration(950L);
         motion.setRepeatCount(ValueAnimator.INFINITE);
@@ -79,7 +100,7 @@ public final class AgentStatusMorphView extends View {
         state = (outcome == AgentToolOutcome.SUCCESS || outcome == AgentToolOutcome.READ) ? State.SUCCESS :
                 outcome == AgentToolOutcome.FAILED ? State.FAILURE : State.NEUTRAL;
         setContentDescription(outcome.label);
-        if (SpringMotion.isReducedMotion() || !isAttachedToWindow()) {
+        if (reduced() || !isAttachedToWindow() || !isShown()) {
             morphFraction = 1f;
             invalidate();
             return;
@@ -92,6 +113,10 @@ public final class AgentStatusMorphView extends View {
             invalidate();
         });
         motion.start();
+    }
+
+    private boolean reduced() {
+        return SpringMotion.isReducedMotion() || !ValueAnimator.areAnimatorsEnabled();
     }
 
     private static float clamp(float value) { return Math.max(0f, Math.min(1f, value)); }

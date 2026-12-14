@@ -1,0 +1,378 @@
+package com.xingyu.music.qa;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+
+import com.xingyu.music.MainActivity;
+import com.xingyu.music.data.AudioCandidate;
+import com.xingyu.music.data.AudioProvider;
+import com.xingyu.music.data.PlaybackTrace;
+import com.xingyu.music.data.SourceCoordinator;
+import com.xingyu.music.data.SourceHealthStore;
+import com.xingyu.music.model.PlaybackResolverProgress.Phase;
+import com.xingyu.music.model.PlaybackResolverProgress.State;
+import com.xingyu.music.model.Song;
+import com.xingyu.music.model.SourceVariant;
+import com.xingyu.music.playback.PlaybackService;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+
+/** Real Android views, service and decoder. Providers and authored PCM are isolated loopback fixtures. */
+public final class MiniResolverStatusInstrumentation extends Instrumentation {
+    private final StringBuilder report=new StringBuilder();
+    private final CountDownLatch lookup=new CountDownLatch(1), switchGate=new CountDownLatch(1);
+    private final CountDownLatch probeArrival=new CountDownLatch(1), probeGate=new CountDownLatch(1);
+    private final CountDownLatch oldEntered=new CountDownLatch(1), oldInterrupted=new CountDownLatch(1);
+    private final CountDownLatch oldGate=new CountDownLatch(1), newGate=new CountDownLatch(1);
+    private MainActivity activity;
+    private PlaybackService service;
+    private View status, title, artist, play, queue, cover;
+    private ViewGroup bar;
+    private ServerSocket listener;
+    private final List<String> providerEvents=java.util.Collections.synchronizedList(new ArrayList<>());
+    private static final int RATE=16_000, DURATION=12_000;
+    private static final String BOGUS_ARTIST="录音与线路实机演示";
+    private boolean reduced;
+
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        reduced="1".equals(b.getString("reduced_motion","0"));
+        start();
+    }
+    @Override public void onStart(){
+        Bundle out=new Bundle();
+        try {
+            Context app=getTargetContext();
+            if(!("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE))
+                    || (app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE)==0)
+                throw new AssertionError("debug emulator required");
+            app.getSharedPreferences("lunaxy_onboarding",0).edit().putBoolean("first_run_guide_v1_done",true).commit();
+            var mon=addMonitor(MainActivity.class.getName(),null,false);
+            app.startActivity(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            activity=(MainActivity)waitForMonitorWithTimeout(mon,40_000L);
+            if(activity==null)throw new AssertionError("main not visible");
+            await("bound activity and actual mini views",10_000L,()->{
+                AtomicReference<Boolean> ready=new AtomicReference<>(false);
+                runOnMainSync(()->{
+                    service=(PlaybackService)get(activity,"playback");
+                    bar=(ViewGroup)get(activity,"miniBar");
+                    status=(View)get(activity,"miniResolverStatus");
+                    title=(View)get(activity,"miniTitle");artist=(View)get(activity,"miniArtist");
+                    play=(View)get(activity,"miniPlayButton");cover=(View)get(activity,"miniCover");
+                    View icon=(View)get(activity,"miniQueueIcon");queue=icon==null?null:(View)icon.getParent();
+                    ready.set(service!=null&&bar!=null&&status!=null&&title!=null&&play!=null&&queue!=null&&cover!=null);
+                });
+                return ready.get();
+            });
+            try(ServerSocket socket = new ServerSocket(0,24,InetAddress.getByName("127.0.0.1"))){
+                listener=socket;
+                byte[] pcm=wave();
+                Thread accept = new Thread(()->{
+                    while(!socket.isClosed()) try{
+                        Socket client=socket.accept();
+                        Thread worker=new Thread(()->serve(client,pcm),"MiniQA HTTP");
+                        worker.setDaemon(true);worker.start();
+                    }catch(Exception exit){return;}
+                },"MiniQA loopback");
+                accept.setDaemon(true);accept.start();
+                testActualPlayback(app,"http://127.0.0.1:"+socket.getLocalPort());
+            }
+            out.putString("stream","\n"+report);
+            finish(Activity.RESULT_OK,out);
+        }catch(Throwable e){
+            note("HARNESS_ERROR "+Log.getStackTraceString(e));
+            out.putString("stream","\n"+report);
+            finish(Activity.RESULT_CANCELED,out);
+        } finally {
+            lookup.countDown();switchGate.countDown();probeGate.countDown();oldGate.countDown();newGate.countDown();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void testActualPlayback(Context app,String base)throws Exception{
+        String prefix="mini-qa-"+SystemClock.elapsedRealtime();
+        File dir=new File(app.getCacheDir(),prefix);
+        need(dir.mkdirs(),"private synthetic coordinator directory");
+        Context fake=new ContextWrapper(app) {
+            @Override public Context getApplicationContext(){return this;}
+            @Override public File getFilesDir(){return dir;}
+            @Override public SharedPreferences getSharedPreferences(String key,int mode){
+                return app.getSharedPreferences(prefix+"-"+key,mode);
+            }
+        };
+        SourceCoordinator isolated=new SourceCoordinator(fake);
+        Object baseline=get(service,"sourceCoordinator");
+        var providers=(List<AudioProvider>)get(get(isolated,"providerHub"),"providers");
+        for(var p:providers)p.destroy();
+        providers.clear();
+        providers.add(new FixtureProvider("fixture-denial",230,base,true));
+        providers.add(new FixtureProvider("fixture-local",125,base,false));
+        runOnMainSync(()->set(service,"sourceCoordinator",isolated));
+        try{
+            if(reduced) {
+                // Exercise the app's existing reduced-motion mode; do not alter the behavior of the transport.
+                runOnMainSync(()->com.xingyu.music.ui.SpringMotion.setReducedMotion(true));
+            }
+            select("fallback","带有实际候选的长歌名");
+            awaitStage("finding",Phase.FINDING,"fallback","正在寻找可播放音源");
+            need(!status.isClickable()&&!status.isFocusable(),"status intercepted a transport target");
+            Map<String,Rect> first=layout();
+            screen(app,"mini-resolver-01-finding.png");
+            lookup.countDown();
+            awaitStage("switch",Phase.SWITCHING,"fallback","正在尝试另一条播放线路");
+            needSameGeometry(first,"switch");
+            screen(app,"mini-resolver-02-switch.png");
+            switchGate.countDown();
+            need(probeArrival.await(8,TimeUnit.SECONDS),"real loopback probe not reached");
+            awaitStage("verify",Phase.VERIFYING,"fallback","正在核验和准备音频");
+            need(!appPlaying(),"cannot prove audio while HTTP is gated");
+            needSameGeometry(first,"verifying");
+            screen(app,"mini-resolver-03-verifying.png");
+            probeGate.countDown();
+            awaitStage("played",Phase.PLAYED,"fallback","已确认开始播放");
+            checkNativeProgress("fallback");
+            SystemClock.sleep(reduced?80:475);
+            need(stage().phase()==Phase.PLAYED,"success did not remain on confirmed attempt");
+            screen(app,"mini-resolver-04-check.png");
+            await("automatic collapse",2600L,()->!rowVisible());
+            needSameGeometry(first,"collapse");
+            screen(app,"mini-resolver-05-collapsed.png");
+
+            select("slow-old","刚取消的旧歌曲");
+            need(oldEntered.await(8,TimeUnit.SECONDS),"old resolver not entered");
+            awaitStage("old finding",Phase.FINDING,"slow-old","正在寻找可播放音源");
+            long obsolete=stage().selection();
+            select("replacement","真正选中的新歌曲");
+            need(oldInterrupted.await(4,TimeUnit.SECONDS),"obsolete worker not interrupted");
+            await("new token and track",2500L,()->track("replacement")&&stage().selection()!=obsolete);
+            need(stage().phase()!=Phase.PLAYED,"stale success leaked into selection");
+            oldGate.countDown();
+            awaitStage("replacement finding",Phase.FINDING,"replacement","正在寻找可播放音源");
+            screen(app,"mini-resolver-06-after-switch.png");
+            newGate.countDown();
+            awaitStage("replacement success",Phase.PLAYED,"replacement","已确认开始播放");
+            checkNativeProgress("replacement");
+            need(service.diagnostics().indexOf("obsolete control failure")==-1,"late error reached replacement");
+
+            select("fails","所有合格线路失败");
+            awaitStage("real terminal failure",Phase.FAILED,"fails","这首歌暂时无法播放");
+            need(!appPlaying(),"false success on 410");
+            SystemClock.sleep(reduced?70:450);
+            screen(app,"mini-resolver-07-failed.png");
+            await("failed status settles",2800L,()->!rowVisible());
+            need(providerEvents.contains("fixture-denial:fallback")&&providerEvents.contains("fixture-local:fallback"),
+                    "fallback did not use two actual resolver requests");
+            note("mini_progress=REAL_PLAYER_ADVANCE_AND_VERIFIED_REJECTION");
+            note("mini_switch=CANCELLED_OBSOLETE_CALLBACK_AND_CURRENT_GENERATION_ONLY");
+            note("mini_geometry=TITLE_COVER_PLAY_QUEUE_FIXED");
+            note("mini_motion="+(reduced?"REDUCED":"NORMAL"));
+        } finally {
+            oldGate.countDown();newGate.countDown();lookup.countDown();switchGate.countDown();probeGate.countDown();
+            runOnMainSync(()->set(service,"sourceCoordinator",baseline));
+            isolated.destroy();
+        }
+    }
+
+    private final class FixtureProvider implements AudioProvider {
+        private final String name,base;
+        private final int priority;
+        private final boolean reject;
+        FixtureProvider(String name,int priority,String base,boolean reject){
+            this.name=name;this.priority=priority;this.base=base;this.reject=reject;
+        }
+        public String id(){return name;} public String label(){return name;}
+        public String type(){return "mini-qa-loopback";} public String backendGroup(){return name;}
+        public int basePriority(String platform){return priority;} public boolean aggregate(){return true;}
+        public boolean supports(SourceVariant v,String q){return true;}
+        public AudioCandidate resolve(SourceVariant v,Song song,String q,PlaybackTrace tr)throws Exception{
+            providerEvents.add(name+":"+v.sourceId);
+            String path="/tone";
+            if(reject){
+                if(!v.sourceId.equals("fallback"))throw new IllegalStateException("platform unsupported");
+                need(lookup.await(10,TimeUnit.SECONDS),"missing finding release");
+                path="/denied";
+            }else if(v.sourceId.equals("fallback")){
+                need(switchGate.await(10,TimeUnit.SECONDS),"missing route-switch release");
+                path="/verify";
+            }else if(v.sourceId.equals("slow-old")){
+                oldEntered.countDown();
+                try {oldGate.await(8,TimeUnit.SECONDS);}
+                catch(InterruptedException cancelled){oldInterrupted.countDown();oldGate.await(8,TimeUnit.SECONDS);}
+                throw new IllegalStateException("obsolete control failure");
+            }else if(v.sourceId.equals("replacement")){
+                need(newGate.await(10,TimeUnit.SECONDS),"missing replacement release");
+            }else if(v.sourceId.equals("fails"))path="/gone";
+            return new AudioCandidate(base+path,q,id(),label(),type(),id(),
+                    SourceHealthStore.routeKey(id(),v.source,q),v,1,1,"PROGRESSIVE","wav",0);
+        }
+        public void resetPinnedSource(){} public void recycle(){} public void destroy(){}
+    }
+
+    private void select(String id,String title) {
+        runOnMainSync(()->activity.agentPlaySong(new Song("wy",id,title,BOGUS_ARTIST,"","",DURATION)));
+    }
+    private boolean track(String id) {
+        final boolean[] matched={false};
+        runOnMainSync(()->matched[0]=service.currentSong()!=null&&id.equals(service.currentSong().sourceId));
+        return matched[0];
+    }
+    private boolean appPlaying(){
+        final boolean[] state={false};
+        runOnMainSync(()-> state[0]=service.snapshot().playing);
+        return state[0];
+    }
+    private State stage(){
+        var state=new AtomicReference<State>();
+        runOnMainSync(()->state.set(service.snapshot().resolverProgress));
+        return state.get();
+    }
+    private boolean rowVisible(){
+        final boolean[] state={false};
+        runOnMainSync(()->state[0]=status.isShown()&&status.getAlpha()>.1f);
+        return state[0];
+    }
+    private void awaitStage(String label,Phase phase,String id,String description) throws Exception{
+        await(label,10_000L,()->{
+            final boolean[] matches={false};
+            runOnMainSync(()->{
+                Song song=service.currentSong();
+                State p=service.snapshot().resolverProgress;
+                matches[0]=song!=null&&id.equals(song.sourceId)&&p.phase()==phase
+                        &&status.isShown()&&status.getAlpha()>.1f
+                        && description.contentEquals(status.getContentDescription()==null?"":status.getContentDescription());
+            });
+            return matches[0];
+        });
+        note("observed_"+label.replace(' ','_')+"="+phase);
+    }
+    private void checkNativeProgress(String id){
+        runOnMainSync(()->need(service.currentSong()!=null&&id.equals(service.currentSong().sourceId)
+                &&service.snapshot().playing && service.snapshot().positionMs>=140L
+                &&service.snapshot().resolverProgress.nativeStartedAtMs()>=0L,"no real renderer progress"));
+    }
+    private Map<String,Rect> layout(){
+        Map<String,Rect> out=new LinkedHashMap<>();
+        runOnMainSync(()->{
+            out.put("title",rect(title));out.put("cover",rect(cover));
+            out.put("play",rect(play));out.put("queue",rect(queue));
+            Rect details=rect(artist);
+            if(status.isShown()){
+                Rect row=rect(status), mainText=out.get("title");
+                need(Rect.intersects(row,mainText)==false && row.top>=mainText.bottom
+                        && row.right<=mainText.right+1 && row.left>=details.right-1
+                        && !Rect.intersects(row,out.get("play")) && !Rect.intersects(row,out.get("queue")),
+                        "row overlaps existing content: "+row+" / "+out+" / artist "+details);
+            }
+        });
+        return out;
+    }
+    private Rect rect(View v){
+        Rect r=new Rect(0,0,v.getWidth(),v.getHeight());
+        bar.offsetDescendantRectToMyCoords(v,r);return r;
+    }
+    private void needSameGeometry(Map<String,Rect> before,String phase){
+        Map<String,Rect> next=layout();
+        need(before.equals(next),"title, cover or hit targets moved on "+phase+": "+before+" -> "+next);
+    }
+    private void screen(Context app,String path)throws Exception{
+        Bitmap screenshot=getUiAutomation().takeScreenshot();
+        need(screenshot!=null,"missing real screenshot");
+        try(FileOutputStream out=new FileOutputStream(new File(app.getFilesDir(),path))){
+            need(screenshot.compress(Bitmap.CompressFormat.PNG,100,out),"couldn't write screenshot");
+        }finally{screenshot.recycle();}
+        note("capture="+path);
+    }
+
+    private void serve(Socket socket,byte[] bytes){
+        try(socket){
+            socket.setSoTimeout(11000);
+            var in=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.US_ASCII));
+            String ask=in.readLine();
+            if(ask==null)return;
+            String path=ask.split(" ")[1];
+            String range="",line;
+            while((line=in.readLine())!=null&&!line.isEmpty())if(line.toLowerCase(java.util.Locale.ROOT).startsWith("range:"))range=line.substring(6).trim();
+            int reject=path.equals("/gone")?410:path.equals("/denied")?403:0;
+            if(reject>0){
+                socket.getOutputStream().write(("HTTP/1.1 "+reject+" Rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                return;
+            }
+            if(path.equals("/verify")){
+                probeArrival.countDown();
+                if(!probeGate.await(9L,TimeUnit.SECONDS))return;
+            }
+            int from=0,to=bytes.length-1;
+            boolean partial=range.startsWith("bytes=");
+            if(partial){
+                String[] extent=range.substring(6).split("-",2);
+                if(!extent[0].isEmpty()) from=Integer.parseInt(extent[0]);
+                if(extent.length>1&&!extent[1].isEmpty())to=Math.min(to,Integer.parseInt(extent[1]));
+            }
+            if(to<from||from<0)return;
+            String headers="HTTP/1.1 "+(partial?"206 Partial Content":"200 OK")
+                    +"\r\nContent-Type: audio/wav\r\nConnection: close\r\nContent-Length: "+(to+1-from)
+                    +"\r\nAccept-Ranges: bytes"
+                    +(partial?"\r\nContent-Range: bytes "+from+"-"+to+"/"+bytes.length:"")+"\r\n\r\n";
+            var o=socket.getOutputStream();
+            o.write(headers.getBytes(StandardCharsets.US_ASCII));o.write(bytes,from,to+1-from);o.flush();
+        }catch(Exception ignored){}
+    }
+    private static byte[] wave(){
+        int frames=RATE*DURATION/1000,data=frames*2;
+        ByteBuffer b=ByteBuffer.allocate(44+data).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt(data+36)
+                .put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16)
+                .putShort((short)1).putShort((short)1).putInt(RATE).putInt(RATE*2)
+                .putShort((short)2).putShort((short)16)
+                .put("data".getBytes(StandardCharsets.US_ASCII)).putInt(data);
+        for(int f=0;f<frames;f++)b.putShort((short)(3000*Math.sin(2.0*Math.PI*440*f/RATE)));
+        return b.array();
+    }
+
+    private static Object get(Object owner,String name){
+        try{Field f=owner.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(owner);}
+        catch(Exception e){throw new AssertionError("private field "+name,e);}
+    }
+    private static void set(Object owner,String name,Object v){
+        try{Field f=owner.getClass().getDeclaredField(name);f.setAccessible(true);f.set(owner,v);}
+        catch(Exception e){throw new AssertionError("private field "+name,e);}
+    }
+    private void await(String detail,long ms,BooleanSupplier yes){
+        long deadline=SystemClock.elapsedRealtime()+ms;
+        while(SystemClock.elapsedRealtime()<deadline){if(yes.getAsBoolean())return;SystemClock.sleep(45L);}
+        throw new AssertionError("timed out waiting for "+detail+" state="+(service==null?"binding":stage())
+                +"\n"+(service==null?"":service.diagnostics()));
+    }
+    private static void need(boolean yes,String why){if(!yes)throw new AssertionError(why);}
+    private void note(String data){report.append(data).append('\n');Log.i("MiniResolverQA",data);}
+}
