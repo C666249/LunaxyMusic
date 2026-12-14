@@ -50,6 +50,18 @@ XML
     "$bt/zipalign" -f 4 "$dir/raw.apk" "$dir/aligned.apk"
     "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$dir/test.apk" "$dir/aligned.apk"
 }
+if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
+    pkg=com.xingyu.music.playevidence
+    class=com.xingyu.music.qa.PlaybackEvidenceInstrumentation
+    build_runner "$pkg" "$class" "$root/tests/android/PlaybackEvidenceInstrumentation.java"
+    "${adb[@]}" install -t "$debug"
+    "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
+    "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+    timeout 360 "${adb[@]}" shell am instrument -w -r "$pkg/$class" 2>&1 | tee "$out/playback.log"
+    grep -F 'offline_control=PLAYING_AND_ADVANCING' "$out/playback.log"
+    grep -F 'INSTRUMENTATION_CODE: -1' "$out/playback.log"
+    exit 0
+fi
 queuepkg=com.xingyu.music.queueaccept155
 queueclass=com.xingyu.music.validation.Queue154Instrumentation
 choicepkg=com.xingyu.music.choiceaccept155
