@@ -8,10 +8,13 @@ import com.xingyu.music.model.SourceVariant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /**
  * Lunaxy V48 route matrix.
@@ -32,12 +35,18 @@ public final class AudioProviderHub {
     private static final int MATRIX_MAX_RESOLVE_ATTEMPTS = 14;
     private static final String[] MATRIX_PLATFORMS = {"tx", "kw", "kg", "wy"};
 
+    private final LongSupplier nanos;
     private final SourceHealthStore health;
     private final TrackRouteStore trackRoutes;
     private final List<AudioProvider> providers = new ArrayList<>();
     private final ConcurrentHashMap<String, Long> recentReady = new ConcurrentHashMap<>();
 
     public AudioProviderHub(Context context) {
+        this(context, System::nanoTime);
+    }
+
+    AudioProviderHub(Context context, LongSupplier nanos) {
+        this.nanos = nanos;
         Context app = context.getApplicationContext();
         health = new SourceHealthStore(app);
         trackRoutes = new TrackRouteStore(app);
@@ -76,13 +85,23 @@ public final class AudioProviderHub {
         ResolverFailure last = null;
         boolean lowerQualityMayHelp = false;
         int attempted = 0, visited = 0;
-        long matrixStartedAt = System.nanoTime();
+        long matrixStartedAt = nanos.getAsLong();
         boolean deferred = false;
         Set<String> deadBackends = new HashSet<>();
         java.util.EnumSet<ResolverFailure.Kind> observedFailures = java.util.EnumSet.noneOf(ResolverFailure.Kind.class);
 
         trace.add("matrix", "quality=" + quality + " · variants=" + variantLabels(song) + " · cells=" + cells.size());
-        for (RouteCell cell : cells) {
+        // A fresh URL may replace a 404/410, but only on the first supported tier,
+        // after other catalogs have had a chance, once, inside the original budget.
+        boolean firstTier = "320k".equals(quality) || variants.stream().noneMatch(v -> v.supports("320k"));
+        RouteCell revisit = null;
+        // Song deduplicates exact (catalog, native ID) keys. Never request a
+        // missing URL twice unless another validated ID was actually tried first.
+        Map<String, Integer> triedByProvider = new HashMap<>();
+        Set<String> denied = new HashSet<>();
+        for (int index = 0; index < cells.size(); index++) {
+            RouteCell cell = cells.get(index);
+            boolean refreshing = cell == revisit;
             requireActive(attempt);
             if (visited >= MATRIX_MAX_VISITED_CELLS || attempted >= MATRIX_MAX_RESOLVE_ATTEMPTS
                     || remainingMs(matrixStartedAt) <= 0L) {
@@ -97,6 +116,8 @@ public final class AudioProviderHub {
             String pp = provider.id() + "|" + variant.source;
             String route = SourceHealthStore.routeKey(provider.id(), variant.source, quality);
 
+            if (refreshing && (denied.contains(provider.id())
+                    || triedByProvider.getOrDefault(provider.id(), 0) < 2)) continue;
             if (deadBackends.contains(provider.backendGroup())) {
                 trace.add("matrix-skip", provider.label() + " · backend " + provider.backendGroup() + " 本轮已熔断");
                 continue;
@@ -146,15 +167,20 @@ public final class AudioProviderHub {
                 requireActive(attempt);
                 attempted++;
                 requestingUrl = true;
+                triedByProvider.merge(provider.id(), 1, Integer::sum);
+                if (refreshing) trace.add("matrix-revisit", provider.label() + " × " + Song.providerLabel(variant.source)
+                        + " / " + quality + " · 其他记录未命中，限一次重新取址");
                 trace.add("route", provider.label() + " × " + Song.providerLabel(variant.source) + " → " + quality
                         + " · score=" + cell.score);
-                AudioCandidate candidate = provider.resolve(variant, song, quality, trace, remaining);
+                AudioCandidate candidate = provider.resolve(variant, song, quality, trace,
+                        refreshing ? Math.min(remaining, 7_000L) : remaining);
                 // Slow uninterruptible providers must not record results for skipped songs.
                 requireActive(attempt);
                 if (candidate == null || !candidate.valid()) throw new ResolverFailure(ResolverFailure.Kind.INVALID_CANDIDATE, provider.label() + " 返回无效音频候选", false);
                 if (candidate.matchConfidence < 0.98d) throw new ResolverFailure(ResolverFailure.Kind.INVALID_CANDIDATE, "Exact Track Gate 拒绝低置信候选", false);
 
                 if (provider.aggregate()) {
+                    if (refreshing && remainingMs(matrixStartedAt) < 500L) { deferred = true; continue; }
                     AudioUrlProbe.Result probe = AudioUrlProbe.check(candidate.url);
                     requireActive(attempt);
                     if (probe.checked && !probe.playable) {
@@ -162,9 +188,13 @@ public final class AudioProviderHub {
                         if ((probe.statusCode >= 500 && probe.statusCode <= 599) || probe.statusCode == 401 || probe.statusCode == 403)
                             failure = new ResolverFailure(ResolverFailure.Kind.TRACK_UNAVAILABLE, failure.getMessage(), false);
                         trace.add("candidate-reject", provider.label() + " × " + Song.providerLabel(variant.source) + " / " + failure.getMessage());
+                        boolean missing = probe.statusCode == 404 || probe.statusCode == 410;
+                        if (probe.statusCode == 401 || probe.statusCode == 403 || probe.statusCode == 429)
+                            denied.add(provider.id());
                         final ResolverFailure confirmed = failure;
                         recordIfActive(attempt, () -> {
-                            health.routeFailure(provider.id(), variant.source, quality, confirmed.getMessage(), 0L);
+                            if (missing) health.candidateMiss(provider.id(), variant.source, quality, confirmed.getMessage());
+                            else health.routeFailure(provider.id(), variant.source, quality, confirmed.getMessage(), 0L);
                             if (probe.statusCode == 429) applyFailureScope(provider, variant.source, quality, confirmed);
                         });
                         if (probe.statusCode == 401 || probe.statusCode == 403 || probe.statusCode == 429
@@ -172,7 +202,23 @@ public final class AudioProviderHub {
                         else if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")) lowerQualityMayHelp = true;
                         last = failure;
                         observedFailures.add(failure.kind);
-                        // A missing/expired candidate is not an engine failure: move on rather than rebuilding.
+                        if (missing && firstTier && revisit == null && !denied.contains(provider.id())) {
+                            // Reuse this exact, validated ID. Never rebuild the engine. If a
+                            // different ID on the same service works first, this never runs.
+                            int after = index;
+                            for (int j = index + 1; j < cells.size(); j++) {
+                                RouteCell next = cells.get(j);
+                                if (next.provider == provider && next.variant.supports(quality)) after = j;
+                            }
+                            revisit = cell;
+                            cells.add(after + 1, revisit);
+                        }
+                        continue;
+                    }
+                    if (refreshing && (!probe.checked || probe.statusCode < 200 || probe.statusCode >= 300
+                            || remainingMs(matrixStartedAt) <= 0L)) {
+                        deferred = true;
+                        trace.add("matrix-defer", provider.label() + " · 重取地址未及时通过核验");
                         continue;
                     }
                     if (probe.checked) trace.add("candidate-probe", provider.label() + " × " + Song.providerLabel(variant.source) + " / HTTP " + probe.statusCode + " · 通过");
@@ -210,6 +256,8 @@ public final class AudioProviderHub {
                     }
                 }
                 observedFailures.add(failure.kind);
+                if (failure.kind == ResolverFailure.Kind.AUTH_OR_FORBIDDEN || failure.kind == ResolverFailure.Kind.RATE_LIMITED)
+                    denied.add(provider.id());
                 final ResolverFailure confirmedFailure = failure;
                 final String verifiedReason = friendly;
                 recordIfActive(attempt, () -> {
@@ -338,8 +386,11 @@ public final class AudioProviderHub {
     private List<RouteCell> rankedCells(Song song, String quality) {
         long now = System.currentTimeMillis();
         List<RouteCell> out = new ArrayList<>();
+        Map<String, Integer> nextPass = new HashMap<>();
         for (SourceVariant variant : song.variants()) {
             if (variant == null || variant.source.isEmpty() || variant.sourceId.isEmpty()) continue;
+            int pass = nextPass.getOrDefault(variant.source, 0);
+            if (variant.supports(quality)) nextPass.put(variant.source, pass + 1);
             for (AudioProvider provider : providers) {
                 int score = provider.basePriority(variant.source);
                 // V66 Learning V4: exact-track affinity is still useful, but it decays instead of
@@ -351,10 +402,22 @@ public final class AudioProviderHub {
                 if (ready != null && now - ready >= 0L && now - ready <= RECENT_READY_WINDOW) score += 3_000;
                 score += Math.round(health.learningScore(provider.id(), variant.source, quality) * 900f);
                 long latency = health.latency(provider.id(), variant.source, quality); if (latency > 0) score -= (int) Math.min(700, latency / 20L);
-                out.add(new RouteCell(provider, variant, score));
+                out.add(new RouteCell(provider, variant, score, pass));
             }
         }
         out.sort(Comparator.comparingInt((RouteCell c) -> c.score).reversed());
+        // Retain the provider's original slots and best recording. Within those
+        // slots visit one eligible ID per catalog before its second, then third.
+        for (AudioProvider provider : providers) {
+            List<RouteCell> choices = new ArrayList<>();
+            for (RouteCell cell : out)
+                if (cell.provider == provider && cell.variant.supports(quality)) choices.add(cell);
+            choices.sort(Comparator.comparingInt(c -> c.pass)); // stable: preserve score within pass
+            int n = 0;
+            for (int i = 0; i < out.size(); i++)
+                if (out.get(i).provider == provider && out.get(i).variant.supports(quality))
+                    out.set(i, choices.get(n++));
+        }
         return out;
     }
 
@@ -372,8 +435,8 @@ public final class AudioProviderHub {
         }
     }
 
-    private static long remainingMs(long startedNanos) {
-        return MATRIX_BUDGET_MS - java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+    private long remainingMs(long startedNanos) {
+        return MATRIX_BUDGET_MS - java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(nanos.getAsLong() - startedNanos);
     }
 
     private static void requireActive(ResolutionAttempt attempt) throws InterruptedException {
@@ -398,5 +461,10 @@ public final class AudioProviderHub {
     }
     private static String suffix(String s) { int i=s.indexOf('：'); return i>=0 && i+1<s.length() ? "："+s.substring(i+1) : ""; }
     private static String safe(Exception e) { return e == null || e.getMessage() == null ? "unknown" : e.getMessage(); }
-    private static final class RouteCell { final AudioProvider provider; final SourceVariant variant; final int score; RouteCell(AudioProvider p, SourceVariant v, int s) { provider=p; variant=v; score=s; } }
+    private static final class RouteCell {
+        final AudioProvider provider;
+        final SourceVariant variant;
+        final int score, pass;
+        RouteCell(AudioProvider p, SourceVariant v, int s, int pass) { provider=p; variant=v; score=s; this.pass=pass; }
+    }
 }

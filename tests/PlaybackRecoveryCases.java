@@ -23,6 +23,8 @@ class ResolverHttpDiagnostics {
 class LxSourceRuntime {
     static String mode;
     static final List<String> calls=new ArrayList<>();
+    static final List<String> variants=new ArrayList<>();
+    static long fakeClock, retryWait;
     static int constructed;
     static long initWait, songWait;
     static final List<String> checked=new ArrayList<>();
@@ -60,13 +62,39 @@ class LxSourceRuntime {
     }
     RuntimeResult musicUrl(SourceVariant v, Song song, String q,long waitMs) throws Exception {
         calls.add(id+"|"+v.source+"|"+q);
+        variants.add(id+"|"+v.key()+"|"+q);
         if ("check-budget".equals(mode)) songWait=waitMs;
         if("slow-stream".equals(mode) && id.equals("huibq")){
             songWait=waitMs;
             if(waitMs<25_000L)throw new java.util.concurrent.TimeoutException("stream wait");
         }
         int code=200;
+        if(mode.startsWith("revisit-")){
+            if(!id.equals("qdy"))throw new Exception("音质不支持");
+            int n=Collections.frequency(variants,id+"|"+v.key()+"|"+q);
+            code=mode.equals("revisit-404")?404:410;
+            if(v.sourceId.equals("first")&&n>1){
+                retryWait=waitMs;
+                if(!mode.equals("revisit-dead"))code=206;
+                if(mode.equals("revisit-late"))fakeClock=20_500_000_000L;
+                if(mode.equals("revisit-inconclusive"))code=500;
+            }else if(v.sourceId.equals("other")){
+                if(mode.equals("revisit-success"))code=200;
+                if(mode.equals("revisit-denied"))code=403;
+                if(mode.equals("revisit-auth"))code=401;
+                if(mode.equals("revisit-rate"))code=429;
+                if(mode.equals("revisit-clock"))fakeClock=15_000_000_000L;
+                if(mode.equals("revisit-expired"))fakeClock=19_999_000_000L;
+                if(mode.equals("revisit-forbidden"))throw new Exception("HTTP 403 Forbidden");
+            }
+        }
         if(q.equals("320k")) switch(mode){
+            case "diverse": case "backup-id":
+                if(!id.equals("qdy"))throw new Exception("音质不支持");
+                boolean match = mode.equals("diverse") ? v.sourceId.equals("other")
+                        : v.sourceId.equals("second");
+                code=match ? 200 : 410;
+                break;
             case "invalid": throw new Exception("invalid musicUrl result");
             case "unsupported": throw new Exception("UNSUPPORTED wy/320k");
             case "404": case "410":
@@ -102,6 +130,8 @@ public final class PlaybackRecoveryCases {
         LxSourceRuntime.mode="ok";
         LxSourceRuntime.constructed=0;
         LxSourceRuntime.checked.clear();
+        LxSourceRuntime.fakeClock=LxSourceRuntime.retryWait=0;
+        LxSourceRuntime.variants.clear();
         LxSourceRuntime.initWait=LxSourceRuntime.songWait=0;
         TrackVariantEnricher.searches=0;
         calls.clear();
@@ -178,6 +208,69 @@ public final class PlaybackRecoveryCases {
             if(mode.equals("cool")) require(calls.stream().noneMatch(s->s.startsWith(provider+"|")),
                     "cooldown ignored on live route");
         }
+    }
+
+    static SourceVariant exact(String source,String id,String artist,long duration,boolean hq) throws Exception {
+        var raw = new org.json.JSONObject().put("name","测试音轨").put("artist",artist).put("durationMs",duration);
+        return new SourceVariant(source,id,true,hq,raw);
+    }
+
+    static void explore(String mode,boolean lowerFirst)throws Exception {
+        LxSourceRuntime.mode=mode;
+        Context c=new Context();
+        Song song=new Song(ONE.title,ONE.artist,"","",ONE.durationMs,List.of(
+                exact("wy","first",ONE.artist,ONE.durationMs,!lowerFirst),
+                exact("wy","second",ONE.artist,ONE.durationMs,true),
+                exact("wy","third",ONE.artist,ONE.durationMs,true),
+                exact("kg","different-artist","其他歌手",ONE.durationMs,true),
+                exact("tx","different-recording",ONE.artist,ONE.durationMs+30_000L,true),
+                exact("kw","other",ONE.artist,ONE.durationMs,true)));
+        new TrackRouteStore(c).markReady(song.key(),"wy","320k","qdy","QDY");
+        Set<String> excluded=new HashSet<>();
+        for (String source:SOURCES) if(!source.equals("qdy"))
+            for(String cat:CATS)excluded.add(source+"|"+cat+"|320k");
+        var result=new SourceCoordinator(c).resolve(song,new PlaybackTrace(),excluded);
+        List<String> expected=new ArrayList<>();
+        expected.add(lowerFirst?"qdy|wy:second|320k":"qdy|wy:first|320k");
+        expected.add("qdy|kw:other|320k");
+        if(mode.equals("backup-id"))expected.add("qdy|wy:second|320k");
+        require(LxSourceRuntime.variants.equals(expected),"expected "+expected+" actual "+LxSourceRuntime.variants);
+        require(result.variant.sourceId.equals(mode.equals("backup-id")?"second":"other"),
+                "recording identity lost "+result.variant.key());
+    }
+
+    static void revisit(String kind,boolean expectedSuccess) throws Exception {
+        Context c=new Context();
+        List<SourceVariant> variants=new ArrayList<>();
+        variants.add(exact("wy","first",ONE.artist,ONE.durationMs,true));
+        if (kind.equals("order")){
+            variants.add(exact("wy","second",ONE.artist,ONE.durationMs,true));
+            variants.add(exact("wy","third",ONE.artist,ONE.durationMs,true));
+            variants.add(exact("kg","spare",ONE.artist,ONE.durationMs,true));
+        }
+        variants.add(exact(kind.equals("backup")?"wy":"kw","other",ONE.artist,ONE.durationMs,true));
+        Song song=new Song(ONE.title,ONE.artist,"","",ONE.durationMs,variants);
+        new TrackRouteStore(c).markReady(song.key(),"wy","320k","qdy","QDY");
+        Set<String> excluded=new HashSet<>();
+        for(String id:SOURCES) if(!id.equals("qdy"))
+            for(String cat:CATS)excluded.add(id+"|"+cat+"|320k");
+        LxSourceRuntime.mode="revisit-"+kind;
+        PlaybackTrace trace=new PlaybackTrace();
+        AudioProviderHub hub=new AudioProviderHub(c,()->LxSourceRuntime.fakeClock);
+        try {
+            var result=hub.resolveMatrix(song,"320k",excluded,new HashSet<>(),trace);
+            require(expectedSuccess,"stale answer won "+kind);
+            require(result.variant.sourceId.equals(kind.equals("success")?"other":"first"),"wrong ID");
+        } catch(ResolverFailure e) { require(!expectedSuccess,"missed recovery "+kind); }
+        var expected=new ArrayList<>(List.of("qdy|wy:first|320k"));
+        if(kind.equals("order"))expected.add("qdy|kg:spare|320k");
+        expected.add(kind.equals("backup")?"qdy|wy:other|320k":"qdy|kw:other|320k");
+        if(kind.equals("order"))expected.addAll(List.of("qdy|wy:second|320k","qdy|wy:third|320k"));
+        if(List.of("404","410","clock","dead","late","order","inconclusive","backup").contains(kind))expected.add("qdy|wy:first|320k");
+        require(LxSourceRuntime.variants.equals(expected),"expected "+expected+" got "+LxSourceRuntime.variants);
+        if(expected.size()>=3) require(trace.text().contains("matrix-revisit"),"deferred operation not traceable");
+        if(kind.equals("clock"))require(LxSourceRuntime.retryWait>0 && LxSourceRuntime.retryWait<=5000L,"over two-lane deadline");
+        if(kind.equals("rate"))require(new SourceHealthStore(c).cooling("qdy","wy","320k"),"global cooldown lost");
     }
 
     public static void main(String[] args){
@@ -334,6 +427,26 @@ public final class PlaybackRecoveryCases {
             require(calls.size()==1&&result.quality.equals("320k")&&LxSourceRuntime.constructed==previous,
                     "subsequent play should reuse warmed runtimes immediately");
         });
+        run("one supported ID per platform before duplicates; honor prior READY and exact gate",()->explore("diverse",false));
+        run("a second exact ID can still win after alternate catalog misses",()->explore("backup-id",false));
+        run("unsupported ID does not spend its platform's turn",()->explore("diverse",true));
+        run("track URL miss does not teach a two-week global outage",()->{
+            for(String code:List.of("404","410")){
+                Context c=new Context();
+                SourceCoordinator sc=new SourceCoordinator(c);
+                SourceHealthStore h=new SourceHealthStore(c);
+                LxSourceRuntime.mode=code;
+                require(resolve(sc).quality.equals("128k"),"lower quality recovery failed");
+                require(h.fail("qdy","wy","320k")==1 && h.lastFailAt("qdy","wy","320k")>0,
+                        "candidate miss disappeared from diagnostics");
+                require(h.peekLearningScore("qdy","wy","320k")==0f,"one missing track demoted other songs");
+                LxSourceRuntime.mode="ok";
+                var next=new SourceCoordinator(c).resolve(TWO,new PlaybackTrace(),Set.of());
+                require(next.providerId.equals("qdy")&&next.quality.equals("320k"),"new track lost route");
+            }
+        });
+        for(String kind:List.of("404","410","success","clock","expired","late","dead","denied","rate","forbidden","auth","order","inconclusive","backup"))
+            run("deferred HTTP refresh: "+kind,()->revisit(kind,List.of("404","410","success","clock","order","backup").contains(kind)));
         System.out.println("Playback routing: "+(total-failures)+"/"+total);
         if(failures>0)throw new AssertionError("Failures: "+failures);
     }

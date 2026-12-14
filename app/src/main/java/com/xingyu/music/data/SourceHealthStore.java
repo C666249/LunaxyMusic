@@ -68,18 +68,31 @@ public final class SourceHealthStore {
 
     /** Historical/statistical failure. cooldownMs is only a short route breaker, never a ranking penalty. */
     public void routeFailure(String providerId, String platform, String quality, String reason, long cooldownMs) {
+        recordFailure(providerId, platform, quality, reason, cooldownMs, true);
+    }
+
+    /** A single unavailable catalog ID is observable, not a failure for every other song. */
+    void candidateMiss(String providerId, String platform, String quality, String reason) {
+        recordFailure(providerId, platform, quality, reason, 0L, false);
+    }
+
+    private void recordFailure(String providerId, String platform, String quality, String reason, long cooldownMs, boolean learn) {
         String k = routeKey(providerId, platform, quality);
         int fail = Math.min(500, prefs.getInt(k + ".fail", 0) + 1);
         long until = cooldownMs > 0 ? System.currentTimeMillis() + cooldownMs : 0L;
         long now = System.currentTimeMillis();
+        boolean seed = !learn && prefs.getLong(k + ".learnAt", 0L) <= 0L;
+        float previous = seed ? previewDecayedLearning(k, now) : 0f;
         SharedPreferences.Editor e = prefs.edit().putInt(k + ".fail", fail)
                 .putString(k + ".reason", reason == null ? "" : reason)
                 .putLong(k + ".lastFail", now)
                 .putString(providerId + ".lastReason", reason == null ? "" : reason)
                 .putLong(providerId + ".lastFail", now);
         if (cooldownMs > 0) e.putLong(k + ".cooldown", until);
+        // Otherwise legacy seeding would turn these diagnostic misses into a penalty.
+        if (seed) e.putFloat(k + ".learnScore", previous).putLong(k + ".learnAt", now);
         e.apply();
-        bumpLearning(k, -LEARNING_FAILURE_STEP, now);
+        if (learn) bumpLearning(k, -LEARNING_FAILURE_STEP, now);
     }
 
     /** Route-only breaker without adding another historical failure count. */

@@ -18,6 +18,7 @@ import com.xingyu.music.data.SearchRanker;
 import com.xingyu.music.data.ExactTrackMatcher;
 import com.xingyu.music.data.LxAudioProvider;
 import com.xingyu.music.data.PlaybackTrace;
+import com.xingyu.music.data.SourceHealthStore;
 import com.xingyu.music.data.ResolverProvider;
 import com.xingyu.music.data.PlaybackUrlStore;
 import com.xingyu.music.download.OfflineStore;
@@ -37,6 +38,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.lang.reflect.Field;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -87,7 +89,18 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 new OfflineStore(c).putLocalCopy(control,wav,"audio/wav");
                 if (!observe(control,12_000L)) throw new AssertionError("Generated audio did not reach READY and advance");
                 note("offline_control=PLAYING_AND_ADVANCING");
+                SourceHealthStore health = new SourceHealthStore(c);
+                if (health.totalOk("qdy") != 0 || health.totalFail("qdy") != 0)
+                    throw new AssertionError("a fresh disposable emulator is required for preflight");
                 verifyCachedLowRate(c,wav);
+                // Preflight also discovers the probe count. The artificial wy
+                // loopback must not train the subsequent real catalog search.
+                // Only this disposable debug emulator, never between real songs.
+                // The production learning reset explicitly preserves cooldowns.
+                health.resetLearning();
+                if (health.ok("qdy","wy","128k") != 0 || health.peekLearningScore("qdy","wy","128k") != 0f)
+                    throw new AssertionError("loopback inference leaked into real observations");
+                note("preflight_synthetic_learning=REMOVED_BEFORE_COHORT");
                 note("online_count="+SONGS.length);
             } else if(index == SONGS.length) {
                 verifyWebViewDeadline(c);
@@ -214,14 +227,20 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         runOnMainSync(() -> player.playQueue(List.of(song),0));
         long started=SystemClock.elapsedRealtime(), deadline = started+timeout, first = -1;
         JSONObject actual = null;
+        // The live app intentionally keeps only its last 36 lines. Snapshot
+        // that window here so the start of a failed search is not lost. No
+        // production retention or larger live ring buffer is required.
+        var sampled = new LinkedHashSet<String>();
         boolean result = false;
         while (SystemClock.elapsedRealtime()<deadline) {
             actual = main.agentPlaybackState();
             JSONObject active=actual.optJSONObject("song");
             if (active!=null && song.key().equals(active.optString("key"))
                     && song.title.equals(active.optString("title")) && song.artist.equals(active.optString("artist"))) {
+                String trace=player.diagnostics();
+                for (String line:trace.split("\n")) if (sampled.size()<300) sampled.add(line);
                 if(actual.has("error")){outcome="NOT_VERIFIED_ERROR";break;}
-                if(actual.optBoolean("playing") && player.diagnostics().contains("playback-ok")) {
+                if(actual.optBoolean("playing") && trace.contains("playback-ok")) {
                     long at=actual.optLong("position_ms");
                     if(first<0)first=at;
                     if(at-first>=900L){
@@ -233,7 +252,8 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             SystemClock.sleep(220);
         }
         note("PLAYBACK_STATE "+song.title+" elapsed_ms="+(SystemClock.elapsedRealtime()-started)+" "+clean(String.valueOf(actual)));
-        note("PLAYBACK_TRACE "+song.title+"\n"+clean(player.diagnostics()));
+        for (String line:player.diagnostics().split("\n")) sampled.add(line);
+        note("PLAYBACK_TRACE "+song.title+"\n"+clean(String.join("\n",sampled)));
         return result;
     }
     private File makeTone(Context c) throws Exception {
