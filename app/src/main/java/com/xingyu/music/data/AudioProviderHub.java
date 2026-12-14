@@ -451,6 +451,15 @@ public final class AudioProviderHub {
                 score += trackRoutes.platformAffinityBonus(song.key(), variant.source, quality, provider.id());
                 Long ready = recentReady.get(provider.id() + "|" + variant.source);
                 if (ready != null && now - ready >= 0L && now - ready <= RECENT_READY_WINDOW) score += 3_000;
+                else {
+                    // Process restart loses the in-memory READY preference. Reuse only
+                    // recent actual playback for this exact provider/platform/bitrate.
+                    // This just ranks candidates; the existing cooldown and decode gates still apply.
+                    long persisted = health.lastOkAt(provider.id(), variant.source, quality);
+                    long age = now - persisted;
+                    if (persisted > 0L && age >= 0L && age <= RECENT_READY_WINDOW)
+                        score += 1_200;
+                }
                 score += Math.round(health.learningScore(provider.id(), variant.source, quality) * 900f);
                 long latency = health.latency(provider.id(), variant.source, quality); if (latency > 0) score -= (int) Math.min(700, latency / 20L);
                 out.add(new RouteCell(provider, variant, score, pass));

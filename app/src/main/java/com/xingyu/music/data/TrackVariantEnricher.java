@@ -32,9 +32,8 @@ public final class TrackVariantEnricher {
 
     public Song enrichIfNeeded(Song song, PlaybackTrace trace) {
         if (song == null) return null;
-        Song current = store.enrich(song);
-        if (!store.shouldEnrich(current)) return current;
-        store.markEnrichAttempt(current);
+        Song current = ExactTrackMatcher.sanitizeVariants(store.enrich(song));
+        if (Thread.currentThread().isInterrupted() || !store.shouldEnrich(current)) return current;
         String query = query(current);
         List<CatalogJob> jobs = new ArrayList<>();
         if (current.variant("kw") == null) jobs.add(new CatalogJob("kw", () -> kuwo.search(query, CATALOG_PAGE_SIZE)));
@@ -44,6 +43,7 @@ public final class TrackVariantEnricher {
         if ("tx".equals(current.source) && current.variant("wy") == null)
             jobs.add(new CatalogJob("wy", () -> netease.search(query, CATALOG_PAGE_SIZE)));
         if (jobs.isEmpty()) return current;
+        store.markEnrichAttempt(current);
 
         try {
             List<Future<List<Song>>> futures = pool.invokeAll(jobs, 7, TimeUnit.SECONDS);

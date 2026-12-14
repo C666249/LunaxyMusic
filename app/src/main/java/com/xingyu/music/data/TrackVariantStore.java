@@ -50,7 +50,7 @@ public final class TrackVariantStore {
 
     public boolean shouldEnrich(Song song) {
         if (song == null) return false;
-        Song enriched = enrich(song);
+        Song enriched = ExactTrackMatcher.sanitizeVariants(enrich(song));
         boolean lacksKw = enriched.variant("kw") == null;
         boolean lacksKg = enriched.variant("kg") == null;
         boolean lacksWyForTx = "tx".equals(enriched.source) && enriched.variant("wy") == null;
