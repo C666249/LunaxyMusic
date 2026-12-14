@@ -98,6 +98,23 @@ public final class PlaybackService extends Service {
     private java.util.concurrent.Future<?> immersiveResolverTask;
     private ResolutionAttempt immersiveResolutionAttempt;
 
+    private java.util.concurrent.Future<?> normalResolverTask;
+    private ResolutionAttempt normalResolutionAttempt;
+
+    // Keep normal playback serial, with no immersive timeout. Once the user
+    // picks a different song, cancel BOTH the in-flight wait and any queued
+    // superseded work. A late response cannot train the new song's health.
+    private void cancelNormalResolution() {
+        if (normalResolutionAttempt != null) {
+            normalResolutionAttempt.cancel();
+            normalResolutionAttempt = null;
+        }
+        if (normalResolverTask != null) {
+            normalResolverTask.cancel(true);
+            normalResolverTask = null;
+        }
+    }
+
     private void cancelImmersiveResolution() {
         // Cancel the learning token before interrupting an uncooperative provider.
         // This serializes all health mutations with cancellation.
@@ -260,6 +277,7 @@ public final class PlaybackService extends Service {
             // Must cancel under the same health-write lock BEFORE stopping Media3 or
             // switching the queue: any late resolver response is now neutral.
             cancelImmersiveResolution();
+            cancelNormalResolution();
             if (queue.size() < 2 || ++immersiveTimeoutStreak >= Math.max(2, queue.size() * 2)) {
                 // No alternatives: invalidate even a late callback from the abandoned song.
                 requestGeneration++;
@@ -730,7 +748,12 @@ public final class PlaybackService extends Service {
             if (player != null && currentSong() != null) {
                 ensureForeground();
                 if(lastError!=null) { resetAttempts(); resolveCurrent(); }
-                else if (player.getPlaybackState() == Player.STATE_IDLE && currentResolution == null) resolveCurrent();
+                else if (player.getPlaybackState() == Player.STATE_IDLE && currentResolution == null) {
+                    // Media3 is IDLE while the resolver is still working. Resume
+                    // changes play intent; it must not restart the same request.
+                    if (!preparing || (normalResolutionAttempt == null && immersiveResolutionAttempt == null))
+                        resolveCurrent();
+                }
                 else player.play();
             }
         } catch (Exception e) { lastError = safeMessage(e); }
@@ -827,6 +850,7 @@ public final class PlaybackService extends Service {
         immersiveTrackEpoch++;
         clearImmersiveDeadline();
         cancelImmersiveResolution();
+        cancelNormalResolution();
         requestGeneration++;
         clearRestoredPosition();
         preparing = false;
@@ -870,10 +894,12 @@ public final class PlaybackService extends Service {
         currentOffline = false;
         PlaybackNetworkGate.setBusy(this, true, "解析在线播放线路");
         final long generation = ++requestGeneration;
-        // A new immersive route retry supersedes the previous route search too.
+        // Supersede only obsolete resolution work, never a playing track.
         cancelImmersiveResolution();
-        final ResolutionAttempt attempt = immersiveListening ? new ResolutionAttempt() : null;
-        if (attempt != null) immersiveResolutionAttempt = attempt;
+        cancelNormalResolution();
+        final ResolutionAttempt attempt = new ResolutionAttempt();
+        if (immersiveListening) immersiveResolutionAttempt = attempt;
+        else normalResolutionAttempt = attempt;
         final Set<String> excluded = new LinkedHashSet<>(failedRoutes);
         preparing = true;
         lastError = null;
@@ -885,15 +911,15 @@ public final class PlaybackService extends Service {
                 SourceCoordinator.Resolution r = sourceCoordinator.resolve(song, trace, excluded, attempt);
                 main.post(() -> {
                     if (generation != requestGeneration || song != currentSong()
-                            || (attempt != null && !attempt.isActive())) return;
+                            || !attempt.isActive()) return;
                     prepareResolved(r);
                 });
             } catch (Exception e) {
                 // Interrupted/abandoned tracks are neutral skips, not failed audio.
-                if (attempt != null && !attempt.isActive()) return;
+                if (!attempt.isActive()) return;
                 main.post(() -> {
                     if (generation != requestGeneration || song != currentSong()
-                            || (attempt != null && !attempt.isActive())) return;
+                            || !attempt.isActive()) return;
                     preparing = false;
                     lastError = friendlyResolveError(e);
                     trace.add("failed", lastError);
@@ -903,7 +929,7 @@ public final class PlaybackService extends Service {
             }
         };
         if (immersiveListening) immersiveResolverTask = immersiveResolverExecutor.submit(resolveTask);
-        else resolverExecutor.submit(resolveTask);
+        else normalResolverTask = resolverExecutor.submit(resolveTask);
     }
 
     private void prepareOffline(OfflineStore.Record local) {
@@ -1349,6 +1375,7 @@ public final class PlaybackService extends Service {
         requestGeneration++;
         clearImmersiveDeadline();
         cancelImmersiveResolution();
+        cancelNormalResolution();
         clearRestoredPosition();
         if (player != null) player.stop();
         queue.clear();
@@ -1394,6 +1421,7 @@ public final class PlaybackService extends Service {
         main.removeCallbacks(sleepTimerRunnable);
         clearImmersiveDeadline();
         cancelImmersiveResolution();
+        cancelNormalResolution();
         resolverExecutor.shutdownNow();
         immersiveResolverExecutor.shutdownNow();
         try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) { }

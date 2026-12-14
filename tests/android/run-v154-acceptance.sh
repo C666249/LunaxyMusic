@@ -91,6 +91,7 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     timeout 115 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
     grep -F 'webview_clock_control=DEFER_WARM_AND_IGNORE_LATE_RESULT' "$out/clock.log"
     grep -F 'http_policy_control=DENY_SCOPE_AND_PLAY_AUTHORIZED_ALTERNATE' "$out/clock.log"
+    grep -F 'switch_control=SKIP_QUEUED_AND_IGNORE_LATE_FAILURE' "$out/clock.log"
     grep -F 'INSTRUMENTATION_CODE: -1' "$out/clock.log"
     (( errors == 0 && passed == count )) || exit 1
     exit 0

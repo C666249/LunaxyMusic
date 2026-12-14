@@ -132,6 +132,99 @@ final class PlayerFailureHost {
         }
     }
 ''' + handlers + '\n}\n')
+    # Execute actual scheduling, cancellation, worker and generation checks.
+    # Main callbacks are queued and drained by this test, not by a real Looper.
+    switches=snippet('    private final ExecutorService resolverExecutor', '    private final android.os.Handler main')
+    switches+=snippet('    public void pause()', '    public void next()')
+    switches+=snippet('    private void resetAttempts()', '    // Local visualizer')
+    switches+=snippet('    private void resolveCurrent()', '    private void prepareOffline(')
+    put(d,'com/xingyu/music/data/SwitchHost.java','''package com.xingyu.music.data;
+import java.util.*;
+import java.util.concurrent.*;
+import com.xingyu.music.model.Song;
+import android.content.Context;
+import static com.xingyu.music.data.PlaybackRecoveryCases.require;
+final class SwitchHost {
+    static final class OfflineStore {
+        static class Record { boolean exists(){return false;} }
+        Record get(Song s){throw new AssertionError("no offline fixture");}
+    }
+    static class Player { static final int STATE_IDLE=1,STATE_READY=3; }
+    static class NoRenderer {
+        void stop(){} void resetVisuals(){} void pause(){} void play(){}
+        int getPlaybackState(){return Player.STATE_IDLE;}
+    }
+    static class PlaybackNetworkGate { static void setBusy(Object c,boolean b,String s){} }
+    static class Main {
+        final Queue<Runnable> results=new ConcurrentLinkedQueue<>();
+        void post(Runnable result){ results.add(result); }
+        void drain(){ while(!results.isEmpty())results.remove().run(); }
+    }
+    private final Context context=new Context();
+    private final SourceCoordinator sourceCoordinator=new SourceCoordinator(context);
+    private final Main main=new Main();
+    private final PlaybackTrace trace=new PlaybackTrace();
+    private final Set<String> failedRoutes=new HashSet<>();
+    private final NoRenderer player=new NoRenderer(),beatAudioProcessor=player;
+    private OfflineStore offlineStore;
+    private SourceCoordinator.Resolution currentResolution;
+    private boolean destroyed,playbackRequested,offlineBypassForCurrent,immersiveListening;
+    private boolean currentOffline,preparing,cacheRefreshUsed,routeProven;
+    private long requestGeneration,immersiveTrackEpoch,candidateStartedAt;
+    private String lastError;
+    private Song song;
+    private Song currentSong(){return song;}
+    private void cancelFailureSkip(){} private void clearImmersiveDeadline(){}
+    private void clearRestoredPosition(){} private void scheduleImmersiveDeadline(){}
+    private void holdTransitionWakeLock(){} private void notifyState(){}
+    private void updateNotification(boolean b){}
+    private String friendlyResolveError(Exception e){return e.toString();}
+    private void prepareOffline(OfflineStore.Record r){throw new AssertionError("offline");}
+    private void prepareResolved(SourceCoordinator.Resolution r){currentResolution=r;}
+    private void ensureForeground(){} private void updateMediaSession(){}
+    private void persistSessionState(boolean b){} private void releaseTransitionWakeLock(){}
+    private static String safeMessage(Exception e){return e.getMessage();}
+    private int consecutiveFailures;
+    private void choose(Song target){song=target;resetAttempts();resolveCurrent();}
+    void verify(String mode)throws Exception{
+        var entered=LxSourceRuntime.entered=new CountDownLatch(1);
+        var interrupted=LxSourceRuntime.interrupted=new CountDownLatch(1);
+        var release=LxSourceRuntime.release=new CountDownLatch(1);
+        var requested=LxSourceRuntime.requested=new CopyOnWriteArrayList<String>();
+        try {
+            LxSourceRuntime.mode="superseded-"+mode;
+            choose(PlaybackRecoveryCases.ONE);
+            require(entered.await(2,TimeUnit.SECONDS),"initial route not reached");
+            if(!mode.equals("block")){
+                pause();
+                if(mode.equals("resume"))resume();
+                release.countDown();
+                resolverExecutor.submit(()->{}).get(3,TimeUnit.SECONDS);
+                main.drain();
+                require(interrupted.getCount()==1 && requested.equals(List.of("1")),"active request reissued: "+requested);
+                require(currentResolution!=null && currentResolution.variant.sourceId.equals("1") && lastError==null,
+                        "live request was not prepared");
+                require(playbackRequested==mode.equals("resume"),"pause/resume intent lost");
+                return;
+            }
+            choose(PlaybackRecoveryCases.TWO);
+            choose(new Song("wy","3","最终目标","测试艺术家","","",200000L));
+            boolean stopped=interrupted.await(1200,TimeUnit.MILLISECONDS);
+            release.countDown();
+            resolverExecutor.submit(()->{}).get(3,TimeUnit.SECONDS); // barrier
+            main.drain();
+            require(stopped && requested.equals(List.of("1","3")),"obsolete route(s) ran: "+requested);
+            require(currentResolution!=null && currentResolution.variant.sourceId.equals("3") && lastError==null,
+                    "replacement lost");
+            require(!trace.text().contains("resolver-fail") && new SourceHealthStore(context).totalFail("qdy")==0,
+                    "late stale failure escaped to new song");
+        } finally {
+            release.countDown();
+            resolverExecutor.shutdownNow(); immersiveResolverExecutor.shutdownNow();
+            sourceCoordinator.destroy();
+        }
+    }
+''' + switches + '\n}\n')
     classes = ('AudioProvider AudioCandidate AudioUrlProbe ResolutionAttempt ResolverFailure '
                'ResolverProvider TrackRouteStore SourceCoordinator SourceHealthStore TrackVariantStore '
                'PlaybackUrlStore PlaybackTrace ExactTrackMatcher AudioProviderHub LxAudioProvider '

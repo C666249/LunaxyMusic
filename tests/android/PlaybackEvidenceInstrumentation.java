@@ -26,6 +26,10 @@ import com.xingyu.music.data.ResolverProvider;
 import com.xingyu.music.data.PlaybackUrlStore;
 import com.xingyu.music.download.OfflineStore;
 import com.xingyu.music.model.Song;
+import com.xingyu.music.model.SourceVariant;
+import com.xingyu.music.data.AudioProvider;
+import com.xingyu.music.data.AudioCandidate;
+import java.util.concurrent.CountDownLatch;
 import com.xingyu.music.playback.PlaybackService;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -249,10 +253,73 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                     throw new AssertionError("restricted route mishandled "+code);
             }
             note("http_policy_control=DENY_SCOPE_AND_PLAY_AUTHORIZED_ALTERNATE");
+            verifySuperseded(isolated,health,base,playable);
         } finally {
             runOnMainSync(()->{try{field.set(player,original);}catch(Exception e){throw new AssertionError(e);}});
             isolated.destroy();
         }
+    }
+
+    // Terminal, isolated check only; there are no external provider calls.
+    // The provider deliberately fails late after interruption. Exercise the
+    // production service's serial queue, cancellation fences and renderer.
+    @SuppressWarnings("unchecked")
+    private void verifySuperseded(SourceCoordinator isolated,SourceHealthStore health,
+                                   String base,AtomicInteger playable) throws Exception {
+        var entered=new CountDownLatch(1);
+        var interrupted=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        var ids=new java.util.concurrent.CopyOnWriteArrayList<String>();
+        Field hubField=SourceCoordinator.class.getDeclaredField("providerHub");
+        hubField.setAccessible(true);
+        Object hub=hubField.get(isolated);
+        Field providersField=hub.getClass().getDeclaredField("providers");
+        providersField.setAccessible(true);
+        List<AudioProvider> providers=(List<AudioProvider>)providersField.get(hub);
+        for(AudioProvider p:providers)p.destroy();
+        providers.clear();
+        providers.add(new AudioProvider(){
+            public String id(){return "switch-local";}
+            public String label(){return "QA controlled delay";}
+            public String type(){return "qa-controlled";}
+            public int basePriority(String platform){return 1;}
+            public boolean aggregate(){return false;}
+            public boolean supports(SourceVariant v,String q){return true;}
+            public AudioCandidate resolve(SourceVariant v,Song song,String q,PlaybackTrace tr)throws Exception{
+                ids.add(v.sourceId);
+                if("slow".equals(v.sourceId)){
+                    entered.countDown();
+                    try{release.await(8,TimeUnit.SECONDS);}
+                    catch(InterruptedException expected){
+                        interrupted.countDown();
+                        release.await(8,TimeUnit.SECONDS);
+                    }
+                    throw new Exception("stale switch control: network failure");
+                }
+                return new AudioCandidate(base+"/tone.wav",q,id(),label(),type(),id(),
+                        SourceHealthStore.routeKey(id(),v.source,q),v,1,1,"PROGRESSIVE","",0);
+            }
+            public void resetPinnedSource(){} public void recycle(){} public void destroy(){}
+        });
+        Song first=new Song("wy","slow","Old wait","QA synthetic","","",12000L);
+        Song queued=new Song("wy","skip","Old queue","QA synthetic","","",12000L);
+        Song last=new Song("wy","latest","Latest only","QA synthetic","","",12000L);
+        int before=playable.get();
+        try {
+            runOnMainSync(()->player.playQueue(List.of(first),0));
+            if(!entered.await(5,TimeUnit.SECONDS))throw new AssertionError("slow provider not reached");
+            runOnMainSync(()->{
+                player.playQueue(List.of(queued),0);
+                player.playQueue(List.of(last),0);
+            });
+            if(!interrupted.await(2,TimeUnit.SECONDS))throw new AssertionError("obsolete wait not interrupted");
+        } finally {release.countDown();}
+        boolean advanced=observeStarted(last,12_000L);
+        note("synthetic_switch="+ids+" local_audio_requests="+(playable.get()-before));
+        if(!advanced || !ids.equals(List.of("slow","latest")) || playable.get()<=before
+                || player.diagnostics().contains("stale switch") || health.totalFail("switch-local")!=0)
+            throw new AssertionError("stale route affected the new song");
+        note("switch_control=SKIP_QUEUED_AND_IGNORE_LATE_FAILURE");
     }
 
     private void probe(String title,String artist) throws Exception {
@@ -317,8 +384,11 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
     }
     private String outcome;
     private boolean observe(Song song,long timeout) throws Exception {
-        outcome="NOT_VERIFIED_TIMEOUT";
         runOnMainSync(() -> player.playQueue(List.of(song),0));
+        return observeStarted(song,timeout);
+    }
+    private boolean observeStarted(Song song,long timeout) throws Exception {
+        outcome="NOT_VERIFIED_TIMEOUT";
         long started=SystemClock.elapsedRealtime(), deadline = started+timeout, first = -1;
         JSONObject actual = null;
         // The live app intentionally keeps only its last 36 lines. Snapshot

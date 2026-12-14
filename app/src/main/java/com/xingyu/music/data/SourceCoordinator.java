@@ -52,7 +52,7 @@ public final class SourceCoordinator {
         return resolve(song, trace, excludedRoutes, null);
     }
 
-    /** Cancellation-aware path is used only by immersive playback attempts. */
+    /** Playback uses an active token; non-service callers can still share requests. */
     public Resolution resolve(Song song, PlaybackTrace trace, Set<String> excludedRoutes,
                               ResolutionAttempt attempt) throws Exception {
         if (attempt != null) attempt.requireActive();
@@ -143,7 +143,7 @@ public final class SourceCoordinator {
                                     Set<String> crossQualitySkips, PlaybackTrace trace,
                                     ResolutionAttempt attempt) throws Exception {
         if (attempt != null) {
-            // Never share an immersive worker with a different song generation. A
+            // Never share a cancellable worker with a different song generation. A
             // canceled worker may still be blocked in third-party network code.
             attempt.requireActive();
             AudioCandidate candidate = providerHub.resolveMatrix(song, quality, excluded, crossQualitySkips, trace, attempt);

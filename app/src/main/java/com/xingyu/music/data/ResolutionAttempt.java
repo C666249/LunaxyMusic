@@ -1,10 +1,10 @@
 package com.xingyu.music.data;
 
 /**
- * A single immersive song-resolution attempt. Explicit cancellation is a neutral SKIPPED
+ * A single service song-resolution attempt. Explicit cancellation is a neutral SKIPPED
  * outcome, never an unsuccessful probe. All persistent learning writes acquire the same
  * monitor as cancel(), so an obsolete worker cannot mutate health after cancellation.
- * Normal playback passes no token and retains its original exhaustive matrix behavior.
+ * The normal resolver remains serial; it is cancelled only if superseded or stopped.
  */
 public final class ResolutionAttempt {
     private boolean cancelled;
@@ -16,7 +16,7 @@ public final class ResolutionAttempt {
     }
 
     public synchronized void requireActive() throws InterruptedException {
-        if (!isActive()) throw new InterruptedException("Immersive resolution skipped by listener");
+        if (!isActive()) throw new InterruptedException("Song resolution superseded by listener");
     }
 
     public synchronized void recordIfActive(Runnable write) {

@@ -25,6 +25,8 @@ class LxSourceRuntime {
     static final List<String> calls=new ArrayList<>();
     static final List<String> variants=new ArrayList<>();
     static long fakeClock, retryWait;
+    static java.util.concurrent.CountDownLatch entered,interrupted,release;
+    static List<String> requested;
     static int constructed;
     static long initWait, songWait;
     static final List<String> checked=new ArrayList<>();
@@ -68,7 +70,62 @@ class LxSourceRuntime {
             songWait=waitMs;
             if(waitMs<25_000L)throw new java.util.concurrent.TimeoutException("stream wait");
         }
+        if(mode.startsWith("superseded-")){
+            requested.add(v.sourceId);
+            if(v.sourceId.equals("1") && requested.size()==1){
+                entered.countDown();
+                try{release.await(4,java.util.concurrent.TimeUnit.SECONDS);}
+                catch(InterruptedException ignored){
+                    interrupted.countDown();
+                    release.await(4,java.util.concurrent.TimeUnit.SECONDS);
+                }
+                if(mode.equals("superseded-block"))throw new Exception("UnknownHostException: stale request");
+            }
+        }
         int code=200;
+        if(mode.startsWith("slot-")){
+            if(!id.equals("qdy"))throw new Exception("音质不支持");
+            int n=Collections.frequency(variants,id+"|"+v.key()+"|"+q);
+            switch(v.sourceId){
+                case "anchor":
+                    if(n==1)code=mode.equals("slot-missing")?404:410;
+                    else {
+                        retryWait=waitMs;
+                        if(mode.equals("slot-slow"))throw new java.util.concurrent.TimeoutException("late refresh");
+                        code=mode.equals("slot-gone")?410:206;
+                    }
+                    break;
+                case "other":
+                    fakeClock=8_000_000_000L;
+                    if(mode.equals("slot-guard"))fakeClock=19_900_000_000L;
+                    code=mode.matches("slot-(401|403|429)")?Integer.parseInt(mode.substring(5)):404;
+                    break;
+                case "spare": code=mode.equals("slot-spare")?200:404; break;
+                case "second":
+                    if(mode.equals("slot-order")||mode.equals("slot-priority")){
+                        fakeClock=20_100_000_000L;
+                        throw new java.util.concurrent.TimeoutException("remaining wait");
+                    }
+                    code=206;break;
+                default: throw new AssertionError("unexpected variant: "+v.key());
+            }
+        }
+        if(mode.startsWith("residual-")){
+            if(!id.equals("qdy"))throw new AssertionError("unexpected provider");
+            if(v.source.equals("wy")){
+                if(q.equals("320k"))fakeClock=switch(mode){case "residual-full"->2_000_000_000L;case "residual-boundary"->5_000_000_000L;case "residual-near"->13_900_000_000L;default->18_700_000_000L;};
+                code=404;
+            } else if(q.equals("320k")){
+                if(mode.equals("residual-401"))code=401;
+                else if(mode.equals("residual-403"))code=403;
+                else if(mode.equals("residual-429"))code=429;
+                else {
+                    songWait=waitMs;
+                    if(!mode.equals("residual-early"))fakeClock+=waitMs*1_000_000L;
+                    throw new java.util.concurrent.TimeoutException("URL wait limit");
+                }
+            } else code=206;
+        }
         if(mode.startsWith("revisit-")){
             if(!id.equals("qdy"))throw new Exception("音质不支持");
             int n=Collections.frequency(variants,id+"|"+v.key()+"|"+q);
@@ -277,7 +334,74 @@ public final class PlaybackRecoveryCases {
         if(kind.equals("rate"))require(new SourceHealthStore(c).cooling("qdy","wy","320k"),"global cooldown lost");
     }
 
+    // Reproduce a route with a fresh successful playback, a 410 for the new
+    // song, then multiple distinct valid IDs on another platform. Only ordering
+    // and the budget change; all checks run on the production route scheduler.
+    static void refreshSlot(String kind) throws Exception {
+        Context c=new Context();
+        List<SourceVariant> variants=new ArrayList<>();
+        variants.add(exact("kw","anchor",ONE.artist,ONE.durationMs,true));
+        variants.add(exact("wy","other",ONE.artist,ONE.durationMs,true));
+        variants.add(exact("wy","second",ONE.artist,ONE.durationMs,true));
+        variants.add(exact("wy","third",ONE.artist,ONE.durationMs,true));
+        boolean three=List.of("order","spare").contains(kind);
+        if(three)variants.add(exact("kg","spare",ONE.artist,ONE.durationMs,true));
+        Song song=new Song(ONE.title,ONE.artist,"","",ONE.durationMs,variants);
+        new TrackRouteStore(c).markReady(song.key(),"kw","320k","qdy","QDY");
+        var health=new SourceHealthStore(c);
+        if(!kind.equals("cold"))health.playbackSuccess("qdy","kw","320k",600);
+        if(kind.equals("ancient")||kind.equals("future")){
+            long old=kind.equals("ancient")?1L:System.currentTimeMillis()+60*60*1000L;
+            c.getSharedPreferences("source_health_v8",0).edit().putLong("qdy|kw|320k.lastOk",old).apply();
+        }
+        Set<String> excluded=new HashSet<>();
+        for(String id:SOURCES) if(!id.equals("qdy"))
+            for(String cat:CATS)excluded.add(id+"|"+cat+"|320k");
+        LxSourceRuntime.mode="slot-"+kind;
+        var expected=new ArrayList<>(List.of("qdy|kw:anchor|320k","qdy|wy:other|320k"));
+        if(three)expected.add("qdy|kg:spare|320k");
+        if(List.of("order","priority","slow","gone").contains(kind))expected.add("qdy|kw:anchor|320k");
+        boolean blocked=List.of("401","403","429","guard").contains(kind);
+        if(List.of("cold","ancient","future","missing","slow","gone").contains(kind))expected.add("qdy|wy:second|320k");
+        AudioProviderHub hub=new AudioProviderHub(c,()->LxSourceRuntime.fakeClock);
+        try{
+            var candidate=hub.resolveMatrix(song,"320k",excluded,new HashSet<>(),new PlaybackTrace());
+            require(!blocked,"unverified or restricted candidate selected");
+            require(expected.get(expected.size()-1).equals("qdy|"+candidate.variant.key()+"|320k"),"incorrect native id");
+        }catch(ResolverFailure failure){require(blocked,"missed active record "+kind);}
+        require(expected.equals(LxSourceRuntime.variants),"expected "+expected+" got "+LxSourceRuntime.variants);
+        if(LxSourceRuntime.retryWait!=0)require(LxSourceRuntime.retryWait<=7000,"refresh consumed the whole budget");
+    }
+
+    static void residualWait(String kind) throws Exception {
+        Context c=new Context();
+        List<SourceVariant> variants=List.of(
+            exact("wy","first",ONE.artist,ONE.durationMs,true),exact("kw","other",ONE.artist,ONE.durationMs,true));
+        Song song=new Song(ONE.title,ONE.artist,"","",ONE.durationMs,variants);
+        Set<String> excluded=new HashSet<>();
+        for(String id:SOURCES)if(!id.equals("qdy"))for(String cat:CATS)for(String q:List.of("320k","128k"))
+            excluded.add(id+"|"+cat+"|"+q);
+        LxSourceRuntime.mode="residual-"+kind;
+        var carry=new HashSet<String>();
+        var hub=new AudioProviderHub(c,()->LxSourceRuntime.fakeClock);
+        var trace=new PlaybackTrace();
+        try{hub.resolveMatrix(song,"320k",excluded,carry,trace);throw new AssertionError("unexpected high candidate");}
+        catch(ResolverFailure denied){/* lower attempt independently audited */}
+        boolean retry=kind.equals("short")||kind.equals("near");
+        if(retry)require(LxSourceRuntime.songWait==(kind.equals("short")?1300L:6100L),"budget not applied");
+        if(kind.equals("full"))require(LxSourceRuntime.songWait==15_000L,"full wait missing");
+        try{
+            var candidate=hub.resolveMatrix(song,"128k",excluded,carry,trace);
+            require(retry && "kw".equals(candidate.variant.source),"retried blocked route");
+        }catch(ResolverFailure fail){require(!retry,"upper-tier deadline starved first chance at 128k");}
+        require(calls.contains("qdy|kw|128k")==retry,"wrong lower decision "+carry);
+    }
+
     public static void main(String[] args){
+        for(String mode: List.of("short","near","early","full","boundary","401","403","429"))
+            run("residual wait: "+mode,()->residualWait(mode));
+        for(String kind:List.of("block","pause","resume"))
+            run("normal selection / no stale work: "+kind,()->new SwitchHost().verify(kind));
         run("first valid bind, not READY until player confirms",()->{
             Context c=new Context();
             SourceCoordinator sc=new SourceCoordinator(c);
@@ -451,6 +575,8 @@ public final class PlaybackRecoveryCases {
         });
         for(String kind:List.of("404","410","success","clock","expired","late","dead","denied","rate","forbidden","auth","order","inconclusive","backup"))
             run("deferred HTTP refresh: "+kind,()->revisit(kind,List.of("404","410","success","clock","order","backup").contains(kind)));
+        for(String mode:List.of("priority","order","spare","cold","ancient","future","missing","slow","gone","guard","401","403","429"))
+            run("deferred refresh slot: "+mode,()->refreshSlot(mode));
         for(int code:List.of(401,403,429,404,410))for(boolean cached:List.of(true,false))
             run("production Media3 failure "+code+" cached="+cached,()->{
                 Context c=new Context();

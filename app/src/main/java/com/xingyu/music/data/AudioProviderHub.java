@@ -146,6 +146,7 @@ public final class AudioProviderHub {
 
             visited++; // Only cells that can actually interrogate a provider consume the cap.
             boolean requestingUrl = false;
+            boolean shortFinalSlot = false;
             long start = System.currentTimeMillis();
             try {
                 if (!provider.supportsPlatform(variant, Math.max(0L, remainingMs(matrixStartedAt)))) {
@@ -168,6 +169,9 @@ public final class AudioProviderHub {
                 requireActive(attempt);
                 attempted++;
                 requestingUrl = true;
+                // A near-deadline attempt shorter than even the direct route slot
+                // is not a full chance. Never infer this from an HTTP response.
+                shortFinalSlot = remaining < 7_000L;
                 triedByProvider.merge(provider.id(), 1, Integer::sum);
                 if (refreshing) trace.add("matrix-revisit", provider.label() + " × " + Song.providerLabel(variant.source)
                         + " / " + quality + " · 其他记录未命中，限一次重新取址");
@@ -208,11 +212,21 @@ public final class AudioProviderHub {
                         if (missing && firstTier && revisit == null && !denied.contains(provider.id())) {
                             // Reuse this exact, validated ID. Never rebuild the engine. If a
                             // different ID on the same service works first, this never runs.
-                            int after = index;
+                            int after = index, firstPassEnd = index;
                             for (int j = index + 1; j < cells.size(); j++) {
                                 RouteCell next = cells.get(j);
-                                if (next.provider == provider && next.variant.supports(quality)) after = j;
+                                if (next.provider != provider || !next.variant.supports(quality)) continue;
+                                after = j;
+                                if (next.pass == 0) firstPassEnd = j;
                             }
+                            // A recently verified route returning 410 may have a stale URL.
+                            // Still try each different catalog first; otherwise repeated IDs
+                            // in one catalog can consume the entire tier before this one
+                            // already-budgeted refresh. Never promote a 404 or old evidence.
+                            long age = System.currentTimeMillis() - health.lastOkAt(provider.id(), variant.source, quality);
+                            if (probe.statusCode == 410 && cell.pass == 0 && firstPassEnd > index
+                                    && age >= 0 && age <= RECENT_READY_WINDOW)
+                                after = firstPassEnd;
                             revisit = cell;
                             cells.add(after + 1, revisit);
                         }
@@ -241,8 +255,11 @@ public final class AudioProviderHub {
                     // A local waiting limit is not evidence of a provider outage. Do not
                     // persist a failure or cooldown. Retain real provider 403/429 handling.
                     deferred = true;
-                    deadBackends.add(provider.backendGroup());
-                    if (requestingUrl) crossQualitySkips.add(pp);
+                    // A discretionary refresh has a shorter timeout. It cannot
+                    // disqualify unrelated IDs that have not had their first turn.
+                    if (!refreshing) deadBackends.add(provider.backendGroup());
+                    boolean truncatedWait = shortFinalSlot && remainingMs(matrixStartedAt) <= 0L;
+                    if (requestingUrl && !refreshing && !truncatedWait) crossQualitySkips.add(pp);
                     else if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")) lowerQualityMayHelp = true;
                     trace.add("matrix-defer", provider.label() + (requestingUrl ? " · 取址等待上限 / " : " · 尚在启动 / ")
                             + (System.currentTimeMillis()-start) + "ms");
