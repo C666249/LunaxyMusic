@@ -111,7 +111,7 @@ public final class SourceCoordinator {
             PlaybackUrlStore.Entry stored = cache.get(variant.source, variant.sourceId, quality);
             if (!providerHub.mayUseReadyCache(stored, variant.source, quality)) continue;
             String route = SourceHealthStore.routeKey(stored.providerId, variant.source, quality);
-            if (excluded.contains(route)) { trace.add("cache-skip", "cached route already failed / " + route); continue; }
+            if (ResolutionAttempt.excluded(excluded, route, variant.sourceId)) { trace.add("cache-skip", "cached route already failed / " + route); continue; }
             if (!preferred.isEmpty() && !preferred.equals(variant.source + "|" + stored.providerId)) continue;
             trace.add("ready-cache", "hit " + Song.providerLabel(variant.source) + "/" + quality + " / "
                     + (stored.providerLabel.isEmpty() ? "历史 READY" : stored.providerLabel));
@@ -127,7 +127,7 @@ public final class SourceCoordinator {
             PlaybackUrlStore.Entry stored = cache.get(variant.source, variant.sourceId, quality);
             if (!providerHub.mayUseReadyCache(stored, variant.source, quality)) continue;
             String route = SourceHealthStore.routeKey(stored.providerId, variant.source, quality);
-            if (excluded.contains(route)) continue;
+            if (ResolutionAttempt.excluded(excluded, route, variant.sourceId)) continue;
             trace.add("ready-cache", "fallback hit " + Song.providerLabel(variant.source) + "/" + quality + " / " + stored.providerLabel);
             AudioCandidate candidate = new AudioCandidate(stored.url, quality,
                     stored.providerId.isEmpty() ? "cache" : stored.providerId,

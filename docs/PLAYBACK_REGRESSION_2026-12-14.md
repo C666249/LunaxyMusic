@@ -66,3 +66,30 @@ The earlier synthetic cache control played before online slot 1. Its in-process 
 [Second fixed ten, 49314193179](https://github.com/C666249/LunaxyMusic/actions/runs/49314193179), `6b423ae`: **4/10**, the same four verified recordings; stopped without expansion. All synthetic controls including fast switching passed. The first live QDY × 网易 128k score was again 1573 vs 1573 predicted by the preceding synthetic 258 ms READY. 大城小爱 returned HTTP 200 twice via 酷狗 but both candidates failed Media3 with ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED. 遇见 advanced and reached READY on 酷我 128k, but its actual player duration remained C.TIME_UNSET at the sampled instant; the UI's displayed 210,000 ms was not independent proof. It did **not** count.
 
 The next instrument waits up to five seconds inside the unchanged 82-second slot observation when native duration has not yet arrived. No replay or change to required proof. It still rejects a known mismatched duration immediately and never substitutes the catalog duration. A pending-only fixture is explicitly rejected by the independent host.
+
+## QA: distinguish playback proof from pending metadata; isolate dead IDs
+
+[Clean-start Android 16 run 49316911822](https://github.com/C666249/LunaxyMusic/actions/runs/49316911822), e82fcbf: **5/10, STOP**. No harness error. Same first ten keys as the previous two runs. The first live process confirmed empty health, route, URL and variant stores. All controls ran afterwards (offline PCM, WebView clock, loopback, scoped HTTP denials and stale selection); the first real QDY × 网易 128k score was 162 instead of 1573. Start conditions and upstream responses both differed. Do not attribute one additional success to a production change; this run changed only the harness.
+
+| Fixed slot | Original artist / title | Native Media3 proof or observed negative evidence |
+|---|---|---|
+| 1 | 周杰伦 · 我不配 | 酷我 320k · 288809 ms duration · +1114 ms |
+| 2 | 周杰伦 · 轨迹 | Not verified · 酷我 410, QQ 403 |
+| 3 | 周杰伦 · 稻香 | 酷我 320k · 223561 ms · +1031 ms |
+| 4 | 孙燕姿 · 遇见 | Decoding started on 酷我 128k, duration still C.TIME_UNSET after the observation wait. Not counted |
+| 5 | 孙燕姿 · 开始懂了 | 酷我 128k · 271557 ms · +1030 ms |
+| 6 | 王力宏 · 爱错 | 酷我 128k · 238886 ms · +986 ms |
+| 7 | 王力宏 · 大城小爱 | Not verified · 酷我 410 |
+| 8 | 陶喆 · 小镇姑娘 | 酷我 128k · 295666 ms · +1026 ms |
+| 9 | 陶喆 · 普通朋友 | Not verified · 酷我 410, 网易 404 |
+| 10 | 林俊杰 · 江南 | Not verified · 酷我 410, 网易 404, QQ 403 |
+
+All five surviving routes used QDY. A probe response describes that candidate at that moment, not the account, region or license status. These observations are neither full-song tests nor audio fingerprints.
+
+Next isolated candidate (not a release):
+
+- A READY callback for a normal-length track can arrive before its timeline. Do not mark that route proven, learn its success or cache its URL using the catalog duration. Keep listening, recheck on a real timeline update and apply exactly the same mismatch protection. The test's progress counter restarts on actual proof; pending-only traces remain failures.
+- In 49314193179, 大城小爱 received five 酷我 410s for one selected 酷我 ID over two qualities as two 酷狗 HTTP 200s failed decoding. Remember a 404/410 only for the same selection, provider, catalog, quality **and native ID** across renderer fallback. Do not persist it, spend a new retry on it, or suppress a different ID, lower tier or deliberate reselection. The bounded in-matrix refresh is unchanged. A declared media type is now logged as an allowlisted category only, not trusted as body/decoder proof.
+- Two coordinators sharing health state can race. A late READY or shorter error must not remove or shorten a live breaker. Scope and durations are unchanged; no altered provider, endpoint, permission, denial recovery, identity threshold or test cohort.
+- Deterministic JVM tests reproduced six handoff failures, seven overlapping cooldown failures and four duration failures before the individual fixes. After integration: 106/106 including positive controls and safe type reporting. The historical Stable lock is unchanged; the candidate lock also protects ResolutionAttempt. These tests use controlled inputs and do not establish an online pass rate.
+- Offline before push: all eight existing Stable regression commands, PlaybackRecoveryTest.py, 63 lock entries, host gate self-test, API 36 Gradle debug Java compilation and instrumentation D8 passed. Live threshold still required.

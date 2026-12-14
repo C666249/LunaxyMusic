@@ -127,7 +127,7 @@ public final class AudioProviderHub {
                 trace.add("matrix-skip", provider.label() + " × " + Song.providerLabel(variant.source) + " · 上一档已证明与码率无关");
                 continue;
             }
-            if (excluded.contains(route)) {
+            if (ResolutionAttempt.excluded(excluded, route, variant.sourceId)) {
                 if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")) lowerQualityMayHelp = true;
                 trace.add("route-skip", provider.label() + " × " + Song.providerLabel(variant.source) + " / " + quality + " · 本轮已失败");
                 continue;
@@ -194,6 +194,9 @@ public final class AudioProviderHub {
                             failure = new ResolverFailure(ResolverFailure.Kind.TRACK_UNAVAILABLE, failure.getMessage(), false);
                         trace.add("candidate-reject", provider.label() + " × " + Song.providerLabel(variant.source) + " / " + failure.getMessage());
                         boolean missing = probe.statusCode == 404 || probe.statusCode == 410;
+                        // Keep the local one-time refresh eligible. Only a later
+                        // renderer fallback needs this exact ID's miss evidence.
+                        if (missing && attempt != null) attempt.missing(route, variant.sourceId);
                         if (probe.statusCode == 401 || probe.statusCode == 403 || probe.statusCode == 429)
                             denied.add(provider.id());
                         final ResolverFailure confirmed = failure;
@@ -238,7 +241,9 @@ public final class AudioProviderHub {
                         trace.add("matrix-defer", provider.label() + " · 重取地址未及时通过核验");
                         continue;
                     }
-                    if (probe.checked) trace.add("candidate-probe", provider.label() + " × " + Song.providerLabel(variant.source) + " / HTTP " + probe.statusCode + " · 通过");
+                    if (probe.checked) trace.add("candidate-probe", provider.label() + " × " + Song.providerLabel(variant.source)
+                            + " / HTTP " + probe.statusCode + " · declared=" + declaredType(probe.contentType)
+                            + " · 待解码核验");
                 }
 
                 long latency = Math.max(1L, System.currentTimeMillis() - start);
@@ -411,6 +416,17 @@ public final class AudioProviderHub {
     }
 
     public void destroy() { for (AudioProvider p : providers) try { p.destroy(); } catch (Exception ignored) { } providers.clear(); recentReady.clear(); }
+
+    // A server can send a web error page with status 200. Only record a
+    // small, safe Content-Type category. It is not a body or decode check.
+    static String declaredType(String header) {
+        String t = header == null ? "" : header.split(";", 2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+        if (t.startsWith("audio/")) return "audio";
+        if (t.equals("text/html")) return "html";
+        if (t.equals("application/json")) return "json";
+        if (t.equals("application/octet-stream")) return "binary";
+        return t.isEmpty() ? "unknown" : "other";
+    }
 
     private List<RouteCell> rankedCells(Song song, String quality) {
         long now = System.currentTimeMillis();

@@ -83,6 +83,12 @@ class LxSourceRuntime {
             }
         }
         int code=200;
+        if(mode.startsWith("handoff-")) {
+            if(!id.equals("qdy"))throw new Exception("音质不支持");
+            if(v.sourceId.equals("missing") && q.equals("320k"))
+                code=mode.equals("handoff-404")?404:410;
+            else code=206;
+        }
         if(mode.startsWith("slot-")){
             if(!id.equals("qdy"))throw new Exception("音质不支持");
             int n=Collections.frequency(variants,id+"|"+v.key()+"|"+q);
@@ -397,7 +403,46 @@ public final class PlaybackRecoveryCases {
         require(calls.contains("qdy|kw|128k")==retry,"wrong lower decision "+carry);
     }
 
+    static void overlappingSignals(String kind) throws Exception {
+        Context c=new Context();
+        var h1=new SourceHealthStore(c);
+        var h2=new SourceHealthStore(c);
+        int tier=kind.charAt(0)-'0';
+        String route="qdy", platform="kw", quality="320k";
+        switch(tier){
+            case 1: h1.routeCooldown(route,platform,quality,"route",90_000L);break;
+            case 2: h1.platformFailure(route,platform,"HTTP 403",300_000L);break;
+            case 3: h1.globalFailure(route,"HTTP 429",1_200_000L);break;
+            default: throw new AssertionError("invalid case");
+        }
+        long before=h1.cooldownRemaining(route,platform,quality);
+        if(kind.endsWith("late")) h2.playbackSuccess(route,platform,quality,280L);
+        else if(tier==3) h2.globalFailure(route,"Network",8000L);
+        else if(tier==2) h2.platformFailure(route,platform,"Timeout",9000L);
+        else if(kind.endsWith("record")) h2.routeFailure(route,platform,quality,"Other",20000L);
+        else h2.routeCooldown(route,platform,quality,"shorter",8000L);
+        require(h1.cooldownRemaining(route,platform,quality)>=before-3000L,"weakened active block "+kind);
+        require(h2.cooling(route,platform,"128k")== (tier>=2),"wrong sibling quality");
+        require(h2.cooling(route,"wy","128k")== (tier==3),"wrong sibling platform");
+        require(!h2.cooling("flower",platform,quality),"unrelated provider blocked");
+        if(kind.endsWith("late"))require(h2.ok(route,platform,quality)==1,"real READY observation lost");
+    }
+
     public static void main(String[] args){
+        for(String value:List.of("late-full","late-short","superseded","zero","immediate-full","immediate-short"))
+            run("renderer duration: "+value,()->new ReadyProofHost().verify(value));
+        run("declared probe type is bounded and does not echo header values", ()->{
+            require(AudioProviderHub.declaredType("Audio/MP3; identifier=secret").equals("audio"),"audio");
+            require(AudioProviderHub.declaredType("text/html; charset=UTF-8").equals("html"),"html");
+            require(AudioProviderHub.declaredType("application/json").equals("json"),"json");
+            require(AudioProviderHub.declaredType("application/octet-stream").equals("binary"),"bytes");
+            require(AudioProviderHub.declaredType("x/secret").equals("other"),"leaked header");
+            require(AudioProviderHub.declaredType(null).equals("unknown"),"missing header");
+        });
+        for(String kind:List.of("1-late","2-late","3-late","1-short","1-record","2-short","3-short"))
+            run("active cooldown: "+kind,()->overlappingSignals(kind));
+        for(String kind:List.of("404","410","lower","cache","fallback","reset"))
+            run("selection handoff: "+kind,()->new SwitchHost().rendererHandoff(kind));
         for(String mode: List.of("short","near","early","full","boundary","401","403","429"))
             run("residual wait: "+mode,()->residualWait(mode));
         for(String kind:List.of("block","pause","resume"))

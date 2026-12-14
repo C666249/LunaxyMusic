@@ -75,7 +75,7 @@ public class Http {
     def snippet(start,end):
         a=service.index(start)
         return service[a:service.index(end,a)]
-    handlers=snippet('    private void handlePlayerFailure(', '    /**\n     * READY proves')
+    handlers=snippet('    private void handlePlayerFailure(', '    /** False means this candidate')
     handlers+=snippet('    private static long cooldownForHttp(', '    private void restorePlaybackSession(')
     put(d,'com/xingyu/music/data/PlayerFailureHost.java','''package com.xingyu.music.data;
 import java.util.*;
@@ -132,6 +132,55 @@ final class PlayerFailureHost {
         }
     }
 ''' + handlers + '\n}\n')
+    # Exercise the release handler under delayed timeline metadata.
+    proof=snippet('    private boolean inspectReady()', '    /**\n     * READY proves')
+    proof+=snippet('    private static boolean durationMatches(', '    private static long cooldownForHttp(')
+    put(d,'com/xingyu/music/data/ReadyProofHost.java','''package com.xingyu.music.data;
+import java.util.*;
+import static com.xingyu.music.data.PlaybackRecoveryCases.require;
+import com.xingyu.music.model.Song;
+import android.content.Context;
+final class ReadyProofHost {
+    static class C { static final long TIME_UNSET=-9223372036854775807L; }
+    static final class Renderer {
+        boolean paused; long duration;
+        long getDuration(){return duration;}
+        void pause(){paused=true;}
+    }
+    private final Renderer player=new Renderer();
+    private final Context context=new Context();
+    private final SourceCoordinator sourceCoordinator=new SourceCoordinator(context);
+    private final PlaybackTrace trace=new PlaybackTrace();
+    private SourceCoordinator.Resolution currentResolution;
+    private boolean routeProven;
+    private long candidateStartedAt=System.currentTimeMillis();
+    private Song currentSong(){return PlaybackRecoveryCases.ONE;}
+    private int rejected;
+    private void handlePlayerFailure(Throwable t){rejected++;currentResolution=null;}
+    void verify(String kind)throws Exception{
+        var h=new SourceHealthStore(context);
+        var urls=new PlaybackUrlStore(context);
+        try{
+            LxSourceRuntime.mode="ok";
+            currentResolution=sourceCoordinator.resolve(currentSong(),trace,Set.of());
+            require(currentResolution.providerId.equals("qdy") && currentResolution.quality.equals("320k"),"proof fixture setup");
+            if(!kind.startsWith("immediate")){
+                player.duration=kind.equals("zero")?0:C.TIME_UNSET;
+                inspectReady();
+                require(!routeProven && rejected==0 && !player.paused,"unknown duration treated as proof or failure");
+                require(h.ok("qdy","wy","320k")==0 && urls.get("wy","1","320k")==null,"unverified cache");
+                if(kind.equals("superseded"))currentResolution=null;
+            }
+            boolean mismatch=kind.endsWith("short");
+            player.duration=mismatch?30_000L:200_000L;
+            inspectReady();inspectReady();
+            boolean verified=!mismatch&&!kind.equals("superseded");
+            require(rejected==(mismatch?1:0)&&player.paused==mismatch,"stale or wrong preview accepted");
+            require(routeProven==verified && (urls.get("wy","1","320k")!=null)==verified,"cache promotion");
+            require(h.ok("qdy","wy","320k")== (verified?1:0),"duplicate or missing READY");
+        } finally {sourceCoordinator.destroy();}
+    }
+''' + proof + '\n}\n')
     # Execute actual scheduling, cancellation, worker and generation checks.
     # Main callbacks are queued and drained by this test, not by a real Looper.
     switches=snippet('    private final ExecutorService resolverExecutor', '    private final android.os.Handler main')
@@ -165,6 +214,7 @@ final class SwitchHost {
     private final Main main=new Main();
     private final PlaybackTrace trace=new PlaybackTrace();
     private final Set<String> failedRoutes=new HashSet<>();
+    private final Set<String> unavailableIds=new HashSet<>();
     private final NoRenderer player=new NoRenderer(),beatAudioProcessor=player;
     private OfflineStore offlineStore;
     private SourceCoordinator.Resolution currentResolution;
@@ -186,6 +236,50 @@ final class SwitchHost {
     private static String safeMessage(Exception e){return e.getMessage();}
     private int consecutiveFailures;
     private void choose(Song target){song=target;resetAttempts();resolveCurrent();}
+    private void drainSelection() throws Exception {
+        resolverExecutor.submit(()->{}).get(3,TimeUnit.SECONDS);
+        main.drain();
+        require(currentResolution!=null && lastError==null,"selection lost: "+lastError);
+    }
+    void rendererHandoff(String kind)throws Exception{
+        var anchor=PlaybackRecoveryCases.ONE;
+        var ids=new ArrayList<com.xingyu.music.model.SourceVariant>();
+        ids.add(PlaybackRecoveryCases.exact("wy","missing",anchor.artist,anchor.durationMs,true));
+        ids.add(PlaybackRecoveryCases.exact("kw","unsupported",anchor.artist,anchor.durationMs,true));
+        if(!kind.equals("lower"))
+            ids.add(PlaybackRecoveryCases.exact("wy","second",anchor.artist,anchor.durationMs,true));
+        Song track=new Song(anchor.title,anchor.artist,"","",anchor.durationMs,ids);
+        try{
+            LxSourceRuntime.mode="handoff-"+kind;
+            choose(track);
+            drainSelection();
+            require(currentResolution.variant.sourceId.equals("unsupported"),"fixture did not reach renderer");
+            // Media3 then rejects this other route. Simulate its normal route
+            // exclusion, not a user-initiated replay or a fresh selection.
+            failedRoutes.add(currentResolution.routeKey);
+            if(kind.equals("cache")||kind.equals("fallback")){
+                new PlaybackUrlStore(context).put("wy","missing","320k","https://qa.invalid/206","qdy","QDY");
+                new TrackRouteStore(context).markReady(track.key(),"wy","320k",kind.equals("cache")?"qdy":"juhe","fixture");
+            }
+            currentResolution=null;
+            resolveCurrent();
+            drainSelection();
+            String expected=kind.equals("lower")?"missing":"second";
+            String quality=kind.equals("lower")?"128k":"320k";
+            require(!currentResolution.fromCache && currentResolution.variant.sourceId.equals(expected)
+                    && currentResolution.quality.equals(quality),"wrong follow-up or stale cache");
+            String old="qdy|wy:missing|320k";
+            if(kind.equals("reset")){
+                LxSourceRuntime.mode="ok";
+                choose(track);drainSelection();
+                require(currentResolution.variant.sourceId.equals("missing")
+                        && Collections.frequency(LxSourceRuntime.variants,old)==2,"manual replay inherited old miss");
+            }else require(Collections.frequency(LxSourceRuntime.variants,old)==1,
+                    "replayed rejected native variant after renderer error "+LxSourceRuntime.variants);
+        }finally{
+            resolverExecutor.shutdownNow();immersiveResolverExecutor.shutdownNow();sourceCoordinator.destroy();
+        }
+    }
     void verify(String mode)throws Exception{
         var entered=LxSourceRuntime.entered=new CountDownLatch(1);
         var interrupted=LxSourceRuntime.interrupted=new CountDownLatch(1);

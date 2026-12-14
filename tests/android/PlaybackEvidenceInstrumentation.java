@@ -390,6 +390,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         outcome="NOT_VERIFIED_TIMEOUT";
         long started=SystemClock.elapsedRealtime(), deadline = started+timeout, first = -1;
         long durationDeadline = -1;
+        boolean firstWasProven = false;
         JSONObject actual = null;
         // The live app intentionally keeps only its last 36 lines. Snapshot
         // that window here so the start of a failed search is not lost. No
@@ -404,9 +405,15 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 String trace=player.diagnostics();
                 for (String line:trace.split("\n")) if (sampled.size()<300) sampled.add(line);
                 if(actual.has("error")){outcome="NOT_VERIFIED_ERROR";break;}
-                if(actual.optBoolean("playing") && trace.contains("playback-ok")) {
+                boolean proven=trace.contains("playback-ok");
+                boolean pending=trace.contains("route-pending");
+                if(actual.optBoolean("playing") && (proven || pending)) {
                     long at=actual.optLong("position_ms");
-                    if(first<0)first=at;
+                    if(first<0 || firstWasProven!=proven){
+                        // A timeline can arrive after decoding starts. Always
+                        // require a new full advance from the verified state.
+                        first=at;firstWasProven=proven;durationDeadline=-1;
+                    }
                     if(at-first>=900L){
                         if(index>=0 && index<SONGS.length) {
                             long duration=liveDuration(song);
@@ -414,7 +421,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                             // Some containers expose an unknown duration briefly.
                             // No restart or replay: allow at most five more seconds of the
                             // same observation, never beyond the original slot deadline.
-                            if(duration<=0 || (Math.abs(duration-song.durationMs)<=tolerance
+                            if(!proven || duration<=0 || (Math.abs(duration-song.durationMs)<=tolerance
                                     && actual.optLong("duration_ms",-1L)!=duration)) {
                                 long now=SystemClock.elapsedRealtime();
                                 if(durationDeadline<0) {
@@ -436,6 +443,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                             }
                             note("media3_live_ready duration_ms="+duration);
                         }
+                        if(!proven){outcome="NOT_VERIFIED_MEDIA3_DURATION";break;}
                         note("verified_progress "+song.title+" from_ms="+first+" to_ms="+at);
                         result=true;break;
                     }

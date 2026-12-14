@@ -141,6 +141,7 @@ public final class PlaybackService extends Service {
     private String lastError;
     private boolean preparing;
     private final Set<String> failedRoutes = new LinkedHashSet<>();
+    private final Set<String> unavailableIds = new LinkedHashSet<>();
     private boolean cacheRefreshUsed;
     private boolean routeProven;
     private long candidateStartedAt;
@@ -396,29 +397,7 @@ public final class PlaybackService extends Service {
                     releaseTransitionWakeLock();
                     lastError = null;
                     if (currentOffline) trace.add("playback-ok", "OFFLINE · app-private file · Media3 READY");
-                    if (!routeProven && currentResolution != null) {
-                        Song target = currentSong();
-                        long actualDuration = player == null ? C.TIME_UNSET : player.getDuration();
-                        if (!durationMatches(target, actualDuration)) {
-                            long expected = target == null ? 0L : target.durationMs;
-                            trace.add("candidate-mismatch", currentResolution.resolverLabel
-                                    + " / expected=" + expected + "ms / actual=" + actualDuration
-                                    + "ms · READY 但不是可靠的目标录音");
-                            if (player != null) player.pause();
-                            handlePlayerFailure(new IllegalStateException(
-                                    "候选音频时长与目标歌曲不匹配：expected=" + expected + "ms actual=" + actualDuration + "ms"));
-                            return;
-                        }
-                        long readyMs = Math.max(1, System.currentTimeMillis() - candidateStartedAt);
-                        sourceCoordinator.markPlaybackSuccess(currentResolution, readyMs);
-                        trace.add("playback-ok", currentResolution.resolverLabel + " / "
-                                + currentResolution.providerType + " / "
-                                + Song.providerLabel(currentResolution.variant.source) + "/" + currentResolution.quality
-                                + " / backend=" + currentResolution.backendGroup
-                                + " / confidence " + Math.round(currentResolution.matchConfidence * 100d) + "%"
-                                + " / Media3 READY / " + readyMs + "ms");
-                        routeProven = true;
-                    }
+                    if (!inspectReady()) return;
                     immersiveTimeoutStreak = 0;
                     clearImmersiveDeadline();
                     completeRestoredPositionIfReady();
@@ -431,6 +410,12 @@ public final class PlaybackService extends Service {
                 }
                 updateMediaSession();
                 notifyState();
+            }
+
+            @Override public void onTimelineChanged(androidx.media3.common.Timeline timeline, int reason) {
+                if (!destroyed && !routeProven && currentResolution != null && player != null
+                        && player.getPlaybackState() == Player.STATE_READY && player.getDuration() > 0L)
+                    inspectReady();
             }
 
             @Override public void onIsPlayingChanged(boolean isPlaying) {
@@ -855,6 +840,7 @@ public final class PlaybackService extends Service {
         clearRestoredPosition();
         preparing = false;
         failedRoutes.clear();
+        unavailableIds.clear();
         cacheRefreshUsed = false;
         routeProven = false;
         candidateStartedAt = 0L;
@@ -901,6 +887,7 @@ public final class PlaybackService extends Service {
         if (immersiveListening) immersiveResolutionAttempt = attempt;
         else normalResolutionAttempt = attempt;
         final Set<String> excluded = new LinkedHashSet<>(failedRoutes);
+        excluded.addAll(unavailableIds);
         preparing = true;
         lastError = null;
         trace.add("resolve", "route matrix / excluded=" + excluded.size());
@@ -912,6 +899,7 @@ public final class PlaybackService extends Service {
                 main.post(() -> {
                     if (generation != requestGeneration || song != currentSong()
                             || !attempt.isActive()) return;
+                    attempt.carryMissingTo(unavailableIds);
                     prepareResolved(r);
                 });
             } catch (Exception e) {
@@ -1062,6 +1050,41 @@ public final class PlaybackService extends Service {
         notifyState();
     }
 
+
+    /** False means this candidate was rejected and fallback already started. */
+    private boolean inspectReady() {
+        if (!routeProven && currentResolution != null) {
+            Song target = currentSong();
+            long actualDuration = player == null ? C.TIME_UNSET : player.getDuration();
+            // READY can precede a usable timeline. Let decoding and listening
+            // continue, but never promote a catalog fallback as independent
+            // duration evidence. A later timeline callback can finish this.
+            if (target != null && target.durationMs >= 60_000L && actualDuration <= 0L) {
+                trace.add("route-pending", "Media3 READY · 等待播放器返回实际时长，暂不写入缓存");
+                return true;
+            }
+            if (!durationMatches(target, actualDuration)) {
+                long expected = target == null ? 0L : target.durationMs;
+                trace.add("candidate-mismatch", currentResolution.resolverLabel
+                        + " / expected=" + expected + "ms / actual=" + actualDuration
+                        + "ms · READY 但不是可靠的目标录音");
+                if (player != null) player.pause();
+                handlePlayerFailure(new IllegalStateException(
+                        "候选音频时长与目标歌曲不匹配：expected=" + expected + "ms actual=" + actualDuration + "ms"));
+                return false;
+            }
+            long readyMs = Math.max(1, System.currentTimeMillis() - candidateStartedAt);
+            sourceCoordinator.markPlaybackSuccess(currentResolution, readyMs);
+            trace.add("playback-ok", currentResolution.resolverLabel + " / "
+                    + currentResolution.providerType + " / "
+                    + Song.providerLabel(currentResolution.variant.source) + "/" + currentResolution.quality
+                    + " / backend=" + currentResolution.backendGroup
+                    + " / confidence " + Math.round(currentResolution.matchConfidence * 100d) + "%"
+                    + " / Media3 READY / " + readyMs + "ms");
+            routeProven = true;
+        }
+        return true;
+    }
 
     /**
      * READY proves the URL is decodable, not that it is the requested recording.
