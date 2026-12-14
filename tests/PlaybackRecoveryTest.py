@@ -345,7 +345,7 @@ final class SwitchHost {
     }
 ''' + switches + '\n}\n')
     classes = ('AudioProvider AudioCandidate AudioUrlProbe ResolutionAttempt ResolverFailure '
-               'ResolverProvider TrackRouteStore SourceCoordinator SourceHealthStore TrackVariantStore '
+               'ResolverProvider TrackRouteStore SourceCoordinator SourceHealthStore TrackVariantStore TrackVariantEnricher '
                'PlaybackUrlStore PlaybackTrace ExactTrackMatcher AudioProviderHub LxAudioProvider '
                'SourceScriptStore').split()
     sources = [MUSIC/'data'/(n+'.java') for n in classes]

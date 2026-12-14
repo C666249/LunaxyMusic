@@ -352,7 +352,12 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             Song target=ExactTrackMatcher.sanitizeVariants(candidate);
             note("catalog_selected "+query+" sources="+target.sourceLabel()+" duration_ms="+target.durationMs);
             note("online_slot="+(index+1)+" target_key="+target.key());
-            boolean played=observe(target,82_000L);
+            // Both the search result row and agentPlaySong delegate to the same
+            // MainActivity.playPickedSong handler. This exercises the app entry
+            // into PlaybackService rather than a synthetic direct player call.
+            note("playback_entry=MainActivity.agentPlaySong_to_playPickedSong");
+            runOnMainSync(() -> main.agentPlaySong(target));
+            boolean played=observeStarted(target,82_000L);
             note("online_result "+query+" "+(played?"PLAYING_AND_ADVANCING":outcome));
             return;
         }

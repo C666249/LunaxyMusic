@@ -49,7 +49,7 @@
   "app/src/main/java/com/xingyu/music/data/SourceScriptStore.java": "a689a1fa9ff741a3589d4b1dd7da409f3341fe5a998a9572ca84089807aa5149",
   "app/src/main/java/com/xingyu/music/data/TasteProfileEngine.java": "3122802201cb40a51dc38f8e9058aaf8a210b4ec1580bc0d27c2838c77d463ee",
   "app/src/main/java/com/xingyu/music/data/TrackRouteStore.java": "da277007fafcad5b5bba280338d4b186d4626d51f1a450ad6667300301bc00fd",
-  "app/src/main/java/com/xingyu/music/data/TrackVariantEnricher.java": "21a01b2158383768296bcd0aa52f5a27d4f309733b9db665311544b711eabf0a",
+  "app/src/main/java/com/xingyu/music/data/TrackVariantEnricher.java": "d7e7e42ca34182e044c5dc9d01d8d8b4f6633bfd6cf52b2929383459ba93f87b",
   "app/src/main/java/com/xingyu/music/data/TrackVariantStore.java": "f693e72a5e55c2221808951e7776720604ec6eeee837f0d707feb91be4978858",
   "app/src/main/java/com/xingyu/music/data/V14PlaybackStateMigration.java": "9cbde513ff5aefd43987ef155a0e056b3778559974d53236daa9d6802c88e4a1",
   "app/src/main/java/com/xingyu/music/data/WeatherMoodProvider.java": "1817cc017bcd327beef9ed8584fc1b14c9a5056421fcbc970efe36e373be74e3",

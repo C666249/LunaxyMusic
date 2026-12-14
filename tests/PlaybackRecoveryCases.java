@@ -9,12 +9,23 @@ import java.util.*;
 
 /** Only the LX engine, transport, directory search and Android storage are substitutes.
  * All routing, status classification, quality fallback, pin & cache reads are production. */
-class TrackVariantEnricher {
-    static int searches;
-    TrackVariantEnricher(TrackVariantStore store){}
-    Song enrichIfNeeded(Song s,PlaybackTrace tr){searches++;return s;}
-    void destroy(){}
+// Simulated catalog transport only: production enrichment, matching and storage.
+class CatalogFixture {
+    static final List<String> seen=Collections.synchronizedList(new ArrayList<>());
+    static String active;
+    static String response;
+    static List<Song> hits;
+    static List<Song> search(String service,String query,int limit) throws java.io.IOException {
+        seen.add(service+":"+limit);
+        if(!service.equals(active)) return List.of();
+        if(response.equals("denial")) throw new java.io.IOException("HTTP 403 private-url-test-marker");
+        if(!"测试音轨 测试艺术家".equals(query)) throw new IllegalArgumentException("query drift");
+        return hits.subList(0, Math.min(limit,hits.size()));
+    }
 }
+class KuwoMusicApi {List<Song> search(String q,int n) throws java.io.IOException {return CatalogFixture.search("kw",q,n);}}
+class KugouMusicApi {List<Song> search(String q,int n) throws java.io.IOException {return CatalogFixture.search("kg",q,n);}}
+class NeteaseApi {List<Song> search(String q,int n) throws java.io.IOException {return CatalogFixture.search("wy",q,n);}}
 
 class ResolverHttpDiagnostics {
     static int huibqHttpCodeSince(long ts){return 0;}
@@ -229,7 +240,7 @@ public final class PlaybackRecoveryCases {
         LxSourceRuntime.fakeClock=LxSourceRuntime.retryWait=0;
         LxSourceRuntime.variants.clear();
         LxSourceRuntime.initWait=LxSourceRuntime.songWait=0;
-        TrackVariantEnricher.searches=0;
+        CatalogFixture.seen.clear();CatalogFixture.active=CatalogFixture.response="";CatalogFixture.hits=List.of();
         calls.clear();
         try {test.run();System.out.println("PASS "+title);}
         catch(Throwable e){failures++;System.out.println("FAIL "+title+" : "+e+" calls="+calls);}
@@ -263,7 +274,7 @@ public final class PlaybackRecoveryCases {
         SourceCoordinator sc=new SourceCoordinator(c);
         var r=sc.resolve(song,new PlaybackTrace(),Set.of());
         require(r.fromCache&&r.quality.equals("128k"),"proof-backed 128k not selected");
-        require(calls.isEmpty()&&TrackVariantEnricher.searches==0,"network before proven cache");
+        require(calls.isEmpty()&&CatalogFixture.seen.isEmpty(),"network before proven cache");
     }
     static void noRetiredPin() throws Exception {
         Context c=new Context();
@@ -309,6 +320,60 @@ public final class PlaybackRecoveryCases {
     static SourceVariant exact(String source,String id,String artist,long duration,boolean hq) throws Exception {
         var raw = new org.json.JSONObject().put("name","测试音轨").put("artist",artist).put("durationMs",duration);
         return new SourceVariant(source,id,true,hq,raw);
+    }
+
+    static SourceCoordinator.Resolution resolveImported(Context c,Song s) throws Exception {
+        SourceCoordinator sc = new SourceCoordinator(c);
+        try {return sc.resolve(s,new PlaybackTrace(),Set.of());} finally {sc.destroy();}
+    }
+
+    static Song hit(String source,String id,long delta,String rawArtist) throws Exception {
+        long ms=ONE.durationMs+delta;
+        return new Song(ONE.title,ONE.artist,"","",ms,List.of(exact(source,id,rawArtist,ms,true)));
+    }
+
+    static void catalogDiscovery(String source,String mode) throws Exception {
+        Song anchor = new Song("tx","origin",ONE.title,ONE.artist,"","",ONE.durationMs);
+        Context c=new Context();
+        TrackVariantStore store=new TrackVariantStore(c);
+        TrackVariantEnricher enricher=new TrackVariantEnricher(store);
+        try{
+            List<Song> found=new ArrayList<>();
+            if(mode.equals("deep"))for(int i=0;i<16;i++)found.add(hit(source,"long"+i,30_000L,ONE.artist));
+            if(mode.equals("raw"))found.add(hit(source,"wrong",0,"other artist"));
+            if(mode.equals("rank"))found.add(hit(source,"far",11_000L,ONE.artist));
+            if(mode.equals("foreign"))found.add(hit(source.equals("wy")?"kw":"wy","foreign",0,ONE.artist));
+            if(mode.equals("pair"))found.add(hit(source,"A",0,ONE.artist));
+            if(!mode.equals("empty")){
+                found.add(hit(source,"A",0,ONE.artist));
+                if(mode.equals("pair") || mode.equals("rank")){
+                    found.add(hit(source,"B",3_000L,ONE.artist));
+                    found.add(hit(source,"C",3_000L,ONE.artist));
+                }
+            }
+            if(mode.equals("borderline"))found.add(hit(source,"low-confidence-backup",11_000L,ONE.artist));
+            if(mode.equals("version")){
+                var variant=new SourceVariant(source,"not-studio",true,true,
+                        new org.json.JSONObject().put("name",ONE.title+" Live").put("artist",ONE.artist).put("durationMs",ONE.durationMs));
+                found.add(0,new Song(ONE.title+" Live",ONE.artist,"","",ONE.durationMs,List.of(variant)));
+            }
+            CatalogFixture.active=source;CatalogFixture.response=mode;CatalogFixture.hits=found;
+            PlaybackTrace trace = new PlaybackTrace();
+            Song out=ExactTrackMatcher.sanitizeVariants(enricher.enrichIfNeeded(anchor,trace));
+            List<String> keys=new ArrayList<>();
+            for(SourceVariant v:out.variants())keys.add(v.key());
+            List<String> expected=new ArrayList<>(List.of("tx:origin"));
+            if(!mode.equals("empty") && !mode.equals("denial"))expected.add(source+":A");
+            if(mode.equals("pair") || mode.equals("rank"))expected.add(source+":B");
+            require(expected.equals(keys),"unsafe or missing native IDs "+keys);
+            require(anchor.key().equals(out.key()),"anchor changed");
+            require(CatalogFixture.seen.size()==3&&new HashSet<>(CatalogFixture.seen).size()==3,"duplicate metadata request");
+            require(CatalogFixture.seen.stream().allMatch(v->Integer.parseInt(v.split(":")[1])<=20),"metadata scan exceeded app page size");
+            if(mode.equals("denial"))require(trace.text().contains("目录查询失败")
+                    && !trace.text().contains("private-url-test-marker"),"metadata denial trace unsafe");
+            require(!store.shouldEnrich(anchor),"ignored eight-hour sidecar gate");
+            require(ExactTrackMatcher.sanitizeVariants(store.enrich(anchor)).variants().size()==expected.size(),"identity persistence");
+        }finally{enricher.destroy();}
     }
 
     static void explore(String mode,boolean lowerFirst)throws Exception {
@@ -494,6 +559,10 @@ public final class PlaybackRecoveryCases {
     }
 
     public static void main(String[] args){
+        for(String service:List.of("wy","kg","kw"))
+            for(String mode:List.of("deep","raw","pair","rank","foreign","empty","borderline","version","denial"))
+                run("catalog "+service+" "+mode,()->catalogDiscovery(service,mode));
+
         for(String value:List.of("404","410","probe401","probe403","probe429","mixed","stack","blocked"))
             run("honest song failure: "+value,()->new SwitchHost().verifiedFailures(value));
         for(String kind:List.of("sibling","fresh","retry","401","403","429","excluded","wrong","thin"))
@@ -611,7 +680,7 @@ public final class PlaybackRecoveryCases {
         run("already initialized LX outranks cold default on a new track",()->{
             LxSourceRuntime.mode="warm";
             Song s=new Song("tx","3","测试","歌手","","",120000);
-            var r=new SourceCoordinator(new Context()).resolve(s,new PlaybackTrace(),Set.of());
+            var r=resolveImported(new Context(),s);
             require("qdy".equals(r.providerId)&&LxSourceRuntime.checked.equals(List.of("qdy")),
                     "waiting on a cold script ahead of initialized route");
         });
@@ -620,7 +689,7 @@ public final class PlaybackRecoveryCases {
             Context c=new Context();
             Song s=new Song("tx","3","测试","歌手","","",120000);
             new TrackRouteStore(c).markReady(s.key(),"tx","320k","juhe","Juhe");
-            var r=new SourceCoordinator(c).resolve(s,new PlaybackTrace(),Set.of());
+            var r=resolveImported(c,s);
             require(r.providerId.equals("juhe"),"lost actual READY affinity");
         });
         run("bounded startup defers the pending script without a global outage",()->{
@@ -628,7 +697,7 @@ public final class PlaybackRecoveryCases {
             Context c=new Context();
             Song s=new Song("tx","3","测试","歌手","","",120000);
             new TrackRouteStore(c).markReady(s.key(),"tx","320k","juhe","Juhe");
-            var r=new SourceCoordinator(c).resolve(s,new PlaybackTrace(),Set.of());
+            var r=resolveImported(c,s);
             require(LxSourceRuntime.initWait>0&&LxSourceRuntime.initWait<=4_000L,"unbounded initialization");
             require(r.providerId.equals("qdy")&&calls.size()==1,"no progress after slow initialization");
             var health=new SourceHealthStore(c);

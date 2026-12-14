@@ -116,3 +116,32 @@ Next QA candidate, not a release:
 - In run 49316911822 江南 spent most of the tier retrying the same 酷我 ID after 410, leaving less than a second for another exact ID on that platform. Keep the distinct-platform first pass. Before the existing bounded 410 refresh of a recently verified route, allow one unseen exact ID on that platform to have its first chance. No increase to retries or time budget. No change to 404 or denial policy.
 - In 49319536418 the terminal errors for 轨迹 and 大城小爱 hid the earlier actual HTTP statuses. Carry only observed 401/403/404/410/429 from typed rejected probes within this one active selection. Don't expose URLs or infer licensing, location, account status or a successful switch. Do not mistake a 429 substring inside an ID for a rate-limit response.
 - JVM behavioral checks: five failures reproduced for variant ordering and eight for terminal evidence before their respective fixes; 123/123 integrated checks now pass. All eight existing Stable regression commands, 63 candidate lock entries, host gate and stage self-tests, API 36 Gradle debug Java compilation, and instrumentation D8 passed locally. None count as online evidence. These changes cannot create missing catalog entries or guarantee remote server availability.
+
+## Fixed gate 5: [49321689018](https://github.com/C666249/LunaxyMusic/actions/runs/49321689018) · 3911472
+
+Isolated Android 16 cold start, same ten recordings with no replacement/cached or fixture successes: 7/10; first gate failed, remaining slots did not start, no instrumentation errors, and independent WebView/Media3/HTTP/selection controls passed. The previous 8/10 was not stable across this repeat.
+
+| # | Artist · title | Online source · native duration · observed progress |
+| --- | --- | --- |
+| 1 | 周杰伦 · 我不配 | 全豆要 QDY 酷我/320k · 288809 ms · +1087 ms |
+| 2 | 周杰伦 · 轨迹 | Not verified · 酷我 410, QQ 403 |
+| 3 | 周杰伦 · 稻香 | Not verified · 酷我 410 |
+| 4 | 孙燕姿 · 遇见 | 全豆要 QDY 网易/320k · 209789 ms · +1078 ms |
+| 5 | 孙燕姿 · 开始懂了 | 全豆要 QDY 网易/320k · 271542 ms · +1058 ms |
+| 6 | 王力宏 · 爱错 | 全豆要 QDY 酷我/128k · 238886 ms · +1190 ms |
+| 7 | 王力宏 · 大城小爱 | Not verified · 酷我 410 |
+| 8 | 陶喆 · 小镇姑娘 | 全豆要 QDY 网易/320k · 295706 ms · +1111 ms |
+| 9 | 陶喆 · 普通朋友 | 全豆要 QDY 网易/320k · 255164 ms · +1161 ms |
+| 10 | 林俊杰 · 江南 | 全豆要 QDY 网易/320k · 267990 ms · +1024 ms |
+
+Five successes came through QDY × 网易 320k and two through QDY × 酷我. 稻香 had previously reached native READY on 酷我 320k and advanced; this time that route returned 410 at both tiers and the same selected track was not verifiably playable. This is evidence of changing external results, not evidence for a track-specific code change. Two consistently failing recordings still lack exact 网易 metadata in the first ten search results recorded by the Android test; the official references for the exact target titles and album versions are [Apple Music: 轨迹 (5:26)](https://music.apple.com/cn/playlist/2025-%E5%B9%B4%E5%BA%A6%E6%9C%80%E7%83%AD%E6%AD%8C%E6%9B%B2-%E4%B8%AD%E5%9B%BD%E5%A4%A7%E9%99%86/pl.134996c706dd4dddaea911a68b10241a) and [Apple Music: 大城小爱 (3:44)](https://music.apple.com/cn/playlist/%E6%BC%94%E5%87%BA%E6%9B%B2%E7%9B%AE%E5%8D%95-%E7%8E%8B%E5%8A%9B%E5%AE%8F-%E6%9C%80%E5%A5%BD%E7%9A%84%E5%9C%B0%E6%96%B9-%E5%B7%A1%E6%BC%94/pl.e5b17bee764d4956a23ed7b74ae7d1e9). These are independent metadata references, **not** playback sources added to the app.
+
+## Dot-only hypothesis: keep exact catalog candidates for the matrix
+
+In the old TrackVariantEnricher, the first page was capped at 12, the method chose exactly one normalized best-scoring song, and only later trusted/sanitized its native ID. In controlled testing that loses a match at position 17, picks a row whose raw supplier identity disagrees with displayed metadata, drops the second verified native ID or merges an ID from the wrong catalog. This does not establish that any fixed live failure necessarily has these causes.
+
+- Preserve exactly the existing provider list, one request per already eligible missing catalog, two workers, seven seconds total, existing cooldown/cache, and no new retries. Read one 20-record page (same requested page size as ordinary app search); require both canonical and raw per-catalog evidence before ranking. Keep at most two distinct matching IDs on an eligible catalog with strictly stronger evidence for the backup. Prior fairness still gives distinct catalogs their chance before a same-ID 410 revisit. No song names, bands or aliases added to production matching. Does not infer authorization from catalog entries or HTTP 200.
+- Export the separate facts (catalog count and metadata matches, timed-out enrichment, chosen backend, Media3 decoder codes and HTTP status) in the test result without URIs, URL queries, audio, or credentials. Only observed exact-track native playback still qualifies. Preserve the same locked cohort and cumulative 9/10 → 14/15 → 18/20 gates.
+- Offline replay: 18 of 27 new adversarial catalog cases reproduced wrong selection or missing safe diagnostic before the production change with matching/socket-side substitutes; 150/150 integrated cases afterward, including missing, raw artist mismatch, duplicate, second-ID limit, version/length mismatch, genuine simulated denial, cache-first and privacy controls. The local Android Gradle API 36 and instrumentation D8 compilation passed. No real model/handset claims; no Stable modification.
+
+- Live Android trigger now goes through the actual MainActivity single-song entry (agentPlaySong and a search result tap share playPickedSong, then PlaybackService.insertAndPlay). The test still ranks real app catalog responses and observes real Media3; this is not a scripted visual tap/search-form UI test. Prior snapshots used direct PlaybackService.playQueue with a one-track list; label this difference when comparing timing or route choices. Offline fixtures are unchanged and still run only after online scoring.

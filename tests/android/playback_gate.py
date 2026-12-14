@@ -25,6 +25,28 @@ def one(pattern, trace):
     return matches[0]
 
 
+def diagnostic_catalog(trace, name):
+    # Only structured counts for each known catalog, produced by instrumenting
+    # actual app clients. A match is metadata, never authorization or playback.
+    selected = re.escape(name)
+    return {
+        source: {'returned': int(total), 'exact_name_artist': int(exact)}
+        for source, total, exact in re.findall(
+            r'^catalog (tx|wy|kw|kg) ' + selected + r' results=(\d+) exact=(\d+)$', trace, re.M)
+    }
+
+
+def diagnostic_enrichment(trace):
+    scans = {}
+    for source, total, added in re.findall(
+            r'^[\d:.]+ +identity-scan +(tx|wy|kw|kg) · 查到=(\d+) · 新增匹配录音ID=(\d+)$', trace, re.M):
+        scans[source] = {'returned': int(total), 'exact_id_added': int(added)}
+    for source, reason in re.findall(
+            r'^[\d:.]+ +identity-scan +(tx|wy|kw|kg) · (查询未在预算内完成|目录查询失败)$', trace, re.M):
+        scans[source] = {'status': 'deferred' if reason == '查询未在预算内完成' else 'catalog_error'}
+    return scans
+
+
 def read_slot(slot, trace):
     name = SONGS[slot - 1]
     title, artist = name.split()
@@ -46,7 +68,9 @@ def read_slot(slot, trace):
             r'^[\d:.]+ +candidate-reject +[^\r\n]+? / HTTP (401|403|404|410|429)\b', trace, re.M)))
         row.update(probe_http=[int(code) for code in codes],
                    routes=events('route'), deferred=events('matrix-defer'),
-                   budgets=events('matrix-budget'), refreshes=events('matrix-revisit'))
+                   budgets=events('matrix-budget'), refreshes=events('matrix-revisit'),
+                   catalog=diagnostic_catalog(trace, name), enrichment=diagnostic_enrichment(trace),
+                   decoder_errors=sorted(set(re.findall(r'^[\d:.]+ +media3-error +(ERROR_CODE_[A-Z0-9_]+) / ', trace, re.M))))
         if status in FAILURES:
             row['status'] = status
             return row
@@ -59,7 +83,7 @@ def read_slot(slot, trace):
         current = json.loads(snapshot)
         song = current['song']
         live = int(one(r'^media3_live_ready duration_ms=(\d+)$', trace))
-        route = one(r'^[\d:.]+ +playback-ok +.+ / lx-script / ([^ ]+) / backend=lx:[a-z0-9]+ / confidence (?:98|99|100)% / Media3 READY / \d+ms$', trace)
+        route, backend = one(r'^[\d:.]+ +playback-ok +.+ / lx-script / ([^ ]+) / backend=lx:([a-z0-9]+) / confidence (?:98|99|100)% / Media3 READY / \d+ms$', trace)
         tolerance = min(12000, max(7000, (target * 3 + 50) // 100))
         if (int(number) != slot or key != f'{title}|{artist}|{(target + 1000) // 2000}'
                 or song['key'] != key or song['title'] != title or song['artist'] != artist
@@ -67,7 +91,7 @@ def read_slot(slot, trace):
                 or current['connected'] is not True or current['playing'] is not True or 'error' in current
                 or first < 0 or last - first < 900 or current['position_ms'] != last or last > live):
             return row
-        row.update(status=OK, route=route, target_ms=target, actual_ms=live,
+        row.update(status=OK, route=route, backend=backend, target_ms=target, actual_ms=live,
                    from_ms=first, to_ms=last, elapsed_ms=int(elapsed))
     except (ValueError, KeyError, TypeError):
         pass
@@ -95,12 +119,14 @@ def report(directory, n):
     stats = dict(attempted=n, minimum=GATES[n], verified=good, passed=passed, tracks=rows)
     (directory / f'gate-{n}.json').write_text(json.dumps(stats, ensure_ascii=False, indent=2) + '\n')
     lines = [f"### Live gate {n}: {good}/{n} (minimum {GATES[n]}) — {'PASS' if passed else 'STOP'}",
-             '', '| # | Original track / artist | Result | READY route | Progress ms | Rejected HTTP | Deferred |',
-             '|--:|---|---|---|---:|---|---:|']
+             '', '| # | Original track / artist | Result | READY route / backend | Progress ms | Rejected HTTP | Decoder error | Deferred |',
+             '|--:|---|---|---|---:|---|---|---:|']
     for row in rows:
         advance = f"{row['from_ms']} → {row['to_ms']}" if row['status'] == OK else '—'
         http = ', '.join(map(str, row.get('probe_http', []))) or '—'
-        lines.append(f"| {row['slot']} | {row['track']} | {row['status']} | {row.get('route', '—')} | {advance} | {http} | {row.get('deferred', '—')} |")
+        decoder = ', '.join(row.get('decoder_errors', [])) or '—'
+        route = ' / '.join([row['route'], row['backend']]) if row['status'] == OK else '—'
+        lines.append(f"| {row['slot']} | {row['track']} | {row['status']} | {route} | {advance} | {http} | {decoder} | {row.get('deferred', '—')} |")
     print('\n'.join(lines))
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
@@ -117,6 +143,20 @@ PLAYBACK_STATE 稻香 elapsed_ms=9358 {"connected":true,"playing":true,"position
 14:31:11.078  playback-ok  provider / lx-script / 酷我/320k / backend=lx:qdy / confidence 100% / Media3 READY / 1201ms
 online_result 稻香 周杰伦 PLAYING_AND_ADVANCING
 INSTRUMENTATION_CODE: -1"""
+    diag = ('catalog tx 稻香 周杰伦 results=10 exact=1\n'
+            'catalog wy 稻香 周杰伦 results=10 exact=0\n'
+            'catalog kw 别的歌 别人 results=99 exact=99\n'
+            '14:33:11.078  identity-scan  wy · 查到=20 · 新增匹配录音ID=2\n'
+            '14:33:11.078  identity-scan  kg · 查询未在预算内完成\n'
+            '14:33:11.078  identity-scan  fake · 查到=20 · 新增匹配录音ID=2\n'
+            '14:33:11.078  media3-error  ERROR_CODE_IO_BAD_HTTP_STATUS / ignored\n')
+    facts = read_slot(3, diag + fixture)
+    assert facts['status'] == OK and facts['backend'] == 'qdy'
+    assert facts['catalog'] == {'tx': {'returned': 10, 'exact_name_artist': 1},
+                                'wy': {'returned': 10, 'exact_name_artist': 0}}
+    assert facts['enrichment'] == {'wy': {'returned': 20, 'exact_id_added': 2}, 'kg': {'status': 'deferred'}}
+    assert facts['decoder_errors'] == ['ERROR_CODE_IO_BAD_HTTP_STATUS']
+    assert read_slot(3, diag)['status'] == 'INVALID_EVIDENCE'
     assert read_slot(3, fixture)['status'] == OK
     assert read_slot(3, fixture.replace('media3_live_ready duration_ms=223561', 'native_duration_pending_ms=-9223372036854775807'))['status'] == 'INVALID_EVIDENCE'
     assert read_slot(3, 'native_duration_pending_ms=-9223372036854775807\n' + fixture)['status'] == OK

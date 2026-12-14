@@ -1,7 +1,7 @@
-name: Lunaxy playback evidence (Android 16)
+name: Lunaxy Dot playback evidence (Android 16)
 on:
   push:
-    branches: [qa/lunaxy-playback-evidence]
+    branches: [qa/lunaxy-playback-dot]
 permissions:
   contents: read
 jobs:
