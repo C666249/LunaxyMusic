@@ -1,5 +1,10 @@
 package com.xingyu.music.qa;
 
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.TextView;
+import android.view.inputmethod.EditorInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
@@ -67,12 +72,82 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         {"园游会","周杰伦"}, {"我怀念的","孙燕姿"}, {"改变自己","王力宏"},
         {"一千年以后","林俊杰"}, {"背对背拥抱","林俊杰"}
     };
+    private boolean searchUi;
+    private View find(View v, String text) {
+        if (!v.isShown()) return null;
+        if (text==null && v instanceof EditText e && e.getImeOptions()==EditorInfo.IME_ACTION_SEARCH) return e;
+        if (text!=null && v instanceof TextView t && text.contentEquals(t.getText())) return t;
+        if (v instanceof ViewGroup g) for(int i=0;i<g.getChildCount();i++){
+            View hit=find(g.getChildAt(i),text);
+            if(hit!=null)return hit;
+        }
+        return null;
+    }
+    private void capture(String stage) {
+        try(FileOutputStream out=getTargetContext().openFileOutput("qa-"+stage+".png",Context.MODE_PRIVATE)){
+            var bitmap=getUiAutomation().takeScreenshot();
+            if(bitmap==null || !bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out))
+                note("capture_failed "+stage);
+            if(bitmap!=null) bitmap.recycle();
+        }catch(Exception ex){note("capture_failed "+stage);}
+    }
+    private void searchPage(String title,String artist) throws Exception {
+        Field nav=MainActivity.class.getDeclaredField("navItems");
+        nav.setAccessible(true);
+        View tab=((View[])nav.get(main))[1];
+        runOnMainSync(()->tab.performClick());
+        SystemClock.sleep(1400);
+        View root=main.getWindow().getDecorView();
+        runOnMainSync(()->{
+            EditText input=(EditText)find(root,null);
+            if(input==null)throw new AssertionError("search input missing");
+            input.setText(title+" "+artist);
+            input.onEditorAction(EditorInfo.IME_ACTION_SEARCH);
+        });
+        Field pending=MainActivity.class.getDeclaredField("searchMetadataPending");
+        pending.setAccessible(true);
+        var visible=MainActivity.class.getDeclaredMethod("visibleSearchSongs");
+        visible.setAccessible(true);
+        Song[] selected={null};
+        View[] row={null};
+        for(int n=0;n<60 && row[0]==null;n++){
+            SystemClock.sleep(400);
+            runOnMainSync(()->{
+                try{
+                    if(pending.getBoolean(main))return;
+                    for(Object o:(java.util.List<?>)visible.invoke(main)){
+                        Song s=(Song)o;
+                        if(!title.equals(s.title)||!artist.equals(s.artist)||s.durationMs<60000)continue;
+                        View t=find(root,title);
+                        if(t==null || !(t.getParent() instanceof ViewGroup labels))continue;
+                        String subtitle=artist+(s.album.isEmpty()?"":"  ·  "+s.album);
+                        if(find(labels,subtitle)==null || !(labels.getParent() instanceof View r) || !r.hasOnClickListeners())continue;
+                        selected[0]=s;row[0]=r;
+                        r.requestRectangleOnScreen(new android.graphics.Rect(0,0,r.getWidth(),r.getHeight()),true);
+                        break;
+                    }
+                }catch(Exception e){throw new AssertionError(e);}
+            });
+        }
+        SystemClock.sleep(500);
+        capture("search");
+        if(row[0]==null){note("ui_result "+title+" NO_EXACT_VISIBLE_ROW");return;}
+        runOnMainSync(()->{
+            if(!row[0].getGlobalVisibleRect(new android.graphics.Rect()) || !row[0].performClick())
+                throw new AssertionError("row not clickable");
+        });
+        note("ui_row_click "+title+" "+artist+" album="+selected[0].album+" expected_ms="+selected[0].durationMs);
+        boolean played=observeStarted(selected[0],82000L);
+        capture("result");
+        note("ui_result "+title+" "+(played?"PLAYING_AND_ADVANCING":outcome));
+    }
     private int index;
     private MainActivity main;
     private PlaybackService player;
     private final StringBuilder report = new StringBuilder();
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        searchUi="1".equals(args.getString("search_ui"));
         index=Integer.parseInt(args.getString("song_index","-1"));
         start();
     }
@@ -106,7 +181,8 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 SystemClock.sleep(200);
             }
             if (player == null) throw new AssertionError("PlaybackService not connected");
-            if(index == SONGS.length) {
+            if(searchUi) searchPage(SONGS[index][0],SONGS[index][1]);
+            else if(index == SONGS.length) {
                 // Terminal controls only. The fixed online cohort has already been
                 // scored, even if it stopped at the first or second threshold.
                 verifyWebViewDeadline(c);
@@ -358,6 +434,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             note("playback_entry=MainActivity.agentPlaySong_to_playPickedSong");
             runOnMainSync(() -> main.agentPlaySong(target));
             boolean played=observeStarted(target,82_000L);
+            if(index==1 || index==2) capture("fixed");
             note("online_result "+query+" "+(played?"PLAYING_AND_ADVANCING":outcome));
             return;
         }
@@ -473,5 +550,5 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         return f;
     }
     private static String clean(String s) {return s==null?"":s.replaceAll("https?://[^\\s]+","[url redacted]");}
-    private void note(String s) { report.append(s).append('\n'); Log.i("LunaxyPlayQA",s); }
+    private void note(String s) { s=clean(s); report.append(s).append('\n'); Log.i("LunaxyPlayQA",s); }
 }

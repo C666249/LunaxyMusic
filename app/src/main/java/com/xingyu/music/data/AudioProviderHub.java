@@ -197,12 +197,13 @@ public final class AudioProviderHub {
                         boolean missing = probe.statusCode == 404 || probe.statusCode == 410;
                         // Keep the local one-time refresh eligible. Only a later
                         // renderer fallback needs this exact ID's miss evidence.
-                        if (missing && attempt != null) attempt.missing(route, variant.sourceId);
+                        boolean candidateOnly = missing || (probe.statusCode >= 200 && probe.statusCode < 300);
+                        if (candidateOnly && attempt != null) attempt.missing(route, variant.sourceId);
                         if (probe.statusCode == 401 || probe.statusCode == 403 || probe.statusCode == 429)
                             denied.add(provider.id());
                         final ResolverFailure confirmed = failure;
                         recordIfActive(attempt, () -> {
-                            if (missing) health.candidateMiss(provider.id(), variant.source, quality, confirmed.getMessage());
+                            if (candidateOnly) health.candidateMiss(provider.id(), variant.source, quality, confirmed.getMessage());
                             else health.routeFailure(provider.id(), variant.source, quality, confirmed.getMessage(), 0L);
                             if (confirmed.kind == ResolverFailure.Kind.AUTH_OR_FORBIDDEN
                                     || confirmed.kind == ResolverFailure.Kind.RATE_LIMITED)
@@ -334,6 +335,12 @@ public final class AudioProviderHub {
         health.playbackSuccess(candidate.providerId, candidate.variant.source, candidate.quality, Math.max(1L, totalLatencyMs));
         trackRoutes.markReady(song.key(), candidate.variant.source, candidate.quality, candidate.providerId, candidate.providerLabel);
         recentReady.put(candidate.providerId + "|" + candidate.variant.source, System.currentTimeMillis());
+    }
+
+    void markContentMiss(AudioCandidate candidate, String reason) {
+        if (candidate == null || candidate.variant == null || candidate.providerId.isEmpty()
+                || "cache".equals(candidate.providerId)) return;
+        health.candidateMiss(candidate.providerId, candidate.variant.source, candidate.quality, reason);
     }
 
     public void markPlaybackFailure(AudioCandidate candidate, Song song, String reason) {

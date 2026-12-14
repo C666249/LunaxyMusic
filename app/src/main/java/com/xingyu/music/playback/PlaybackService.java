@@ -1031,12 +1031,13 @@ public final class PlaybackService extends Service {
 
         // Media3 rejected this candidate. Pass the typed status, not only its diagnostic text.
         long cooldown = cooldownForHttp(detail.statusCode);
-        sourceCoordinator.markPlaybackFailure(failed, reason, cooldown, detail.statusCode);
         // A rejected payload says nothing about a second exact recording ID.
         // A typed HTTP error always wins and keeps its existing scope/cooldown.
         boolean contentOnly = detail.statusCode <= 0 && (error instanceof DurationMismatch
                 || (error instanceof PlaybackException && ((PlaybackException) error).errorCode
                         == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED));
+        if (contentOnly) sourceCoordinator.markContentMiss(failed, reason);
+        else sourceCoordinator.markPlaybackFailure(failed, reason, cooldown, detail.statusCode);
         String exclusion = contentOnly ? failed.routeKey + "#" + failed.variant.sourceId : failed.routeKey;
         boolean newlyExcluded = failedRoutes.add(exclusion);
         trace.add("route-failed", failed.resolverLabel + " / "

@@ -38,13 +38,13 @@ public final class Http {
 
     public static Response getNoBody(String url, Map<String, String> headers) throws Exception {
         HttpURLConnection c = open("GET", url, headers, true, 7000, 10000);
-        c.setRequestProperty("Range", "bytes=0-1");
+        c.setRequestProperty("Range", "bytes=0-47");
         try {
             int code = c.getResponseCode();
             String finalUrl = c.getURL().toString();
             Map<String,String> responseHeaders = flattenHeaders(c);
             String prefix = "";
-            // Keep the existing two-byte Range. Read at most 48 bytes only when
+            // Match the requested range to the bounded sample. Read at most 48 bytes only when
             // Content-Type suggests text; some servers ignore Range on errors.
             // Never include the prefix in any trace or error message.
             if ((code == 200 || code == 206)

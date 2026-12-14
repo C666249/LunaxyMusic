@@ -152,6 +152,7 @@ final class PlayerFailureHost {
                     && currentResolution.variant.sourceId.equals("10"),"skipped eligible sibling: "+got);
             PlaybackRecoveryCases.require(failedRoutes.contains(first.routeKey+"#1") && !failedRoutes.contains(first.routeKey),
                     "non-isolated exclusion: "+failedRoutes);
+            PlaybackRecoveryCases.require(h.peekLearningScore("qdy","wy","320k")==0f,"content penalized sibling IDs");
             handlePlayerFailure(new PlaybackException(3003,null));
             PlaybackRecoveryCases.require(got.equals(List.of("qdy|wy:10|320k","qdy|wy:1|128k")),
                     "error re-used rejected candidate: "+got);

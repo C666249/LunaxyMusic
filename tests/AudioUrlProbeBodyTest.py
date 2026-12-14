@@ -6,6 +6,8 @@ from threading import Thread
 import subprocess
 
 CASES = {
+    "/html-range": (206, "text/html", b"<html>Gone", False),
+    "/bom": (206, "application/json", bytes.fromhex("efbbbf20207b7d"), False),
     "/json": (200, "application/json; charset=UTF-8", b'{"error":"redacted"}', False),
     "/html": (200, "text/html", b"<!doctype html><title>No</title>", False),
     "/empty": (204, "audio/mpeg", b"", False),
@@ -25,6 +27,7 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         requests.append((self.path, self.headers.get("Range")))
         status, mime, body, _ = CASES[self.path]
+        if status == 206: body = body[:int(self.headers["Range"].split("-")[1])+1]
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
@@ -64,7 +67,7 @@ public class Run {
         subprocess.run(["javac", "-d", tmp, start / "Http.java", start / "AudioUrlProbe.java", stub, test], check=True)
         args = [str(v).lower() for path, (status, _, _, ok) in CASES.items() for v in (path, status, ok)]
         subprocess.run(["java", "-cp", tmp, "Run", "http://127.0.0.1:" + str(server.server_port), *args], check=True)
-        assert requests == [(path, "bytes=0-1") for path in CASES], requests
+        assert requests == [(path, "bytes=0-47") for path in CASES], requests
         print(f"PASS {len(CASES)} actual local HTTP cases, one existing Range request per candidate")
     finally:
         server.shutdown()

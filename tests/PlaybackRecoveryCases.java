@@ -126,7 +126,7 @@ class LxSourceRuntime {
         if(mode.startsWith("handoff-")) {
             if(!id.equals("qdy"))throw new Exception("音质不支持");
             if(v.sourceId.equals("missing") && q.equals("320k"))
-                code=mode.equals("handoff-404")?404:410;
+                code=mode.endsWith("204")?204:mode.endsWith("205")?205:mode.equals("handoff-404")?404:410;
             else code=206;
         }
         if(mode.startsWith("slot-")){
@@ -581,7 +581,7 @@ public final class PlaybackRecoveryCases {
         });
         for(String kind:List.of("1-late","2-late","3-late","1-short","1-record","2-short","3-short"))
             run("active cooldown: "+kind,()->overlappingSignals(kind));
-        for(String kind:List.of("404","410","lower","cache","fallback","reset"))
+        for(String kind:List.of("404","410","204","205","lower","cache","fallback","reset"))
             run("selection handoff: "+kind,()->new SwitchHost().rendererHandoff(kind));
         for(String mode: List.of("short","near","early","full","boundary","401","403","429"))
             run("residual wait: "+mode,()->residualWait(mode));

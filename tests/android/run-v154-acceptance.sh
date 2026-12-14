@@ -66,6 +66,12 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     errors=0
     score_status=0
     begin=0
+    screenshot() {
+        local name="qa-$1.png"
+        "${adb[@]}" exec-out run-as com.xingyu.music cat "files/$name" > "$out/$2.png" || true
+        "${adb[@]}" shell run-as com.xingyu.music rm -f "files/$name" || true
+        file "$out/$2.png" | grep -q 'PNG image' || rm -f "$out/$2.png"
+    }
     for end in 10 15 20; do
         for ((i=begin; i<end; i++)); do
             timeout 10 "${adb[@]}" shell am force-stop com.xingyu.music
@@ -75,10 +81,17 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
                 echo "online_harness_error song_index=$i"
                 errors=$((errors+1))
             fi
+            if ((i==1 || i==2)); then screenshot fixed "fixed-$i"; fi
         done
         # Do not terminate the fixed 20-song cohort, even if earlier slots fail.
         python3 "$root/tests/android/playback_gate.py" "$out" "$end" || score_status=$?
         begin=$end
+    done
+    for i in 1 2; do
+        "${adb[@]}" shell am force-stop com.xingyu.music
+        timeout 165 "${adb[@]}" shell am instrument -w -r -e song_index "$i" -e search_ui 1 "$pkg/$class" 2>&1 | tee "$out/ui-$i.log" || errors=$((errors+1))
+        screenshot search "search-$i"
+        screenshot result "result-$i"
     done
     # All synthetic controls run after scoring, even after a failed gate.
     "${adb[@]}" shell am force-stop com.xingyu.music
