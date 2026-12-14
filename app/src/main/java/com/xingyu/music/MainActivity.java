@@ -165,6 +165,7 @@ import com.xingyu.music.ui.StarfieldView;
 import com.xingyu.music.ui.Starfield3DView;
 import com.xingyu.music.ui.StarfieldBackdropView;
 import com.xingyu.music.ui.SpringMotion;
+import com.xingyu.music.ui.MiniResolverStatusView;
 import com.xingyu.music.ui.ThemeRevealOverlay;
 import com.xingyu.music.ui.SourceFlowView;
 import com.xingyu.music.ui.SwipeAwareScrollView;
@@ -454,6 +455,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private ImageView miniCover;
     private TextView miniTitle;
     private TextView miniArtist;
+    private MiniResolverStatusView miniResolverStatus;
     private FrameLayout miniPlayButton;
     private IconView miniPlayIcon;
     private IconView miniQueueIcon;
@@ -1159,6 +1161,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             nowSeekFlow.setRendering(true);
         }
         if (miniProgress != null) miniProgress.setRendering(true);
+        if (miniResolverStatus != null) miniResolverStatus.setRendering(true);
         if (pendingDesktopLyricsDirectEnable) {
             pendingDesktopLyricsDirectEnable = false;
             if (Settings.canDrawOverlays(this)) enableDesktopLyricsAfterOverlay(true);
@@ -1188,6 +1191,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         playerVisualsResumed = false;
         if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
         if (miniProgress != null) miniProgress.setRendering(false);
+        if (miniResolverStatus != null) miniResolverStatus.setRendering(false);
         super.onPause();
     }
 
@@ -1552,6 +1556,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (miniBar != null) applyLabGlass(miniBar, 23f);
         if (miniTitle != null) miniTitle.setTextColor(Ui.TEXT);
         if (miniArtist != null) miniArtist.setTextColor(Ui.DIM);
+        if (miniResolverStatus != null) {
+            applyLabGlass(miniResolverStatus, 23f);
+            miniResolverStatus.refreshColors();
+        }
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
         if (miniQueueIcon != null) miniQueueIcon.setIconColor(Ui.TEXT_2);
         if (miniPlayButton != null) miniPlayButton.setBackground(Ui.playerControlSurface(Ui.PURPLE, 21, this));
@@ -1657,7 +1665,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (!(owner.getBackground() instanceof com.xingyu.music.ui.LabLiquidGlassDrawable)) {
             owner.setBackground(new LabLiquidGlassDrawable(owner, radius, stars,
                     privateRadioDiscoveryBackdrop, (com.xingyu.music.ui.LabBackdropFrame)pageHost,
-                    owner == miniBar ? LabLiquidGlassDrawable.Surface.MINI_PLAYER
+                    (owner == miniBar || owner == miniResolverStatus) ? LabLiquidGlassDrawable.Surface.MINI_PLAYER
                             : LabLiquidGlassDrawable.Surface.NAVIGATION));
         }
         owner.invalidate();
@@ -2032,6 +2040,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
         locateLp.rightMargin = Ui.dp(this, 24);
         locateLp.bottomMargin = Ui.dp(this, 160);
         safeLayer.addView(playlistLocateButton, locateLp);
+
+        // The playback label is an overlay sibling, not part of the transport row.
+        // Use the same right inset as the Mini card (including the safe area).
+        miniResolverStatus = new MiniResolverStatusView(this);
+        miniResolverStatus.anchorTo(miniBar, playlistLocateButton);
+        applyLabGlass(miniResolverStatus, 23f);
+        miniResolverStatus.setRendering(playerVisualsResumed);
+        FrameLayout.LayoutParams statusLp = Ui.frame(-2, Ui.dp(this, 24), Gravity.RIGHT | Gravity.BOTTOM);
+        statusLp.rightMargin = fp.rightMargin;
+        statusLp.bottomMargin = fp.bottomMargin + fp.height + Ui.dp(this, 10);
+        safeLayer.addView(miniResolverStatus, statusLp);
     }
 
     /** Bottom-anchored mini player enters as a physical object instead of popping in after service reconnect. */
@@ -6246,6 +6265,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void refreshGlassSurfaces(View preview) {
         if (navHost != null) navHost.invalidate();
         if (miniBar != null) miniBar.invalidate();
+        if (miniResolverStatus != null && miniResolverStatus.isShown()) miniResolverStatus.invalidate();
         if (homeRecommendationCarousel != null
                 && homeRecommendationCarousel.getChildAt(0) instanceof ViewGroup) {
             ViewGroup row = (ViewGroup) homeRecommendationCarousel.getChildAt(0);
@@ -15651,6 +15671,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 queueAdapter.refresh(playback.queueSnapshot(), playback.currentQueueIndex());
             if (snapshot.song == null) {
                 miniBar.setVisibility(View.GONE);
+                if (miniResolverStatus != null) miniResolverStatus.bind(null);
                 if (playlistLocateButton != null) playlistLocateButton.setVisibility(View.GONE);
                 refreshActivePlaylistHighlights();
                 if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) finishPlayerClose();
@@ -15669,6 +15690,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             showMiniPlayerForPlayback(playerPageOpen);
             miniTitle.setText(snapshot.song.title);
             miniArtist.setText(snapshot.song.artist);
+            if (miniResolverStatus != null) miniResolverStatus.bind(snapshot.resolverProgress);
             miniPlayIcon.setPlaybackState(snapshot.playing, true);
             refreshActivePlaylistHighlights();
             updatePlaylistLocateButtonVisibility();

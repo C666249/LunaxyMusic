@@ -49,6 +49,8 @@ jobs:
           python3 tests/V152AgentRuntimeTest.py
           python3 tests/V145RangeApkDownloadTest.py
           python3 tests/PlaybackRecoveryTest.py
+          python3 tests/MiniResolverProgressTest.py
+          python3 tests/V152AgentPullTest.py
           python3 tests/android/playback_gate.py --self-test
       - name: Build unsigned APK
         run: |

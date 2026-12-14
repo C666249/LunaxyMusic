@@ -11,7 +11,33 @@ import java.util.Set;
  * The normal resolver remains serial; it is cancelled only if superseded or stopped.
  */
 public final class ResolutionAttempt {
+    public enum RouteStage { VERIFYING, SWITCHING }
+    public interface Observer { void stage(ResolutionAttempt source, RouteStage stage); }
+
+    private final Observer observer;
+    private String requestedRoute = "";
+    private RouteStage lastStage;
     private boolean cancelled;
+
+    public ResolutionAttempt() { this(null); }
+    public ResolutionAttempt(Observer observer) { this.observer = observer; }
+
+    // These are actual requests/probes. IDs never leave the resolver.
+    synchronized void routeRequested(String routeIdentity) {
+        if (observer == null || !isActive()) return;
+        boolean different = !requestedRoute.isEmpty() && !requestedRoute.equals(routeIdentity);
+        requestedRoute = routeIdentity;
+        if (different) report(RouteStage.SWITCHING);
+    }
+
+    synchronized void checkingCandidate() { report(RouteStage.VERIFYING); }
+
+    private void report(RouteStage stage) {
+        if (observer == null || lastStage == stage || !isActive()) return;
+        lastStage = stage;
+        observer.stage(this, stage);
+    }
+
     private final Set<String> unavailable = new HashSet<>();
     private final Set<String> rejected = new LinkedHashSet<>();
 

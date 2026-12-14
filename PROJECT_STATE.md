@@ -1,3 +1,9 @@
+# Lunaxy Stable V165 · Mini 右上方同款玻璃播放进度
+
+- 基于 V164 Stable，保留固定签名、应用内更新和原有音源策略。
+- 选源进度与 Mini 右侧齐平、间隔 10dp；共享 Mini 的玻璃配置。音频实际起播并前进才显示勾。
+- [V165 发布说明](RELEASE_NOTES_V165.md)。30 首在线命中率实验继续留在独立 QA 分支。
+
 # Lunaxy Stable V164 · 播放选源、回退与真实起播核验
 
 - 基于 V163 Stable `afac3e2346f9de081cc03c3e2e9b78a328f032bf`，版本 `164-stable / 1642`。保留 `com.xingyu.music`、固定签名、Stable 清单、四线程下载、Agent、歌单和收藏数据。

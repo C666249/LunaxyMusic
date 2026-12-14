@@ -124,7 +124,7 @@ public class PullCheck extends Parent {
     float density=2;
     static class Ui {static int dp(Object c,int n){return n;}}
     class Renderer {void setRendering(boolean value){}}
-    Renderer nowSeekFlow,miniProgress;
+    Renderer nowSeekFlow,miniProgress,miniResolverStatus;
     boolean playerVisualsResumed;
     void stopAgentVoiceInput(){}
     void applyImmersiveStatusBar(){}

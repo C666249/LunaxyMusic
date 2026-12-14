@@ -235,6 +235,9 @@ final class SwitchHost {
     private void persistSessionState(boolean b){} private void releaseTransitionWakeLock(){}
     private static String safeMessage(Exception e){return e.getMessage();}
     private int consecutiveFailures;
+    private void resetResolverFeedback(){}
+    private ResolutionAttempt observeResolverAttempt(Song s,long request){return new ResolutionAttempt();}
+
     private void choose(Song target){song=target;resetAttempts();resolveCurrent();}
     void verifiedFailures(String kind)throws Exception {
         try{

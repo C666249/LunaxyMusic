@@ -50,6 +50,50 @@ XML
     "$bt/zipalign" -f 4 "$dir/raw.apk" "$dir/aligned.apk"
     "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$dir/test.apk" "$dir/aligned.apk"
 }
+if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
+    pkg=com.xingyu.music.miniresolverqa
+    class=com.xingyu.music.qa.MiniResolverStatusInstrumentation
+    build_runner "$pkg" "$class" "$root/tests/android/MiniResolverStatusInstrumentation.java"
+    "${adb[@]}" install --no-incremental -t "$debug"
+    "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
+    for mode in normal reduced; do
+        mkdir -p "$out/$mode"
+        "${adb[@]}" shell am force-stop com.xingyu.music
+        if [[ "$mode" == reduced ]]; then
+            # Only the newly installed disposable emulator app is reset.
+            "${adb[@]}" shell pm clear com.xingyu.music
+            "${adb[@]}" shell wm size 640x1440
+            reduced=1
+        else
+            "${adb[@]}" shell wm size 780x1680
+            reduced=0
+        fi
+        "${adb[@]}" shell wm density 320
+        "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+        if [[ "$mode" == normal && "${LUNAXY_MINI_CAPTURE_VIDEO:-0}" == 1 ]]; then
+            "${adb[@]}" shell screenrecord --time-limit 24 --bit-rate 1600000 /sdcard/mini-demo.mp4 > "$out/$mode/capture.log" 2>&1 &
+            recorder=$!
+        fi
+        timeout 112 "${adb[@]}" shell am instrument -w -r -e reduced_motion "$reduced" "$pkg/$class" 2>&1 | tee "$out/$mode/run.log"
+        for shot in 01-finding 02-switch 03-verifying 04-check 05-collapsed 06-after-switch 07-failed; do
+            "${adb[@]}" exec-out run-as com.xingyu.music cat "files/mini-resolver-$shot.png" > "$out/$mode/$shot.png" || true
+        done
+        if [[ "$mode" == normal && -n "${recorder:-}" ]]; then
+            wait "$recorder" || true
+            "${adb[@]}" pull /sdcard/mini-demo.mp4 "$out/$mode/demo.mp4" >> "$out/$mode/capture.log" 2>&1 || true
+        fi
+        grep -F 'mini_progress=REAL_PLAYER_ADVANCE_AND_VERIFIED_REJECTION' "$out/$mode/run.log"
+        grep -F 'mini_switch=CANCELLED_OBSOLETE_CALLBACK_AND_CURRENT_GENERATION_ONLY' "$out/$mode/run.log"
+        grep -F 'mini_geometry=TITLE_COVER_PLAY_QUEUE_FIXED' "$out/$mode/run.log"
+        grep -F 'mini_status_anchor=TOP_RIGHT_10DP_GAP' "$out/$mode/run.log"
+        grep -F 'mini_glass=SHARED_MINI_PLAYER_PROFILE' "$out/$mode/run.log"
+        grep -F 'INSTRUMENTATION_CODE: -1' "$out/$mode/run.log"
+        for shot in 01-finding 02-switch 03-verifying 04-check 05-collapsed 06-after-switch 07-failed; do
+            test -s "$out/$mode/$shot.png"
+        done
+    done
+    exit 0
+fi
 if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     pkg=com.xingyu.music.playevidence
     class=com.xingyu.music.qa.PlaybackEvidenceInstrumentation
