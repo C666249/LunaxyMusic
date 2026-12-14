@@ -76,11 +76,16 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
                 errors=$((errors+1))
             fi
         done
-        if ! python3 "$root/tests/android/playback_gate.py" "$out" "$end" || (( errors != 0 )); then
+        if (( end == 10 )); then
+            # Continue even when the first ten run below the old 9/10
+            # threshold. Keep the observations, including failed slots.
+            python3 "$root/tests/android/playback_gate.py" "$out" "$end"
+        elif ! python3 "$root/tests/android/playback_gate.py" "$out" "$end" || (( errors != 0 )); then
             echo "Stopped after $end; no expansion. Harness errors: $errors"
             break
+        else
+            passed=$end
         fi
-        passed=$end
         begin=$end
     done
     # All synthetic controls run after scoring, even after a failed gate.

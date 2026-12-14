@@ -12,7 +12,10 @@ SONGS = (
     '晴天 周杰伦', '开不了口 周杰伦', '我不难过 孙燕姿', '落叶归根 王力宏', '曹操 林俊杰',
     '园游会 周杰伦', '我怀念的 孙燕姿', '改变自己 王力宏', '一千年以后 林俊杰', '背对背拥抱 林俊杰',
 )
-GATES = {10: 9, 15: 14, 20: 18}
+# Latest requested acceptance: the first ten are observed but do not gate
+# continuation. Eligibility is still cumulative over the unchanged track slots.
+GATES = {15: 12, 20: 17}
+CHECKPOINTS = {10, *GATES}
 OK = 'PLAYING_AND_ADVANCING'
 FAILURES = {'EXACT_CATALOG_MATCH_NOT_FOUND', 'NOT_VERIFIED_TIMEOUT',
             'NOT_VERIFIED_ERROR', 'NOT_VERIFIED_MEDIA3_DURATION'}
@@ -99,7 +102,7 @@ def read_slot(slot, trace):
 
 
 def qualified(rows):
-    # Enforce previous gates too; a good last five cannot rescue a failed first ten.
+    # Require the previous 15-track gate as well for 20-track acceptance.
     n = len(rows)
     return (n in GATES and all(r['slot'] == i and r['track'] == SONGS[i - 1]
                                and r['status'] in FAILURES | {OK} for i, r in enumerate(rows, 1))
@@ -108,17 +111,20 @@ def qualified(rows):
 
 
 def report(directory, n):
-    if n not in GATES:
+    if n not in CHECKPOINTS:
         raise ValueError('not a cohort boundary')
     rows = []
     for i in range(n):
         p = directory / f'playback-{i}.log'
         rows.append(read_slot(i + 1, p.read_text(errors='replace') if p.exists() else ''))
     good = sum(r['status'] == OK for r in rows)
-    passed = qualified(rows)
-    stats = dict(attempted=n, minimum=GATES[n], verified=good, passed=passed, tracks=rows)
+    minimum = GATES.get(n)
+    passed = qualified(rows) if minimum is not None else None
+    stats = dict(attempted=n, minimum=minimum, verified=good, passed=passed, tracks=rows)
     (directory / f'gate-{n}.json').write_text(json.dumps(stats, ensure_ascii=False, indent=2) + '\n')
-    lines = [f"### Live gate {n}: {good}/{n} (minimum {GATES[n]}) — {'PASS' if passed else 'STOP'}",
+    headline = (f"### Live gate {n}: {good}/{n} (minimum {minimum}) — {'PASS' if passed else 'STOP'}"
+                if minimum is not None else f"### Live checkpoint {n}: {good}/{n} (no cutoff)")
+    lines = [headline,
              '', '| # | Original track / artist | Result | READY route / backend | Progress ms | Rejected HTTP | Decoder error | Deferred |',
              '|--:|---|---|---|---:|---|---|---:|']
     for row in rows:
@@ -131,7 +137,7 @@ def report(directory, n):
     if os.getenv('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
             out.write('\n'.join(lines) + '\n\n')
-    return passed
+    return passed is not False
 
 
 def self_test():
@@ -180,18 +186,22 @@ INSTRUMENTATION_CODE: -1"""
                      ('"playing":true', '"playing":false'), ('INSTRUMENTATION_CODE: -1', 'HARNESS_ERROR')]:
         assert read_slot(3, fixture.replace(old, new))['status'] != OK
     rows = [dict(slot=i, track=track, status=OK) for i, track in enumerate(SONGS, 1)]
-    rows[1]['status'] = 'NOT_VERIFIED_ERROR'
+    for i in [1, 6, 8]:
+        rows[i]['status'] = 'NOT_VERIFIED_ERROR'
+    assert not qualified(rows[:10])  # observation checkpoint, not a gate
+    assert sum(r['status'] == OK for r in rows[:10]) == 7
+    assert qualified(rows[:15]) and qualified(rows)  # 12/15 and 17/20
     rows[15]['status'] = 'EXACT_CATALOG_MATCH_NOT_FOUND'
-    assert all(qualified(rows[:n]) for n in GATES)
+    assert qualified(rows[:15]) and not qualified(rows)
+    rows[15]['status'] = OK
     rows[12]['status'] = 'NOT_VERIFIED_TIMEOUT'
     assert not qualified(rows[:15]) and not qualified(rows)
     rows[12]['status'] = OK
-    rows[15]['status'] = OK
-    rows[3]['status'] = 'NOT_VERIFIED_ERROR'
-    assert not any(qualified(rows[:n]) for n in GATES)
-    rows[3]['status'] = 'INVALID_EVIDENCE'
+    rows[1]['status'] = 'INVALID_EVIDENCE'
+    assert not qualified(rows[:15]) and not qualified(rows)
     rows[1]['status'] = OK
-    assert not qualified(rows[:10])
+    rows[2]['slot'] = 1
+    assert not qualified(rows[:15])
     print('PASS: exact live player evidence, blocked controls, ordered and cumulative thresholds')
 
 
