@@ -189,6 +189,7 @@ public final class AudioProviderHub {
                     AudioUrlProbe.Result probe = AudioUrlProbe.check(candidate.url);
                     requireActive(attempt);
                     if (probe.checked && !probe.playable) {
+                        if (attempt != null) attempt.rejectedProbe(probe.statusCode);
                         ResolverFailure failure = ResolverFailure.http(probe.statusCode, "HTTP " + probe.statusCode + " · " + probe.reason);
                         if (probe.statusCode >= 500 && probe.statusCode <= 599)
                             failure = new ResolverFailure(ResolverFailure.Kind.TRACK_UNAVAILABLE, failure.getMessage(), false);
@@ -215,21 +216,26 @@ public final class AudioProviderHub {
                         if (missing && firstTier && revisit == null && !denied.contains(provider.id())) {
                             // Reuse this exact, validated ID. Never rebuild the engine. If a
                             // different ID on the same service works first, this never runs.
-                            int after = index, firstPassEnd = index;
+                            int after = index, firstPassEnd = index, nextExactId = -1;
                             for (int j = index + 1; j < cells.size(); j++) {
                                 RouteCell next = cells.get(j);
                                 if (next.provider != provider || !next.variant.supports(quality)) continue;
                                 after = j;
                                 if (next.pass == 0) firstPassEnd = j;
+                                if (nextExactId < 0 && next.variant.source.equals(variant.source)
+                                        && !next.variant.sourceId.equals(variant.sourceId)
+                                        && !ResolutionAttempt.excluded(excluded, route, next.variant.sourceId))
+                                    nextExactId = j;
                             }
                             // A recently verified route returning 410 may have a stale URL.
                             // Still try each different catalog first; otherwise repeated IDs
-                            // in one catalog can consume the entire tier before this one
-                            // already-budgeted refresh. Never promote a 404 or old evidence.
+                            // in one catalog can consume the entire tier. Also preserve the
+                            // first unseen exact ID on the proven platform: it should not
+                            // lose its first slot to an identical ID's second request.
                             long age = System.currentTimeMillis() - health.lastOkAt(provider.id(), variant.source, quality);
                             if (probe.statusCode == 410 && cell.pass == 0 && firstPassEnd > index
                                     && age >= 0 && age <= RECENT_READY_WINDOW)
-                                after = firstPassEnd;
+                                after = Math.max(firstPassEnd, nextExactId);
                             revisit = cell;
                             cells.add(after + 1, revisit);
                         }

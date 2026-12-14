@@ -184,6 +184,7 @@ final class ReadyProofHost {
     # Execute actual scheduling, cancellation, worker and generation checks.
     # Main callbacks are queued and drained by this test, not by a real Looper.
     switches=snippet('    private final ExecutorService resolverExecutor', '    private final android.os.Handler main')
+    switches+=snippet('    private static String friendlyResolveError(', '    private static String safeMessage(')
     switches+=snippet('    public void pause()', '    public void next()')
     switches+=snippet('    private void resetAttempts()', '    // Local visualizer')
     switches+=snippet('    private void resolveCurrent()', '    private void prepareOffline(')
@@ -228,7 +229,6 @@ final class SwitchHost {
     private void clearRestoredPosition(){} private void scheduleImmersiveDeadline(){}
     private void holdTransitionWakeLock(){} private void notifyState(){}
     private void updateNotification(boolean b){}
-    private String friendlyResolveError(Exception e){return e.toString();}
     private void prepareOffline(OfflineStore.Record r){throw new AssertionError("offline");}
     private void prepareResolved(SourceCoordinator.Resolution r){currentResolution=r;}
     private void ensureForeground(){} private void updateMediaSession(){}
@@ -236,6 +236,31 @@ final class SwitchHost {
     private static String safeMessage(Exception e){return e.getMessage();}
     private int consecutiveFailures;
     private void choose(Song target){song=target;resetAttempts();resolveCurrent();}
+    void verifiedFailures(String kind)throws Exception {
+        try{
+            LxSourceRuntime.mode="notice-"+kind;
+            Song target=PlaybackRecoveryCases.ONE;
+            if(kind.equals("mixed")){
+                var song=new ArrayList<com.xingyu.music.model.SourceVariant>();
+                song.add(PlaybackRecoveryCases.exact("kw","one",target.artist,target.durationMs,true));
+                song.add(PlaybackRecoveryCases.exact("wy","second",target.artist,target.durationMs,true));
+                target=new Song(target.title,target.artist,"","",target.durationMs,song);
+            }
+            choose(target);
+            resolverExecutor.submit(()->{}).get(3,TimeUnit.SECONDS);main.drain();
+            require(lastError!=null&&currentResolution==null,"expected accurate failure");
+            for(String n:List.of("401","403","404","410","429")){
+                boolean actual=kind.endsWith(n)||(kind.equals("mixed")&&(n.equals("410")||n.equals("403")));
+                require(lastError.contains(n)==actual,"incorrect observed status "+n+" : "+lastError);
+            }
+            require(!lastError.contains("已自动切换")&&!lastError.contains("https:")&&!lastError.contains("栈"),"misleading details");
+            if(kind.equals("stack"))require(!friendlyResolveError(new Exception("parser.js:429:1")).contains("限流"),"stack converted to HTTP");
+            if(kind.equals("blocked"))require(!friendlyResolveError(new Exception("block ip")).contains("已自动切换"),"fake switch");
+            LxSourceRuntime.mode="ok";choose(PlaybackRecoveryCases.TWO);drainSelection();
+        }finally{
+            resolverExecutor.shutdownNow();immersiveResolverExecutor.shutdownNow();sourceCoordinator.destroy();
+        }
+    }
     private void drainSelection() throws Exception {
         resolverExecutor.submit(()->{}).get(3,TimeUnit.SECONDS);
         main.drain();

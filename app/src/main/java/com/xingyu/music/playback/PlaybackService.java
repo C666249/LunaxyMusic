@@ -41,6 +41,7 @@ import com.xingyu.music.data.PlaybackNetworkGate;
 import com.xingyu.music.data.PlaybackSessionStore;
 import com.xingyu.music.data.SourceCoordinator;
 import com.xingyu.music.data.ResolutionAttempt;
+import com.xingyu.music.data.ResolverFailure;
 import com.xingyu.music.desktop.DesktopLyricService;
 import com.xingyu.music.download.OfflineStore;
 import com.xingyu.music.download.DownloadRouteStore;
@@ -909,7 +910,7 @@ public final class PlaybackService extends Service {
                     if (generation != requestGeneration || song != currentSong()
                             || !attempt.isActive()) return;
                     preparing = false;
-                    lastError = friendlyResolveError(e);
+                    lastError = attempt.failureSummary(friendlyResolveError(e));
                     trace.add("failed", lastError);
                     updateNotification(false);
                     notifyState();
@@ -1419,8 +1420,8 @@ public final class PlaybackService extends Service {
 
     private static String friendlyResolveError(Exception e) {
         String m = safeMessage(e);
-        if (m.contains("IP 被限制") || m.contains("block ip")) return "当前线路被限制，已自动切换其它健康音源";
-        if (m.contains("请求过于频繁") || m.contains("too many") || m.contains("429")) return "当前线路触发限流，已进入保护冷却";
+        if (m.contains("IP 被限制") || m.contains("block ip")) return "当前线路受限，未找到可播放的备用线路";
+        if (ResolverFailure.classify(m).kind == ResolverFailure.Kind.RATE_LIMITED) return "当前线路请求受限，请稍后再试";
         return m;
     }
 

@@ -1,6 +1,7 @@
 package com.xingyu.music.data;
 
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
@@ -12,6 +13,25 @@ import java.util.Set;
 public final class ResolutionAttempt {
     private boolean cancelled;
     private final Set<String> unavailable = new HashSet<>();
+    private final Set<String> rejected = new LinkedHashSet<>();
+
+    // Record facts from typed responses only. A later generic SDK error or
+    // a lower-quality attempt must not hide the cause seen on another tier.
+    synchronized void rejectedProbe(int status) {
+        if (!isActive()) return;
+        switch (status) {
+            case 401: rejected.add("需要授权（401）"); break;
+            case 403: rejected.add("访问被拒（403）"); break;
+            case 404: rejected.add("未找到资源（404）"); break;
+            case 410: rejected.add("地址已失效（410）"); break;
+            case 429: rejected.add("请求受限（429）"); break;
+        }
+    }
+
+    public synchronized String failureSummary(String fallback) {
+        return rejected.isEmpty() || !isActive() ? fallback
+                : "未能播放，部分线路" + String.join("、", rejected);
+    }
 
     // This ID is local to a single play selection. It contains no media URL
     // and never enters persisted route learning or user diagnostics.

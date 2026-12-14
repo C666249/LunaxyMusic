@@ -83,6 +83,35 @@ class LxSourceRuntime {
             }
         }
         int code=200;
+        if(mode.startsWith("notice-")){
+            if(!id.equals("qdy"))throw new Exception("音质不支持");
+            String detail=mode.substring(7);
+            if(detail.equals("stack"))throw new Exception("Error: bad address at parser.js:429:1");
+            if(detail.equals("blocked"))throw new Exception("block ip");
+            code=detail.equals("mixed")?(v.source.equals("kw")?410:403):Integer.parseInt(detail.replace("probe",""));
+        }
+        if(mode.startsWith("distinct-")) {
+            if(!id.equals("qdy"))throw new AssertionError("another provider requested");
+            String kind=mode.substring(9);
+            int n=Collections.frequency(variants,id+"|"+v.key()+"|"+q);
+            switch(v.sourceId) {
+               case "head":
+                   if(n==1){code=410;fakeClock=6_500_000_000L;}
+                   else{
+                       retryWait=waitMs;
+                       code=kind.equals("retry")||kind.equals("excluded")||kind.equals("wrong")||kind.equals("thin")?206:410;
+                       fakeClock=19_300_000_000L;
+                   }
+                   break;
+               case "other": code=404;fakeClock=12_900_000_000L;break;
+               case "first-pass":code=kind.equals("fresh")?206:404;break;
+               case "sibling":
+                   if(waitMs<1_000L)throw new java.util.concurrent.TimeoutException("sibling starved");
+                   code=switch(kind){case "401","403","429" -> Integer.parseInt(kind); case "retry" -> 404; default -> 206;};
+                   fakeClock=16_350_000_000L;break;
+               default:throw new AssertionError("unexpected alternate "+v.key());
+            }
+        }
         if(mode.startsWith("handoff-")) {
             if(!id.equals("qdy"))throw new Exception("音质不支持");
             if(v.sourceId.equals("missing") && q.equals("320k"))
@@ -428,7 +457,47 @@ public final class PlaybackRecoveryCases {
         if(kind.endsWith("late"))require(h2.ok(route,platform,quality)==1,"real READY observation lost");
     }
 
+    // Like the clean-start trace: 6.5 s gone URL, 6.4 s alternative,
+    // then only one more full slot. Try a *different exact ID* on that
+    // recently proven platform before the optional stale-URL re-resolve.
+    static void distinctFirst(String kind)throws Exception{
+        Context context=new Context();
+        LxSourceRuntime.mode="distinct-"+kind;
+        boolean wrong=kind.equals("wrong");
+        boolean blocked=List.of("401","403","429").contains(kind);
+        boolean retry=List.of("retry","excluded","wrong","thin").contains(kind);
+        Song target=ExactTrackMatcher.sanitizeVariants(new Song(ONE.title,ONE.artist,"","",ONE.durationMs,List.of(
+                exact("kw","head",ONE.artist,ONE.durationMs,true),
+                exact("kw","sibling",wrong?"其他艺人":ONE.artist,ONE.durationMs,!kind.equals("thin")),
+                exact("wy","other",ONE.artist,ONE.durationMs,true),
+                exact("kg","first-pass",ONE.artist,ONE.durationMs,true))));
+        var h=new SourceHealthStore(context);
+        h.playbackSuccess("qdy","kw","320k",600);
+        Set<String> excluded=new HashSet<>();
+        for(String id:SOURCES) if(!id.equals("qdy"))
+            for(String cat:CATS)excluded.add(id+"|"+cat+"|320k");
+        if(kind.equals("excluded"))excluded.add("qdy|kw|320k#sibling");
+        var hub=new AudioProviderHub(context,()->LxSourceRuntime.fakeClock);
+        try{
+            var candidate=hub.resolveMatrix(target,"320k",excluded,new HashSet<>(),new PlaybackTrace());
+            require(!blocked,"allowed denied ID");
+            String expected=retry?"head":kind.equals("fresh")?"first-pass":"sibling";
+            require(candidate.variant.sourceId.equals(expected),"wrong order "+candidate.variant.sourceId);
+        }catch(ResolverFailure e){require(blocked,"missed sibling "+e);}
+        finally{hub.destroy();}
+        var order=new ArrayList<>(List.of("qdy|kw:head|320k","qdy|wy:other|320k","qdy|kg:first-pass|320k"));
+        if(!List.of("excluded","wrong","thin","fresh").contains(kind))order.add("qdy|kw:sibling|320k");
+        if(retry)order.add("qdy|kw:head|320k");
+        require(LxSourceRuntime.variants.equals(order),"wrong sequence "+LxSourceRuntime.variants);
+        if(kind.equals("retry"))require(LxSourceRuntime.retryWait>0&&LxSourceRuntime.retryWait<=3650L,"over-budget refresh");
+        if(blocked)require(h.cooling("qdy","kw","128k"),"no access cooldown");
+    }
+
     public static void main(String[] args){
+        for(String value:List.of("404","410","probe401","probe403","probe429","mixed","stack","blocked"))
+            run("honest song failure: "+value,()->new SwitchHost().verifiedFailures(value));
+        for(String kind:List.of("sibling","fresh","retry","401","403","429","excluded","wrong","thin"))
+            run("distinct ID before a 410 refresh: "+kind,()->distinctFirst(kind));
         for(String value:List.of("late-full","late-short","superseded","zero","immediate-full","immediate-short"))
             run("renderer duration: "+value,()->new ReadyProofHost().verify(value));
         run("declared probe type is bounded and does not echo header values", ()->{

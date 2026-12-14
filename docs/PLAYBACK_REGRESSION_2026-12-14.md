@@ -93,3 +93,26 @@ Next isolated candidate (not a release):
 - Two coordinators sharing health state can race. A late READY or shorter error must not remove or shorten a live breaker. Scope and durations are unchanged; no altered provider, endpoint, permission, denial recovery, identity threshold or test cohort.
 - Deterministic JVM tests reproduced six handoff failures, seven overlapping cooldown failures and four duration failures before the individual fixes. After integration: 106/106 including positive controls and safe type reporting. The historical Stable lock is unchanged; the candidate lock also protects ResolutionAttempt. These tests use controlled inputs and do not establish an online pass rate.
 - Offline before push: all eight existing Stable regression commands, PlaybackRecoveryTest.py, 63 lock entries, host gate self-test, API 36 Gradle debug Java compilation and instrumentation D8 passed. Live threshold still required.
+
+## Fixed gate 4: [49319536418](https://github.com/C666249/LunaxyMusic/actions/runs/49319536418) · 58d042b
+
+Clean start, no synthetic route evidence. Android 16 emulator, same ten titles, 8/10. The first gate failed. No test of positions 11–20 and no release. All controls passed separately. The first three gates were 4/10, 4/10 and 5/10. Five of the latest eight successes used QDY × 网易 320k; source availability varies, so the change is not a controlled estimate of the effect of the patch.
+
+| # | Artist · title | Online source · native duration · observed progress |
+| --- | --- | --- |
+| 1 | 周杰伦 · 我不配 | 全豆要 QDY 酷我/320k · 288809 ms · +1182 ms |
+| 2 | 周杰伦 · 轨迹 | Not verified · 酷我 410, QQ 403 |
+| 3 | 周杰伦 · 稻香 | 全豆要 QDY 酷我/320k · 223561 ms · +1105 ms |
+| 4 | 孙燕姿 · 遇见 | 全豆要 QDY 网易/320k · 209789 ms · +1224 ms |
+| 5 | 孙燕姿 · 开始懂了 | 全豆要 QDY 网易/320k · 271542 ms · +1043 ms |
+| 6 | 王力宏 · 爱错 | 全豆要 QDY 酷我/128k · 238886 ms · +1169 ms |
+| 7 | 王力宏 · 大城小爱 | Not verified · 酷我 410 |
+| 8 | 陶喆 · 小镇姑娘 | 全豆要 QDY 网易/320k · 295706 ms · +1105 ms |
+| 9 | 陶喆 · 普通朋友 | 全豆要 QDY 网易/320k · 255164 ms · +924 ms |
+| 10 | 林俊杰 · 江南 | 全豆要 QDY 网易/320k · 267990 ms · +1112 ms |
+
+Next QA candidate, not a release:
+
+- In run 49316911822 江南 spent most of the tier retrying the same 酷我 ID after 410, leaving less than a second for another exact ID on that platform. Keep the distinct-platform first pass. Before the existing bounded 410 refresh of a recently verified route, allow one unseen exact ID on that platform to have its first chance. No increase to retries or time budget. No change to 404 or denial policy.
+- In 49319536418 the terminal errors for 轨迹 and 大城小爱 hid the earlier actual HTTP statuses. Carry only observed 401/403/404/410/429 from typed rejected probes within this one active selection. Don't expose URLs or infer licensing, location, account status or a successful switch. Do not mistake a 429 substring inside an ID for a rate-limit response.
+- JVM behavioral checks: five failures reproduced for variant ordering and eight for terminal evidence before their respective fixes; 123/123 integrated checks now pass. All eight existing Stable regression commands, 63 candidate lock entries, host gate and stage self-tests, API 36 Gradle debug Java compilation, and instrumentation D8 passed locally. None count as online evidence. These changes cannot create missing catalog entries or guarantee remote server availability.

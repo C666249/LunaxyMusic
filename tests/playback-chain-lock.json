@@ -4,7 +4,7 @@
   "app/src/main/java/com/xingyu/music/MainActivity.java#playQueue": "db2e705983b0c019fc9d3ed316214d48cf0a5f265b8b4a4d9446ec6623211de8",
   "app/src/main/java/com/xingyu/music/data/AudioCandidate.java": "d73d274fe8c847368c715b305ed880ccb5f2b8de3051bd144ba79b51b137b308",
   "app/src/main/java/com/xingyu/music/data/AudioProvider.java": "f47cb51224c018b1851c5af400cd8ea5f498370510e2940922bf04e7d54aad29",
-  "app/src/main/java/com/xingyu/music/data/AudioProviderHub.java": "7a2cad6f42a083512417f4accfac8451d0cd6b185592b256556313bb0ed902f3",
+  "app/src/main/java/com/xingyu/music/data/AudioProviderHub.java": "061ca0232ece011e181ba3ac167cf506d596a006c401c0f08d5cd89d9a9fa121",
   "app/src/main/java/com/xingyu/music/data/AudioUrlProbe.java": "1af7165f0ad8b80f60acc7bf698bf71a398f363ec91488ac2bf8f00022de02c8",
   "app/src/main/java/com/xingyu/music/data/ExactTrackMatcher.java": "f9ef5c0d1815261ed6ee36932027efb877c810973f0bcd68532822c4fe36f44e",
   "app/src/main/java/com/xingyu/music/data/Http.java": "42427f77105ae43b1f3f0b485341680c9a4c8a2ad72204333f9c1cb67b04f1d5",
@@ -43,7 +43,7 @@
   "app/src/main/java/com/xingyu/music/data/SearchPaginationApi.java": "a24ee7d2809213024350669a36ea1fea9734567d30b5fad7dbb89881a9f95d00",
   "app/src/main/java/com/xingyu/music/data/SearchPerformanceStore.java": "6a050f691494416c5049d2fc871386bd5792425f322f7ff87b3c37e367c8c347",
   "app/src/main/java/com/xingyu/music/data/SearchRanker.java": "84e16e8234ca7dd0ac4547e40ade7eea2a31e6730dfe49758725a0d388645954",
-  "app/src/main/java/com/xingyu/music/data/ResolutionAttempt.java": "c15afb21a436bb61169d84ac463dd4ad0a91ef5fc901edda9b431cec00436b03",
+  "app/src/main/java/com/xingyu/music/data/ResolutionAttempt.java": "114c54ac14a5258e666491cf68def3c12fb77eebc813ecfe09cb716c85e84cc4",
   "app/src/main/java/com/xingyu/music/data/SourceCoordinator.java": "a76de6556bdad22754aa689bd636159c0a62c47b6311be8e206b8fe136883bf0",
   "app/src/main/java/com/xingyu/music/data/SourceHealthStore.java": "71d1116eb339d05b3b8a4bdf140d9d7752417a3ecd7899679704933a54f42087",
   "app/src/main/java/com/xingyu/music/data/SourceScriptStore.java": "a689a1fa9ff741a3589d4b1dd7da409f3341fe5a998a9572ca84089807aa5149",
@@ -61,5 +61,5 @@
   "app/src/main/java/com/xingyu/music/model/Song.java": "d9917b36648085e661dca0061b62b3141829a33f164c8cdbeb23a0039cfc02f8",
   "app/src/main/java/com/xingyu/music/model/SourceVariant.java": "333af304393ce3eb126f6b168dbcfafb0fed7c0e30a056860db99a9d52cb18fb",
   "app/src/main/java/com/xingyu/music/playback/BeatAudioProcessor.java": "cd99b6b52d344af9ab2782cea7fa58957a4f38be7fd5650ee489f51db2e9b72f",
-  "app/src/main/java/com/xingyu/music/playback/PlaybackService.java": "92e16364884a64179b7b28f9c53a9a00749807216fe14645036922eae628dd25"
+  "app/src/main/java/com/xingyu/music/playback/PlaybackService.java": "aa5016040a7d2533f7e7304e3d4374080b6d82630d8f2d10daa7a8d08a3b957a"
 }
