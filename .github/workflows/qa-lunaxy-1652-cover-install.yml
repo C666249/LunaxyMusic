@@ -1,0 +1,128 @@
+name: Verify Lunaxy V164 to V165 cover install
+on:
+  push:
+    branches: [qa/lunaxy-1652-cover-install]
+permissions:
+  contents: read
+jobs:
+  compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CERT_PIN: 57ad983bf70aec4d668d2a0e6f7ea850afd0f0724f021f926372bf27b28eeddb
+      OLD_SOURCE: 6e51262fd2b236e48dc65aca2a27d35144e1e772
+      NEW_SOURCE: 64b123faba095854573c71460178a0c2ad16dd49
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Verify public manifests and both signed APKs
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'build-tools;36.0.0' 'system-images;android-36;default;x86_64'
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p evidence
+          base=https://github.com/C666249/LunaxyMusic/releases/download
+          for code in 1642 1652; do
+            curl -fsSL --retry 2 --max-time 120 "$base/lunaxy-stable-$code/LunaxyMusic-Stable-$code.apk" -o "$code.apk"
+            curl -fsSL --retry 2 --max-time 40 "$base/lunaxy-stable-$code/stable-update.json" -o "$code.json"
+          done
+          curl -fsSL --retry 2 --max-time 40 "$base/lunaxy-stable-channel/stable-update.json" -o current.json
+          cmp current.json 1652.json
+          python3 - <<'PY'
+          import json, os, hashlib
+          from pathlib import Path
+          for code, version, ref in [(1642,'164-stable','OLD_SOURCE'),(1652,'165-stable','NEW_SOURCE')]:
+              data = json.loads(Path(f'{code}.json').read_text())
+              expect = dict(channel='stable', sourceBranch='stable',
+                            sourceCommit=os.environ[ref], packageName='com.xingyu.music',
+                            versionCode=code, versionName=version,
+                            certificateSha256=os.environ['CERT_PIN'])
+              assert all(data[k]==v for k,v in expect.items()), data
+              path = Path(f'{code}.apk')
+              assert path.stat().st_size == data['sizeBytes']
+              with path.open('rb') as stream:
+                  assert hashlib.file_digest(stream,'sha256').hexdigest()==data['sha256']
+          PY
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          for code in 1642 1652; do
+            "$bt/apksigner" verify --verbose --print-certs "$code.apk" > evidence/"$code".signer.txt
+            grep -Fx "Signer #1 certificate SHA-256 digest: $CERT_PIN" evidence/"$code".signer.txt
+            test "$(grep -Ec 'Signer #[0-9]+ certificate SHA-256 digest:' evidence/"$code".signer.txt)" = 1
+            "$bt/aapt" dump badging "$code.apk" > evidence/"$code".badging.txt
+            grep -Fm1 "package: name='com.xingyu.music' versionCode='$code'" evidence/"$code".badging.txt
+          done
+      - name: Upgrade without uninstalling and launch the installed app
+        run: |
+          set -euo pipefail
+          export ANDROID_USER_HOME="$RUNNER_TEMP/lunaxy-up-android" ANDROID_AVD_HOME="$RUNNER_TEMP/lunaxy-up-avd"
+          mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME/lunaxyup.avd" evidence
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$ANDROID_AVD_HOME/lunaxyup.avd" > "$ANDROID_AVD_HOME/lunaxyup.ini"
+          cat > "$ANDROID_AVD_HOME/lunaxyup.avd/config.ini" <<'AVD'
+          AvdId=lunaxyup
+          avd.ini.displayname=Lunaxy cover installation
+          abi.type=x86_64
+          hw.cpu.arch=x86_64
+          hw.cpu.ncore=2
+          hw.ramSize=2048
+          hw.lcd.width=720
+          hw.lcd.height=1600
+          hw.lcd.density=320
+          hw.keyboard=yes
+          image.sysdir.1=system-images/android-36/default/x86_64/
+          tag.id=default
+          disk.dataPartition.size=4G
+          AVD
+          "$ANDROID_HOME/emulator/emulator" -avd lunaxyup -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swangle -port 5554 > evidence/emulator.log 2>&1 &
+          emu=$!
+          trap 'kill "$emu" 2>/dev/null || true' EXIT
+          adb=(adb -s emulator-5554)
+          timeout 120 "${adb[@]}" wait-for-device
+          for i in $(seq 1 150); do
+            kill -0 "$emu" || exit 1
+            boot="$(timeout 6 "${adb[@]}" shell getprop sys.boot_completed | tr -d '\r' || true)"
+            [[ "$boot" == 1 ]] && break
+            sleep 2
+          done
+          [[ "$boot" == 1 ]]
+          for i in $(seq 1 40); do
+            if timeout 5 "${adb[@]}" shell pm path android | grep -q '^package:'; then ready=1;break;fi
+            sleep 2
+          done
+          [[ "${ready:-0}" == 1 ]]
+          app=com.xingyu.music
+          {
+            timeout 150 "${adb[@]}" install --no-incremental 1642.apk
+            timeout 10 "${adb[@]}" shell pm grant "$app" android.permission.POST_NOTIFICATIONS
+            timeout 15 "${adb[@]}" shell dumpsys package "$app" | tr -d '\r' > evidence/before.txt
+            timeout 10 "${adb[@]}" shell cmd package list packages -U "$app" | tr -d '\r' > evidence/before-uid.txt
+            grep -m1 -E 'versionCode=1642\b' evidence/before.txt
+            grep -m1 -E 'POST_NOTIFICATIONS: granted=true' evidence/before.txt
+            timeout 150 "${adb[@]}" install --no-incremental -r 1652.apk
+            timeout 15 "${adb[@]}" shell dumpsys package "$app" | tr -d '\r' > evidence/after.txt
+            timeout 10 "${adb[@]}" shell cmd package list packages -U "$app" | tr -d '\r' > evidence/after-uid.txt
+            grep -m1 -E 'versionCode=1652\b' evidence/after.txt
+            grep -m1 -E 'POST_NOTIFICATIONS: granted=true' evidence/after.txt
+            grep -Eq "^package:$app uid:[0-9]+$" evidence/after-uid.txt
+            cmp evidence/before-uid.txt evidence/after-uid.txt
+            grep -F 'firstInstallTime=' evidence/before.txt > evidence/before-date.txt
+            grep -F 'firstInstallTime=' evidence/after.txt > evidence/after-date.txt
+            cmp evidence/before-date.txt evidence/after-date.txt
+            cat evidence/after-uid.txt evidence/after-date.txt
+            timeout 15 "${adb[@]}" shell wm dismiss-keyguard || true
+            timeout 30 "${adb[@]}" shell am start -W -n "$app/.MainActivity" | tr -d '\r' | tee evidence/launch.log
+            grep -Fx 'Status: ok' evidence/launch.log
+            sleep 4
+            timeout 10 "${adb[@]}" shell pidof "$app"
+            echo 'PASS: official V1642 -> V1652 replace install; same UID, first-install time and granted test permission; app launched.'
+          } | tee evidence/upgrade.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lunaxy-official-APK-cover-install-evidence
+          path: evidence/
