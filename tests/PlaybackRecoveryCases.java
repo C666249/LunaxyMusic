@@ -106,6 +106,10 @@ class LxSourceRuntime {
             case "forbidden": throw new Exception("HTTP 403 Forbidden");
             case "network": throw new Exception("UnknownHostException: unable to resolve host");
             case "blocked": throw new Exception("block ip");
+            case "probe401": case "probe403":
+                if(!id.equals("qdy"))throw new Exception("HTTP 403 Forbidden");
+                code=Integer.parseInt(mode.substring(5));
+                break;
             case "probe429":
                 if(!id.equals("qdy"))throw new Exception("HTTP 403 Forbidden");
                 code=429;
@@ -447,6 +451,24 @@ public final class PlaybackRecoveryCases {
         });
         for(String kind:List.of("404","410","success","clock","expired","late","dead","denied","rate","forbidden","auth","order","inconclusive","backup"))
             run("deferred HTTP refresh: "+kind,()->revisit(kind,List.of("404","410","success","clock","order","backup").contains(kind)));
+        for(int code:List.of(401,403,429,404,410))for(boolean cached:List.of(true,false))
+            run("production Media3 failure "+code+" cached="+cached,()->{
+                Context c=new Context();
+                new PlayerFailureHost(c).verify(c,code,cached);
+            });
+        for(int code:List.of(401,403,429))run("Range probe sticky access denial "+code,()->{
+            Context c=new Context();
+            var h=new SourceHealthStore(c);
+            LxSourceRuntime.mode="probe"+code;
+            var sc=new SourceCoordinator(c);
+            rejected(sc,ONE);
+            require(h.cooling("qdy","wy","128k"),"probed restriction not retained");
+            require(h.cooling("qdy","kw","128k")==(code==429),"incorrect Range probe scope");
+            calls.clear();
+            LxSourceRuntime.mode="ok";
+            try { sc.resolve(TWO,new PlaybackTrace(),Set.of()); } catch(ResolverFailure ignored) {}
+            require(calls.stream().noneMatch(z->z.startsWith("qdy|wy|")),"restricted provider reused");
+        });
         System.out.println("Playback routing: "+(total-failures)+"/"+total);
         if(failures>0)throw new AssertionError("Failures: "+failures);
     }

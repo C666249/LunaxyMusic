@@ -3,6 +3,8 @@ package com.xingyu.music.qa;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.os.Build;
@@ -19,6 +21,7 @@ import com.xingyu.music.data.ExactTrackMatcher;
 import com.xingyu.music.data.LxAudioProvider;
 import com.xingyu.music.data.PlaybackTrace;
 import com.xingyu.music.data.SourceHealthStore;
+import com.xingyu.music.data.SourceCoordinator;
 import com.xingyu.music.data.ResolverProvider;
 import com.xingyu.music.data.PlaybackUrlStore;
 import com.xingyu.music.download.OfflineStore;
@@ -49,11 +52,16 @@ import org.json.JSONObject;
 /** Cloud emulator QA. Generated PCM is the decoder control; online cases are
  * independent observations of the current candidate, not an availability guarantee. */
 public final class PlaybackEvidenceInstrumentation extends Instrumentation {
+    // Frozen ordered cumulative gates; the host independently checks every slot.
     private static final String[][] SONGS={
-        {"夏天的风","火羊瞌睡了"}, {"平凡之路","朴树"},
-        {"遇见","孙燕姿"}, {"天黑黑","孙燕姿"},
-        {"唯一","王力宏"}, {"需要人陪","王力宏"},
-        {"晴天","周杰伦"}, {"稻香","周杰伦"}
+        {"我不配","周杰伦"}, {"轨迹","周杰伦"}, {"稻香","周杰伦"},
+        {"遇见","孙燕姿"}, {"开始懂了","孙燕姿"},
+        {"爱错","王力宏"}, {"大城小爱","王力宏"},
+        {"小镇姑娘","陶喆"}, {"普通朋友","陶喆"}, {"江南","林俊杰"},
+        {"晴天","周杰伦"}, {"开不了口","周杰伦"}, {"我不难过","孙燕姿"},
+        {"落叶归根","王力宏"}, {"曹操","林俊杰"},
+        {"园游会","周杰伦"}, {"我怀念的","孙燕姿"}, {"改变自己","王力宏"},
+        {"一千年以后","林俊杰"}, {"背对背拥抱","林俊杰"}
     };
     private int index;
     private MainActivity main;
@@ -92,7 +100,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 SourceHealthStore health = new SourceHealthStore(c);
                 if (health.totalOk("qdy") != 0 || health.totalFail("qdy") != 0)
                     throw new AssertionError("a fresh disposable emulator is required for preflight");
-                verifyCachedLowRate(c,wav);
+                verifyLoopback(c,wav,false);
                 // Preflight also discovers the probe count. The artificial wy
                 // loopback must not train the subsequent real catalog search.
                 // Only this disposable debug emulator, never between real songs.
@@ -104,6 +112,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 note("online_count="+SONGS.length);
             } else if(index == SONGS.length) {
                 verifyWebViewDeadline(c);
+                verifyLoopback(c,makeTone(c),true);
             } else {
                 probe(SONGS[index][0],SONGS[index][1]);
             }
@@ -156,9 +165,9 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             Files.deleteIfExists(pin);
         }
     }
-    private void verifyCachedLowRate(Context c, File wav) throws Exception {
+    private void verifyLoopback(Context c, File wav, boolean denialMode) throws Exception {
         byte[] audio=Files.readAllBytes(wav.toPath());
-        AtomicInteger gets=new AtomicInteger();
+        AtomicInteger gets=new AtomicInteger(), denials=new AtomicInteger();
         try(ServerSocket listener=new ServerSocket(0,4,InetAddress.getByName("127.0.0.1"))){
             Thread server=new Thread(()->{
                 while(!listener.isClosed()) try(Socket request=listener.accept()){
@@ -167,14 +176,26 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                     String first=in.readLine();
                     if(first==null)continue;
                     for(String line;(line=in.readLine())!=null&&!line.isEmpty();) { }
-                    if(first.startsWith("GET "))gets.incrementAndGet();
                     var bytes=request.getOutputStream();
+                    if(denialMode && first.startsWith("GET /deny/")){
+                        String code=first.substring(10,13);
+                        if(!List.of("401","403","429").contains(code))continue;
+                        denials.incrementAndGet();
+                        bytes.write(("HTTP/1.1 "+code+" Denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                        bytes.flush();
+                        continue;
+                    }
+                    if(first.startsWith("GET "))gets.incrementAndGet();
                     bytes.write(("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: "+audio.length+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                     if(first.startsWith("GET "))bytes.write(audio);
                     bytes.flush();
                 }catch(Exception ignored){ }
             },"qa-loopback-wave");
             server.setDaemon(true);server.start();
+            if(denialMode) {
+                verifyHttpDenials(c,"http://127.0.0.1:"+listener.getLocalPort(),denials,gets);
+                return;
+            }
             Song s=new Song("wy","qa-valid-128","QA HTTP 128k cache","QA synthetic","","",12000L);
             new PlaybackUrlStore(c).put("wy",s.sourceId,"128k","http://127.0.0.1:"+listener.getLocalPort()+"/tone.wav","qdy","QA loopback");
             if(!observe(s,12_000L)||gets.get()<1)throw new AssertionError("Known exact lower-quality route did not play over HTTP");
@@ -182,6 +203,55 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             if(!trace.contains("ready-cache")||!trace.contains("playback-ok")||trace.contains(" · score="))
                 throw new AssertionError("Cache playback must not wait on a fresh provider");
             note("cache_control=HTTP_GET_READY_AND_ADVANCING");
+        }
+    }
+
+    // Runs after live probes. Exercise real Media3 HTTP status handling, using
+    // only synthetic IDs and local audio with independent preferences and scripts.
+    private void verifyHttpDenials(Context c,String base,AtomicInteger denied,AtomicInteger playable) throws Exception {
+        String suffix="qa-media-"+SystemClock.elapsedRealtime();
+        File dir=new File(c.getCacheDir(),suffix);
+        var pins=new File(dir,"lx-source-stable-v14").toPath();
+        Files.createDirectories(pins);
+        for(String id:List.of("qdy","juhe","grass","flower","sixyin","ikun"))
+            Files.write(pins.resolve(id+".js"),("// QA only; no network audio or URL callback.\n"
+                    +"globalThis.lx.send('inited',{sources:{}});").getBytes(StandardCharsets.UTF_8));
+        Context qa=new ContextWrapper(c) {
+            @Override public Context getApplicationContext(){return this;}
+            @Override public File getFilesDir(){return dir;}
+            @Override public SharedPreferences getSharedPreferences(String name,int mode){
+                return c.getSharedPreferences(suffix+"-"+name,mode);
+            }
+        };
+        Field field=PlaybackService.class.getDeclaredField("sourceCoordinator");
+        field.setAccessible(true);
+        SourceCoordinator original=(SourceCoordinator)field.get(player);
+        SourceCoordinator isolated=new SourceCoordinator(qa);
+        var health=new SourceHealthStore(qa);
+        var cache=new PlaybackUrlStore(qa);
+        try {
+            runOnMainSync(()->{try{field.set(player,isolated);}catch(Exception e){throw new AssertionError(e);}});
+            for(int code:new int[]{401,403,429}){
+                String catalog=code==401?"wy":code==403?"kw":"kg";
+                Song song=new Song(catalog,suffix+"-"+code,"QA access "+code,"synthetic","","",12000L);
+                cache.put(catalog,song.sourceId,"320k",base+"/deny/"+code+".wav","qdy","QA deny");
+                cache.put(catalog,song.sourceId,"128k",base+"/tone.wav","juhe","QA local");
+                int before=denied.get(), old=playable.get();
+                boolean advanced=observe(song,18_000L);
+                String trace=player.diagnostics();
+                note("synthetic_http="+code+" media3_denied_requests="+(denied.get()-before)
+                        +" local_audio_requests="+(playable.get()-old));
+                if(!advanced || denied.get()-before!=1 || playable.get()<=old
+                        || !trace.contains("HTTP "+code) || !trace.contains("QA local")
+                        || trace.contains("cache-stale") || trace.contains(" · score=")
+                        || !health.cooling("qdy",catalog,"128k")
+                        || health.cooling("qdy","tx","320k") != (code==429))
+                    throw new AssertionError("restricted route mishandled "+code);
+            }
+            note("http_policy_control=DENY_SCOPE_AND_PLAY_AUTHORIZED_ALTERNATE");
+        } finally {
+            runOnMainSync(()->{try{field.set(player,original);}catch(Exception e){throw new AssertionError(e);}});
+            isolated.destroy();
         }
     }
 
@@ -212,14 +282,38 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         }finally{pool.shutdownNow();}
         // One app-ranked exact recording per process. Never substitute a cover or another singer.
         for(Song candidate:SearchRanker.mergeAndRank(query,catalog,40)){
-            if(!title.equals(candidate.title)||!artist.equals(candidate.artist)||candidate.durationMs<=0)continue;
+            if(!title.equals(candidate.title)||!artist.equals(candidate.artist)||candidate.durationMs<60_000L)continue;
             Song target=ExactTrackMatcher.sanitizeVariants(candidate);
             note("catalog_selected "+query+" sources="+target.sourceLabel()+" duration_ms="+target.durationMs);
+            note("online_slot="+(index+1)+" target_key="+target.key());
             boolean played=observe(target,82_000L);
             note("online_result "+query+" "+(played?"PLAYING_AND_ADVANCING":outcome));
             return;
         }
         note("online_result "+query+" EXACT_CATALOG_MATCH_NOT_FOUND");
+    }
+    // PlaybackSnapshot.durationMs may fall back to a catalog duration when
+    // the renderer has none. Require the underlying Media3 player's duration
+    // and playing state instead of treating that fallback as independent proof.
+    private long liveDuration(Song expected) throws Exception {
+        Field field=PlaybackService.class.getDeclaredField("player");
+        field.setAccessible(true);
+        Class<?> api=field.getType();
+        var state=api.getMethod("getPlaybackState");
+        int ready=api.getField("STATE_READY").getInt(null);
+        var duration=api.getMethod("getDuration");
+        var playing=api.getMethod("isPlaying");
+        long[] read={-1L};
+        runOnMainSync(()->{
+            try {
+                Object media=field.get(player);
+                Song current=player.currentSong();
+                if(media!=null && current!=null && current.key().equals(expected.key())
+                        && ((Integer)state.invoke(media))==ready && (Boolean)playing.invoke(media))
+                    read[0]=(Long)duration.invoke(media);
+            } catch(ReflectiveOperationException e){ throw new AssertionError(e); }
+        });
+        return read[0];
     }
     private String outcome;
     private boolean observe(Song song,long timeout) throws Exception {
@@ -244,6 +338,16 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                     long at=actual.optLong("position_ms");
                     if(first<0)first=at;
                     if(at-first>=900L){
+                        if(index>=0 && index<SONGS.length) {
+                            long duration=liveDuration(song);
+                            long tolerance=Math.max(7000L,Math.min(12_000L,Math.round(song.durationMs*.03d)));
+                            if(duration<=0||Math.abs(duration-song.durationMs)>tolerance){
+                                outcome="NOT_VERIFIED_MEDIA3_DURATION";
+                                note("unverified_duration_ms="+duration);
+                                break;
+                            }
+                            note("media3_live_ready duration_ms="+duration);
+                        }
                         note("verified_progress "+song.title+" from_ms="+first+" to_ms="+at);
                         result=true;break;
                     }

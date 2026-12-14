@@ -64,6 +64,74 @@ public class Http {
         return r;
     }
 }''')
+
+    # Execute the production Media3 failure policy in an isolated JVM host. The
+    # service lifecycle, HTTP callback, local files and scheduler are controlled.
+    put(d,'android/net/Uri.java','''package android.net; public class Uri {
+        public static Uri parse(String s){return new Uri();}
+        public String getHost(){return "qa.invalid";}
+    }''')
+    service=(MUSIC/'playback/PlaybackService.java').read_text()
+    def snippet(start,end):
+        a=service.index(start)
+        return service[a:service.index(end,a)]
+    handlers=snippet('    private void handlePlayerFailure(', '    /**\n     * READY proves')
+    handlers+=snippet('    private static long cooldownForHttp(', '    private void restorePlaybackSession(')
+    put(d,'com/xingyu/music/data/PlayerFailureHost.java','''package com.xingyu.music.data;
+import java.util.*;
+import com.xingyu.music.model.Song;
+import android.content.Context;
+final class PlayerFailureHost {
+    static final class InvalidResponseCodeException extends Exception {
+        public final int responseCode;
+        InvalidResponseCodeException(int code){super("Source error");responseCode=code;}
+    }
+    private boolean cacheRefreshUsed,currentOffline,preparing,offlineBypassForCurrent;
+    private String lastError;
+    private final PlaybackTrace trace=new PlaybackTrace();
+    private final Set<String> failedRoutes=new HashSet<>();
+    private final Set<Song> offlineStore=new HashSet<>();
+    private final SourceCoordinator sourceCoordinator;
+    private SourceCoordinator.Resolution currentResolution;
+    private final Song song=PlaybackRecoveryCases.ONE;
+    private static final class NoAudio { void stop(){throw new AssertionError("offline");} }
+    private final NoAudio player=new NoAudio();
+    private Song currentSong(){return song;}
+    private void updateNotification(boolean b){}
+    private void notifyState(){}
+    private static String safeMessage(Throwable t){return String.valueOf(t.getMessage());}
+    private void resolveCurrent(){
+        try { currentResolution=sourceCoordinator.resolve(song,trace,failedRoutes); }
+        catch(ResolverFailure done){currentResolution=null;}
+        catch(Exception e){throw new AssertionError(e);}
+    }
+    PlayerFailureHost(Context c){sourceCoordinator=new SourceCoordinator(c);}
+    void verify(Context c,int code,boolean cached)throws Exception{
+        if(cached)new PlaybackUrlStore(c).put("wy","1","320k","https://qa.invalid/200","qdy","QDY");
+        for(String id:PlaybackRecoveryCases.SOURCES)if(!id.equals("qdy"))
+            for(String q:List.of("320k","128k")) failedRoutes.add(id+"|wy|"+q);
+        resolveCurrent();
+        PlaybackRecoveryCases.require(currentResolution!=null && currentResolution.fromCache==cached
+                && currentResolution.providerId.equals("qdy"),"fixture setup");
+        LxSourceRuntime.calls.clear();
+        handlePlayerFailure(new Exception("source failure",new InvalidResponseCodeException(code)));
+        var h=new SourceHealthStore(c);
+        if(code==401 || code==403 || code==429){
+            PlaybackRecoveryCases.require(LxSourceRuntime.calls.isEmpty(),"restricted Media3 response was retried");
+            PlaybackRecoveryCases.require(!cacheRefreshUsed,"denied URL consumed cache refresh");
+            long remain=h.cooldownRemaining("qdy","wy","128k");
+            long min=(code==429?20:5)*60_000L-2000L;
+            PlaybackRecoveryCases.require(remain>=min,"missing cooldown "+remain);
+            PlaybackRecoveryCases.require(h.cooling("qdy","kw","128k")==(code==429),"incorrect restriction scope");
+        } else {
+            PlaybackRecoveryCases.require(currentResolution!=null && !currentResolution.fromCache
+                    && LxSourceRuntime.calls.size()==1,"missing legal continuation");
+            if(cached) PlaybackRecoveryCases.require(cacheRefreshUsed&&currentResolution.quality.equals("320k"),
+                    "expired cache should be refreshed once");
+            else PlaybackRecoveryCases.require(currentResolution.quality.equals("128k"),"missed lower tier");
+        }
+    }
+''' + handlers + '\n}\n')
     classes = ('AudioProvider AudioCandidate AudioUrlProbe ResolutionAttempt ResolverFailure '
                'ResolverProvider TrackRouteStore SourceCoordinator SourceHealthStore TrackVariantStore '
                'PlaybackUrlStore PlaybackTrace ExactTrackMatcher AudioProviderHub LxAudioProvider '

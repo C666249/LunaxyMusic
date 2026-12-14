@@ -62,27 +62,37 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     grep -F 'cache_control=HTTP_GET_READY_AND_ADVANCING' "$out/playback.log"
     grep -F 'INSTRUMENTATION_CODE: -1' "$out/playback.log"
     count=$(sed -n 's/.*online_count=\([0-9][0-9]*\).*/\1/p' "$out/playback.log" | tail -1)
-    [[ "$count" =~ ^[1-9][0-9]*$ ]] && (( count <= 12 )) || exit 1
-    # Separate instrumentation processes discard late callbacks. Do not clear
-    # preferences: real rate limits and source cooldowns must survive each probe.
+    [[ "$count" == 20 ]] || exit 1
+    # Each gate extends the *same* cohort. The next gate must never replace,
+    # retry or skip a failure. Process boundaries only discard late callbacks:
+    # preferences, provider cooldowns and route learning are not reset.
     errors=0
-    for ((i=0; i<count; i++)); do
-        "${adb[@]}" shell am force-stop com.xingyu.music
-        log="$out/playback-$i.log"
-        if ! timeout 145 "${adb[@]}" shell am instrument -w -r -e song_index "$i" "$pkg/$class" 2>&1 | tee "$log" ||
-            ! grep -qF 'INSTRUMENTATION_CODE: -1' "$log" || ! grep -qF 'online_result ' "$log"; then
-            echo "online_harness_error song_index=$i"
-            errors=$((errors+1))
+    passed=0
+    begin=0
+    for end in 10 15 20; do
+        for ((i=begin; i<end; i++)); do
+            timeout 10 "${adb[@]}" shell am force-stop com.xingyu.music
+            log="$out/playback-$i.log"
+            if ! timeout 145 "${adb[@]}" shell am instrument -w -r -e song_index "$i" "$pkg/$class" 2>&1 | tee "$log" ||
+                ! grep -qF 'INSTRUMENTATION_CODE: -1' "$log" || ! grep -qF 'online_result ' "$log"; then
+                echo "online_harness_error song_index=$i"
+                errors=$((errors+1))
+            fi
+        done
+        if ! python3 "$root/tests/android/playback_gate.py" "$out" "$end" || (( errors != 0 )); then
+            echo "Stopped after $end; no expansion. Harness errors: $errors"
+            break
         fi
+        passed=$end
+        begin=$end
     done
-    verified=$(awk '/online_result .* PLAYING_AND_ADVANCING/{n++} END {print n+0}' "$out"/playback-*.log)
-    printf 'Online evidence: %s/%s tracks verified; harness errors: %s\n' "$verified" "$count" "$errors"
     # Run the timing control last, outside every online observation.
     "${adb[@]}" shell am force-stop com.xingyu.music
-    timeout 70 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
+    timeout 115 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
     grep -F 'webview_clock_control=DEFER_WARM_AND_IGNORE_LATE_RESULT' "$out/clock.log"
+    grep -F 'http_policy_control=DENY_SCOPE_AND_PLAY_AUTHORIZED_ALTERNATE' "$out/clock.log"
     grep -F 'INSTRUMENTATION_CODE: -1' "$out/clock.log"
-    (( errors == 0 )) || exit 1
+    (( errors == 0 && passed == count )) || exit 1
     exit 0
 fi
 queuepkg=com.xingyu.music.queueaccept155

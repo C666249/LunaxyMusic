@@ -24,6 +24,7 @@ import java.util.function.LongSupplier;
  * through every provider before an exact KW/KG variant can win.
  */
 public final class AudioProviderHub {
+    private static final long AUTH_COOLDOWN = 5L * 60L * 1000L;
     private static final long RATE_COOLDOWN = 20L * 60L * 1000L;
     private static final long BLOCK_COOLDOWN = 60L * 60L * 1000L;
     private static final long SOFT_NETWORK_COOLDOWN = 15L * 1000L;
@@ -185,7 +186,7 @@ public final class AudioProviderHub {
                     requireActive(attempt);
                     if (probe.checked && !probe.playable) {
                         ResolverFailure failure = ResolverFailure.http(probe.statusCode, "HTTP " + probe.statusCode + " · " + probe.reason);
-                        if ((probe.statusCode >= 500 && probe.statusCode <= 599) || probe.statusCode == 401 || probe.statusCode == 403)
+                        if (probe.statusCode >= 500 && probe.statusCode <= 599)
                             failure = new ResolverFailure(ResolverFailure.Kind.TRACK_UNAVAILABLE, failure.getMessage(), false);
                         trace.add("candidate-reject", provider.label() + " × " + Song.providerLabel(variant.source) + " / " + failure.getMessage());
                         boolean missing = probe.statusCode == 404 || probe.statusCode == 410;
@@ -195,7 +196,9 @@ public final class AudioProviderHub {
                         recordIfActive(attempt, () -> {
                             if (missing) health.candidateMiss(provider.id(), variant.source, quality, confirmed.getMessage());
                             else health.routeFailure(provider.id(), variant.source, quality, confirmed.getMessage(), 0L);
-                            if (probe.statusCode == 429) applyFailureScope(provider, variant.source, quality, confirmed);
+                            if (confirmed.kind == ResolverFailure.Kind.AUTH_OR_FORBIDDEN
+                                    || confirmed.kind == ResolverFailure.Kind.RATE_LIMITED)
+                                applyFailureScope(provider, variant.source, quality, confirmed);
                         });
                         if (probe.statusCode == 401 || probe.statusCode == 403 || probe.statusCode == 429
                                 || probe.statusCode >= 500) crossQualitySkips.add(pp);
@@ -306,14 +309,23 @@ public final class AudioProviderHub {
     }
 
     public void markPlaybackFailure(AudioCandidate candidate, Song song, String reason) {
+        markPlaybackFailure(candidate, song, reason, 0L, -1);
+    }
+
+    void markPlaybackFailure(AudioCandidate candidate, Song song, String reason, long cooldownMs, int status) {
         if (candidate == null || candidate.variant == null || song == null || candidate.providerId.isEmpty() || "cache".equals(candidate.providerId)) return;
         String lower = reason == null ? "" : reason.toLowerCase(java.util.Locale.ROOT);
-        health.routeFailure(candidate.providerId, candidate.variant.source, candidate.quality, reason, 0L);
+        if (status == 404 || status == 410)
+            health.candidateMiss(candidate.providerId, candidate.variant.source, candidate.quality, reason);
+        else health.routeFailure(candidate.providerId, candidate.variant.source, candidate.quality, reason, 0L);
         trackRoutes.markFreshFailure(song.key(), candidate.variant.source, candidate.quality, candidate.providerId);
-        if (ResolverFailure.classify(lower).kind == ResolverFailure.Kind.RATE_LIMITED)
-            health.globalFailure(candidate.providerId, reason, RATE_COOLDOWN);
+        ResolverFailure.Kind kind = status > 0 ? ResolverFailure.http(status, reason).kind : ResolverFailure.classify(lower).kind;
+        if (kind == ResolverFailure.Kind.RATE_LIMITED)
+            health.globalFailure(candidate.providerId, reason, Math.max(RATE_COOLDOWN, cooldownMs));
         else if (lower.contains("block ip") || lower.contains("ip 被限制") || lower.contains("当前网络被该音源限制"))
             health.globalFailure(candidate.providerId, reason, BLOCK_COOLDOWN);
+        else if (kind == ResolverFailure.Kind.AUTH_OR_FORBIDDEN)
+            health.platformFailure(candidate.providerId, candidate.variant.source, reason, Math.max(AUTH_COOLDOWN, cooldownMs));
     }
 
     public String preferredRoute(Song song, String quality) { return song == null ? "" : trackRoutes.preferredRoute(song.key(), quality); }
@@ -428,7 +440,7 @@ public final class AudioProviderHub {
             case RATE_LIMITED: health.globalFailure(provider.id(), reason, RATE_COOLDOWN); break;
             case PROVIDER_INIT_FAILED: health.globalFailure(provider.id(), reason, INIT_COOLDOWN); break;
             case PROVIDER_UNAVAILABLE: health.globalFailure(provider.id(), reason, SERVICE_COOLDOWN); break;
-            case AUTH_OR_FORBIDDEN: health.platformFailure(provider.id(), platform, reason, 5L * 60L * 1000L); break;
+            case AUTH_OR_FORBIDDEN: health.platformFailure(provider.id(), platform, reason, AUTH_COOLDOWN); break;
             case PLATFORM_UNSUPPORTED: health.platformFailure(provider.id(), platform, reason, 10L * 60L * 1000L); break;
             case NETWORK: health.routeCooldown(provider.id(), platform, quality, reason, SOFT_NETWORK_COOLDOWN); break;
             default: break;

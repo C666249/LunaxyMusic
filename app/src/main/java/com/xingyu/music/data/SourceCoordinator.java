@@ -172,7 +172,13 @@ public final class SourceCoordinator {
         variantStore.remember(r.song);
         if (!r.fromCache) cache.put(r.variant.source, r.variant.sourceId, r.quality, r.url, r.providerId, r.resolverLabel);
     }
-    public void markPlaybackFailure(Resolution r, String reason, long cooldownMs) { if (r != null && r.variant != null && r.song != null) providerHub.markPlaybackFailure(r.candidate, r.song, reason); }
+    public void markPlaybackFailure(Resolution r, String reason, long cooldownMs) {
+        markPlaybackFailure(r, reason, cooldownMs, -1);
+    }
+    public void markPlaybackFailure(Resolution r, String reason, long cooldownMs, int status) {
+        if (r != null && r.variant != null && r.song != null)
+            providerHub.markPlaybackFailure(r.candidate, r.song, reason, cooldownMs, status);
+    }
     public void invalidate(Resolution r) { if (r != null && r.variant != null) cache.invalidate(r.variant.source, r.variant.sourceId, r.quality); }
     public void resetCommunityScripts() { providerHub.resetCommunityScripts(); }
     public void resetRouteLearning() { providerHub.resetRouteLearning(); }

@@ -27,6 +27,9 @@ import androidx.media3.common.Player;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
@@ -349,7 +352,16 @@ public final class PlaybackService extends Service {
                         .build();
             }
         };
-        player = new ExoPlayer.Builder(this, renderersFactory).build();
+        // Media3 otherwise retries an HTTP denial before the service can
+        // quarantine it. Leave its normal transport and all other retries alone.
+        DefaultMediaSourceFactory media = new DefaultMediaSourceFactory(this)
+                .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy() {
+                    @Override public long getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo info) {
+                        return deniedHttp(inspectHttpFailure(info.exception).statusCode)
+                                ? C.TIME_UNSET : super.getRetryDelayMsFor(info);
+                    }
+                });
+        player = new ExoPlayer.Builder(this, renderersFactory).setMediaSourceFactory(media).build();
         player.setWakeMode(C.WAKE_MODE_LOCAL);
         player.setAudioAttributes(attrs, true);
         player.addListener(new Player.Listener() {
@@ -992,8 +1004,9 @@ public final class PlaybackService extends Service {
 
         sourceCoordinator.invalidate(failed);
 
-        // A cache hit may simply have expired. Refresh it once without penalizing the route.
-        if (failed.fromCache && !cacheRefreshUsed) {
+        // An expired address can be refreshed, but an explicit access/rate
+        // denial must be recorded before considering any other candidate.
+        if (failed.fromCache && !cacheRefreshUsed && !deniedHttp(detail.statusCode)) {
             cacheRefreshUsed = true;
             trace.add("cache-stale", "cached URL rejected; refresh route once / " + failed.routeKey);
             currentResolution = null;
@@ -1001,9 +1014,9 @@ public final class PlaybackService extends Service {
             return;
         }
 
-        // Fresh URL was actually rejected by Media3: this exact route is bad for this attempt.
+        // Media3 rejected this candidate. Pass the typed status, not only its diagnostic text.
         long cooldown = cooldownForHttp(detail.statusCode);
-        sourceCoordinator.markPlaybackFailure(failed, reason, cooldown);
+        sourceCoordinator.markPlaybackFailure(failed, reason, cooldown, detail.statusCode);
         failedRoutes.add(failed.routeKey);
         trace.add("route-failed", failed.resolverLabel + " / "
                 + Song.providerLabel(failed.variant.source) + "/" + failed.quality
@@ -1044,6 +1057,10 @@ public final class PlaybackService extends Service {
         if (code == 404 || code == 410) return 90L * 1000L;
         if (code >= 500) return 2L * 60L * 1000L;
         return 3L * 60L * 1000L;
+    }
+
+    private static boolean deniedHttp(int statusCode) {
+        return statusCode == 401 || statusCode == 403 || statusCode == 429;
     }
 
     private static HttpFailureDetail inspectHttpFailure(Throwable error) {

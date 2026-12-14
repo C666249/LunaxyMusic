@@ -1,0 +1,133 @@
+"""Independent cumulative live playback gates. No audio, URL or credentials exported."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+# Frozen in advance, including failed slots. The Android runner has its own list.
+SONGS = (
+    '我不配 周杰伦', '轨迹 周杰伦', '稻香 周杰伦', '遇见 孙燕姿', '开始懂了 孙燕姿',
+    '爱错 王力宏', '大城小爱 王力宏', '小镇姑娘 陶喆', '普通朋友 陶喆', '江南 林俊杰',
+    '晴天 周杰伦', '开不了口 周杰伦', '我不难过 孙燕姿', '落叶归根 王力宏', '曹操 林俊杰',
+    '园游会 周杰伦', '我怀念的 孙燕姿', '改变自己 王力宏', '一千年以后 林俊杰', '背对背拥抱 林俊杰',
+)
+GATES = {10: 9, 15: 14, 20: 18}
+OK = 'PLAYING_AND_ADVANCING'
+FAILURES = {'EXACT_CATALOG_MATCH_NOT_FOUND', 'NOT_VERIFIED_TIMEOUT',
+            'NOT_VERIFIED_ERROR', 'NOT_VERIFIED_MEDIA3_DURATION'}
+
+
+def one(pattern, trace):
+    matches = re.findall(pattern, trace, re.M)
+    if len(matches) != 1:
+        raise ValueError('missing or repeated evidence')
+    return matches[0]
+
+
+def read_slot(slot, trace):
+    name = SONGS[slot - 1]
+    title, artist = name.split()
+    row = dict(slot=slot, track=name, status='INVALID_EVIDENCE')
+    try:
+        if 'INSTRUMENTATION_CODE: -1' not in trace or 'HARNESS_ERROR' in trace:
+            return row
+        observed, status = one(r'^online_result (.+) (\S+)$', trace)
+        if observed != name:
+            return row
+        if status in FAILURES:
+            row['status'] = status
+            return row
+        if status != OK:
+            return row
+        target = int(one(r'^catalog_selected ' + name + r' sources=.+ duration_ms=(\d+)$', trace))
+        number, key = one(r'^online_slot=(\d+) target_key=(.+)$', trace)
+        first, last = map(int, one(r'^verified_progress ' + title + r' from_ms=(\d+) to_ms=(\d+)$', trace))
+        elapsed, snapshot = one(r'^PLAYBACK_STATE ' + title + r' elapsed_ms=(\d+) (.+)$', trace)
+        current = json.loads(snapshot)
+        song = current['song']
+        live = int(one(r'^media3_live_ready duration_ms=(\d+)$', trace))
+        route = one(r'^[\d:.]+ +playback-ok +.+ / lx-script / ([^ ]+) / backend=lx:[a-z0-9]+ / confidence (?:98|99|100)% / Media3 READY / \d+ms$', trace)
+        tolerance = min(12000, max(7000, (target * 3 + 50) // 100))
+        if (int(number) != slot or key != f'{title}|{artist}|{(target + 1000) // 2000}'
+                or song['key'] != key or song['title'] != title or song['artist'] != artist
+                or target < 60000 or abs(live - target) > tolerance or current['duration_ms'] != live
+                or current['connected'] is not True or current['playing'] is not True or 'error' in current
+                or first < 0 or last - first < 900 or current['position_ms'] != last or last > live):
+            return row
+        row.update(status=OK, route=route, target_ms=target, actual_ms=live,
+                   from_ms=first, to_ms=last, elapsed_ms=int(elapsed))
+    except (ValueError, KeyError, TypeError):
+        pass
+    return row
+
+
+def qualified(rows):
+    # Enforce previous gates too; a good last five cannot rescue a failed first ten.
+    n = len(rows)
+    return (n in GATES and all(r['slot'] == i and r['track'] == SONGS[i - 1]
+                               and r['status'] in FAILURES | {OK} for i, r in enumerate(rows, 1))
+            and all(sum(r['status'] == OK for r in rows[:k]) >= minimum
+                    for k, minimum in GATES.items() if k <= n))
+
+
+def report(directory, n):
+    if n not in GATES:
+        raise ValueError('not a cohort boundary')
+    rows = []
+    for i in range(n):
+        p = directory / f'playback-{i}.log'
+        rows.append(read_slot(i + 1, p.read_text(errors='replace') if p.exists() else ''))
+    good = sum(r['status'] == OK for r in rows)
+    passed = qualified(rows)
+    stats = dict(attempted=n, minimum=GATES[n], verified=good, passed=passed, tracks=rows)
+    (directory / f'gate-{n}.json').write_text(json.dumps(stats, ensure_ascii=False, indent=2) + '\n')
+    lines = [f"### Live gate {n}: {good}/{n} (minimum {GATES[n]}) — {'PASS' if passed else 'STOP'}",
+             '', '| # | Original track / artist | Result | READY route | Progress ms |',
+             '|--:|---|---|---|---:|']
+    for row in rows:
+        advance = f"{row['from_ms']} → {row['to_ms']}" if row['status'] == OK else '—'
+        lines.append(f"| {row['slot']} | {row['track']} | {row['status']} | {row.get('route', '—')} | {advance} |")
+    print('\n'.join(lines))
+    if os.getenv('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+            out.write('\n'.join(lines) + '\n\n')
+    return passed
+
+
+def self_test():
+    fixture = """catalog_selected 稻香 周杰伦 sources=酷我 duration_ms=223000
+online_slot=3 target_key=稻香|周杰伦|112
+media3_live_ready duration_ms=223561
+verified_progress 稻香 from_ms=524 to_ms=1711
+PLAYBACK_STATE 稻香 elapsed_ms=9358 {"connected":true,"playing":true,"position_ms":1711,"duration_ms":223561,"song":{"title":"稻香","artist":"周杰伦","key":"稻香|周杰伦|112"}}
+14:31:11.078  playback-ok  provider / lx-script / 酷我/320k / backend=lx:qdy / confidence 100% / Media3 READY / 1201ms
+online_result 稻香 周杰伦 PLAYING_AND_ADVANCING
+INSTRUMENTATION_CODE: -1"""
+    assert read_slot(3, fixture)['status'] == OK
+    assert read_slot(2, fixture)['status'] != OK
+    for old, new in [('lx-script', 'ready-cache'), ('Media3 READY', 'HTTP 200'), ('周杰伦', 'cover'),
+                     ('from_ms=524', 'from_ms=900'), ('223561', '30000'), ('|112', '|111'),
+                     ('"playing":true', '"playing":false'), ('INSTRUMENTATION_CODE: -1', 'HARNESS_ERROR')]:
+        assert read_slot(3, fixture.replace(old, new))['status'] != OK
+    rows = [dict(slot=i, track=track, status=OK) for i, track in enumerate(SONGS, 1)]
+    rows[1]['status'] = 'NOT_VERIFIED_ERROR'
+    rows[15]['status'] = 'EXACT_CATALOG_MATCH_NOT_FOUND'
+    assert all(qualified(rows[:n]) for n in GATES)
+    rows[12]['status'] = 'NOT_VERIFIED_TIMEOUT'
+    assert not qualified(rows[:15]) and not qualified(rows)
+    rows[12]['status'] = OK
+    rows[15]['status'] = OK
+    rows[3]['status'] = 'NOT_VERIFIED_ERROR'
+    assert not any(qualified(rows[:n]) for n in GATES)
+    rows[3]['status'] = 'INVALID_EVIDENCE'
+    rows[1]['status'] = OK
+    assert not qualified(rows[:10])
+    print('PASS: exact live player evidence, blocked controls, ordered and cumulative thresholds')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--self-test']:
+        self_test()
+    else:
+        sys.exit(0 if report(Path(sys.argv[1]), int(sys.argv[2])) else 1)
