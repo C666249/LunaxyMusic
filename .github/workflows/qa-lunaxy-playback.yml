@@ -1,13 +1,13 @@
-name: Lunaxy Dot playback evidence (Android 16)
+name: Lunaxy Dot 30-track playback evidence (Android 16)
 on:
   push:
-    branches: [qa/lunaxy-playback-full-pass]
+    branches: [qa/lunaxy-playback-30]
 permissions:
   contents: read
 jobs:
   emulator:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -83,15 +83,15 @@ jobs:
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard || true
           set +e
-          # Worst case: 20 x (145s per song + 10s force-stop), pre/post controls, setup.
-          timeout 3540 env LUNAXY_PLAYBACK_EVIDENCE=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
+          # Budget: 30 x (145s slot + 10s stop + kill grace), controls, setup.
+          timeout -k 10s 5500 env LUNAXY_PLAYBACK_EVIDENCE=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
           result=$?
           timeout 15 adb -s emulator-5554 logcat -d -s LunaxyPlayQA ExoPlayerImpl MediaCodec MediaCodecAudioRenderer DefaultAudioSink AndroidRuntime > emulator-logcat.log 2>&1
           exit "$result"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Lunaxy-playback-evidence
+          name: Lunaxy-playback-evidence-30
           path: |
             emulator.log
             emulator-logcat.log

@@ -59,30 +59,36 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
     # No synthetic track before the first live slot. Android and host
     # independently verify the fixed count and fresh persistent stores.
-    count=20
+    count=30
+    python3 "$root/tests/android/playback_gate.py" --manifest "$out"
     # Each gate extends the *same* cohort. The next gate must never replace,
     # retry or skip a failure. Process boundaries only discard late callbacks:
     # preferences, provider cooldowns and route learning are not reset.
     errors=0
     score_status=0
     begin=0
-    for end in 10 15 20; do
+    for end in 10 15 20 "$count"; do
         for ((i=begin; i<end; i++)); do
-            timeout 10 "${adb[@]}" shell am force-stop com.xingyu.music
             log="$out/playback-$i.log"
-            if ! timeout 145 "${adb[@]}" shell am instrument -w -r -e song_index "$i" "$pkg/$class" 2>&1 | tee "$log" ||
+            echo "online_attempt slot=$((i+1))/$count"
+            if ! timeout -k 5s 10 "${adb[@]}" shell am force-stop com.xingyu.music; then
+                echo "HARNESS_ERROR cannot isolate song_index=$i" | tee "$log"
+                errors=$((errors+1))
+                continue
+            fi
+            if ! timeout -k 5s 145 "${adb[@]}" shell am instrument -w -r -e song_index "$i" "$pkg/$class" 2>&1 | tee "$log" ||
                 ! grep -qF 'INSTRUMENTATION_CODE: -1' "$log" || ! grep -qF 'online_result ' "$log"; then
-                echo "online_harness_error song_index=$i"
+                echo "HARNESS_ERROR online_harness_error song_index=$i" | tee -a "$log"
                 errors=$((errors+1))
             fi
         done
-        # Do not terminate the fixed 20-song cohort, even if earlier slots fail.
+        # Do not terminate the fixed 30-song cohort, even if earlier slots fail.
         python3 "$root/tests/android/playback_gate.py" "$out" "$end" || score_status=$?
         begin=$end
     done
     # All synthetic controls run after scoring, even after a failed gate.
-    "${adb[@]}" shell am force-stop com.xingyu.music
-    timeout 180 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
+    timeout -k 5s 10 "${adb[@]}" shell am force-stop com.xingyu.music
+    timeout -k 5s 180 "${adb[@]}" shell am instrument -w -r -e song_index "$count" "$pkg/$class" 2>&1 | tee "$out/clock.log"
     grep -F 'offline_control=PLAYING_AND_ADVANCING' "$out/clock.log"
     grep -F 'cache_control=HTTP_GET_READY_AND_ADVANCING' "$out/clock.log"
     grep -F 'webview_clock_control=DEFER_WARM_AND_IGNORE_LATE_RESULT' "$out/clock.log"

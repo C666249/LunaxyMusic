@@ -65,7 +65,11 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         {"晴天","周杰伦"}, {"开不了口","周杰伦"}, {"我不难过","孙燕姿"},
         {"落叶归根","王力宏"}, {"曹操","林俊杰"},
         {"园游会","周杰伦"}, {"我怀念的","孙燕姿"}, {"改变自己","王力宏"},
-        {"一千年以后","林俊杰"}, {"背对背拥抱","林俊杰"}
+        {"一千年以后","林俊杰"}, {"背对背拥抱","林俊杰"},
+        // Prospectively frozen extension. No availability preselection or substitutions.
+        {"十年","陈奕迅"}, {"倒带","蔡依林"}, {"倔强","五月天"}, {"勇气","梁静茹"},
+        {"童话","光良"}, {"流年","王菲"}, {"隐形的翅膀","张韶涵"},
+        {"有何不可","许嵩"}, {"小情歌","苏打绿"}, {"痴心绝对","李圣杰"}
     };
     private int index;
     private MainActivity main;
@@ -108,7 +112,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             if (player == null) throw new AssertionError("PlaybackService not connected");
             if(index == SONGS.length) {
                 // Terminal controls only. The fixed online cohort has already been
-                // scored, even if it stopped at the first or second threshold.
+                // scored in full regardless of earlier misses.
                 verifyWebViewDeadline(c);
                 Song control = new Song("local","qa-tone", "QA 440 Hz PCM", "QA synthetic", "", "", 12000);
                 File wav = makeTone(c);
