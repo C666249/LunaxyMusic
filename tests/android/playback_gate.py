@@ -14,8 +14,8 @@ SONGS = (
 )
 # Latest requested acceptance: the first ten are observed but do not gate
 # continuation. Eligibility is still cumulative over the unchanged track slots.
-GATES = {15: 12, 20: 17}
-CHECKPOINTS = {10, *GATES}
+GATES = {20: 20}
+CHECKPOINTS = {10, 15, *GATES}
 OK = 'PLAYING_AND_ADVANCING'
 FAILURES = {'EXACT_CATALOG_MATCH_NOT_FOUND', 'NOT_VERIFIED_TIMEOUT',
             'NOT_VERIFIED_ERROR', 'NOT_VERIFIED_MEDIA3_DURATION'}
@@ -102,7 +102,7 @@ def read_slot(slot, trace):
 
 
 def qualified(rows):
-    # Require the previous 15-track gate as well for 20-track acceptance.
+    # Check every frozen slot, and require a real player advance in all 20.
     n = len(rows)
     return (n in GATES and all(r['slot'] == i and r['track'] == SONGS[i - 1]
                                and r['status'] in FAILURES | {OK} for i, r in enumerate(rows, 1))
@@ -186,22 +186,14 @@ INSTRUMENTATION_CODE: -1"""
                      ('"playing":true', '"playing":false'), ('INSTRUMENTATION_CODE: -1', 'HARNESS_ERROR')]:
         assert read_slot(3, fixture.replace(old, new))['status'] != OK
     rows = [dict(slot=i, track=track, status=OK) for i, track in enumerate(SONGS, 1)]
-    for i in [1, 6, 8]:
+    assert qualified(rows)
+    assert not qualified(rows[:10]) and not qualified(rows[:15])
+    for i in range(len(rows)):
         rows[i]['status'] = 'NOT_VERIFIED_ERROR'
-    assert not qualified(rows[:10])  # observation checkpoint, not a gate
-    assert sum(r['status'] == OK for r in rows[:10]) == 7
-    assert qualified(rows[:15]) and qualified(rows)  # 12/15 and 17/20
-    rows[15]['status'] = 'EXACT_CATALOG_MATCH_NOT_FOUND'
-    assert qualified(rows[:15]) and not qualified(rows)
-    rows[15]['status'] = OK
-    rows[12]['status'] = 'NOT_VERIFIED_TIMEOUT'
-    assert not qualified(rows[:15]) and not qualified(rows)
-    rows[12]['status'] = OK
-    rows[1]['status'] = 'INVALID_EVIDENCE'
-    assert not qualified(rows[:15]) and not qualified(rows)
-    rows[1]['status'] = OK
+        assert not qualified(rows)
+        rows[i]['status'] = OK
     rows[2]['slot'] = 1
-    assert not qualified(rows[:15])
+    assert not qualified(rows)
     print('PASS: exact live player evidence, blocked controls, ordered and cumulative thresholds')
 
 

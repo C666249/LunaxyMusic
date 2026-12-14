@@ -39,12 +39,28 @@ public final class Http {
     public static Response getNoBody(String url, Map<String, String> headers) throws Exception {
         HttpURLConnection c = open("GET", url, headers, true, 7000, 10000);
         c.setRequestProperty("Range", "bytes=0-1");
-        int code = c.getResponseCode();
-        String finalUrl = c.getURL().toString();
-        try { InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream(); if (in != null) in.close(); } catch (Exception ignored) {}
-        Map<String,String> responseHeaders = flattenHeaders(c);
-        c.disconnect();
-        return new Response(code, "", finalUrl, responseHeaders);
+        try {
+            int code = c.getResponseCode();
+            String finalUrl = c.getURL().toString();
+            Map<String,String> responseHeaders = flattenHeaders(c);
+            String prefix = "";
+            // Keep the existing two-byte Range. Read at most 48 bytes only when
+            // Content-Type suggests text; some servers ignore Range on errors.
+            // Never include the prefix in any trace or error message.
+            if ((code == 200 || code == 206)
+                    && AudioUrlProbe.suspiciousContentType(c.getHeaderField("Content-Type"))) {
+                try (InputStream stream = c.getInputStream()) {
+                    // A single bounded read: do not wait to fill the buffer.
+                    c.setReadTimeout(1200);
+                    byte[] sample = new byte[48];
+                    int size = stream == null ? -1 : stream.read(sample);
+                    if (size > 0) prefix = new String(sample, 0, size, StandardCharsets.UTF_8);
+                } catch (Exception ignored) { /* Inconclusive; leave the decision to Media3. */ }
+            }
+            return new Response(code, prefix, finalUrl, responseHeaders, new byte[0]);
+        } finally {
+            c.disconnect();
+        }
     }
 
 
