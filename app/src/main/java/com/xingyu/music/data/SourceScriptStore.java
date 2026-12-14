@@ -37,6 +37,10 @@ public final class SourceScriptStore {
     }
 
     public String load(ResolverProvider provider) throws Exception {
+        // Upstream retired this particular script in a security advisory.
+        // Do not execute a retained pin, even on upgrade. Other LX adapters
+        // still use the same sandbox and existing provider policy.
+        if ("lx".equals(provider.id)) throw new Exception(provider.label + " 音源脚本已停用");
         // Huibq is deliberately frozen to the bundled source snapshot.
         if (!provider.bundledAsset.isEmpty() && "huibq".equals(provider.id)) {
             String bundled = readAsset(provider.bundledAsset);

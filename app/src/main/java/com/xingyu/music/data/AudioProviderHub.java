@@ -44,7 +44,6 @@ public final class AudioProviderHub {
         add(app, new ResolverProvider("qdy", "全豆要 QDY", jsdelivr("qdy"), "", 108, true));
         add(app, new ResolverProvider("huibq", "Huibq", "", "source/huibq-latest.js", 102, false));
         add(app, new ResolverProvider("juhe", "Juhe 聚合", jsdelivr("juhe"), "", 116, true));
-        add(app, new ResolverProvider("lx", "LX Source", jsdelivr("lx"), "", 112, true));
         add(app, new ResolverProvider("flower", "Flower 野花", jsdelivr("flower"), "", 106, false));
         add(app, new ResolverProvider("grass", "Grass", jsdelivr("grass"), "", 100, false));
         add(app, new ResolverProvider("sixyin", "SixYin 六音", jsdelivr("sixyin"), "", 96, false));
@@ -79,11 +78,12 @@ public final class AudioProviderHub {
         int attempted = 0, visited = 0;
         long matrixStartedAt = System.currentTimeMillis();
         Set<String> deadBackends = new HashSet<>();
+        java.util.EnumSet<ResolverFailure.Kind> observedFailures = java.util.EnumSet.noneOf(ResolverFailure.Kind.class);
 
         trace.add("matrix", "quality=" + quality + " · variants=" + variantLabels(song) + " · cells=" + cells.size());
         for (RouteCell cell : cells) {
             requireActive(attempt);
-            if (visited++ >= MATRIX_MAX_VISITED_CELLS || attempted >= MATRIX_MAX_RESOLVE_ATTEMPTS
+            if (visited >= MATRIX_MAX_VISITED_CELLS || attempted >= MATRIX_MAX_RESOLVE_ATTEMPTS
                     || System.currentTimeMillis() - matrixStartedAt >= MATRIX_BUDGET_MS) {
                 trace.add("matrix-budget", "停止继续轰炸 · visited=" + visited + " · attempted=" + attempted
                         + " · elapsed=" + (System.currentTimeMillis() - matrixStartedAt) + "ms");
@@ -103,6 +103,7 @@ public final class AudioProviderHub {
                 continue;
             }
             if (excluded.contains(route)) {
+                if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")) lowerQualityMayHelp = true;
                 trace.add("route-skip", provider.label() + " × " + Song.providerLabel(variant.source) + " / " + quality + " · 本轮已失败");
                 continue;
             }
@@ -111,11 +112,14 @@ public final class AudioProviderHub {
                 continue;
             }
             if (health.cooling(provider.id(), variant.source, quality)) {
+                if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")
+                        && !health.cooling(provider.id(), variant.source, "128k")) lowerQualityMayHelp = true;
                 long seconds = Math.max(1L, health.cooldownRemaining(provider.id(), variant.source, quality) / 1000L);
                 trace.add("matrix-skip", provider.label() + " × " + Song.providerLabel(variant.source) + " · 冷却 " + seconds + "s");
                 continue;
             }
 
+            visited++; // Only cells that can actually interrogate a provider consume the cap.
             int tries = provider.aggregate() ? 2 : 1;
             for (int tryIndex = 0; tryIndex < tries; tryIndex++) {
                 requireActive(attempt);
@@ -153,8 +157,11 @@ public final class AudioProviderHub {
                                 health.routeFailure(provider.id(), variant.source, quality, confirmed.getMessage(), 0L);
                                 if (probe.statusCode == 429) applyFailureScope(provider, variant.source, quality, confirmed);
                             });
-                            if (!failure.lowerQualityMayHelp) crossQualitySkips.add(pp);
+                            if (probe.statusCode == 401 || probe.statusCode == 403 || probe.statusCode == 429
+                                    || probe.statusCode >= 500) crossQualitySkips.add(pp);
+                            else if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")) lowerQualityMayHelp = true;
                             last = failure;
+                            observedFailures.add(failure.kind);
                             if (tryIndex == 0 && (probe.statusCode == 404 || probe.statusCode == 410)) { provider.recycle(); continue; }
                             break;
                         }
@@ -181,6 +188,7 @@ public final class AudioProviderHub {
                             last = failure; friendly = failure.getMessage();
                         }
                     }
+                    observedFailures.add(failure.kind);
                     final ResolverFailure confirmedFailure = failure;
                     final String verifiedReason = friendly;
                     recordIfActive(attempt, () -> {
@@ -190,7 +198,14 @@ public final class AudioProviderHub {
                     if (failure.kind == ResolverFailure.Kind.PROVIDER_INIT_FAILED
                             || failure.kind == ResolverFailure.Kind.PROVIDER_UNAVAILABLE
                             || failure.kind == ResolverFailure.Kind.RATE_LIMITED) deadBackends.add(provider.backendGroup());
-                    if (!failure.lowerQualityMayHelp) crossQualitySkips.add(pp);
+                    switch (failure.kind) {
+                        case PLATFORM_UNSUPPORTED: case AUTH_OR_FORBIDDEN: case RATE_LIMITED:
+                        case PROVIDER_INIT_FAILED: case PROVIDER_UNAVAILABLE: case NETWORK:
+                            crossQualitySkips.add(pp);
+                            break;
+                        default:
+                            if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")) lowerQualityMayHelp = true;
+                    }
                     trace.add("resolver-fail", provider.label() + " × " + Song.providerLabel(variant.source) + " / " + friendly);
                     break;
                 }
@@ -198,7 +213,17 @@ public final class AudioProviderHub {
         }
 
         requireActive(attempt);
-        String message = attempted == 0 ? "当前矩阵没有 Provider × Catalog 声明支持 " + quality : "当前矩阵暂时没有可靠音频候选";
+        trace.add("matrix-summary", "quality=" + quality + " · actually resolved=" + attempted + " · inspected=" + visited + " · reasons=" + observedFailures);
+        String message;
+        if (observedFailures.contains(ResolverFailure.Kind.PROVIDER_INIT_FAILED))
+            message = "部分音源未能初始化，本轮没有取得可播放音频";
+        else if (observedFailures.size() == 1 && observedFailures.contains(ResolverFailure.Kind.AUTH_OR_FORBIDDEN))
+            message = "音源拒绝播放请求";
+        else if (observedFailures.size() == 1 && observedFailures.contains(ResolverFailure.Kind.RATE_LIMITED))
+            message = "音源请求受限，稍后重试";
+        else if (observedFailures.size() == 1 && observedFailures.contains(ResolverFailure.Kind.NETWORK))
+            message = "音源连接失败，本轮没有取得可播放音频";
+        else message = attempted == 0 ? "未找到当前可调用的音源（" + quality + "）" : "音源未返回可播放音频（" + quality + "）";
         throw new ResolverFailure(last == null ? ResolverFailure.Kind.TRACK_UNAVAILABLE : last.kind, message, lowerQualityMayHelp);
     }
 
@@ -214,7 +239,7 @@ public final class AudioProviderHub {
         String lower = reason == null ? "" : reason.toLowerCase(java.util.Locale.ROOT);
         health.routeFailure(candidate.providerId, candidate.variant.source, candidate.quality, reason, 0L);
         trackRoutes.markFreshFailure(song.key(), candidate.variant.source, candidate.quality, candidate.providerId);
-        if (lower.contains("429") || lower.contains("too many") || lower.contains("请求过于频繁") || lower.contains("rate"))
+        if (ResolverFailure.classify(lower).kind == ResolverFailure.Kind.RATE_LIMITED)
             health.globalFailure(candidate.providerId, reason, RATE_COOLDOWN);
         else if (lower.contains("block ip") || lower.contains("ip 被限制") || lower.contains("当前网络被该音源限制"))
             health.globalFailure(candidate.providerId, reason, BLOCK_COOLDOWN);
@@ -326,7 +351,7 @@ public final class AudioProviderHub {
     private static String friendlyReason(String m) {
         String s = m == null ? "" : m.trim(); String first = s.replace('\r','\n').split("\n",2)[0].trim(); String lower = first.toLowerCase(java.util.Locale.ROOT);
         if (lower.contains("block ip") || lower.contains("ip 被限制")) return "当前网络被该 Provider 限制，已进入保护冷却";
-        if (lower.contains("too many") || first.contains("请求过于频繁") || lower.contains("429")) return "请求频率受限，已进入保护冷却";
+        if (ResolverFailure.classify(first).kind == ResolverFailure.Kind.RATE_LIMITED) return "请求频率受限，已进入保护冷却";
         if (first.contains("初始化")) { String compact = "Provider 初始化失败" + suffix(first); return compact.length() > 110 ? compact.substring(0,110) + "…" : compact; }
         if (first.length() > 130) return first.substring(0,130) + "…"; return first.isEmpty() ? "暂时不可用" : first;
     }

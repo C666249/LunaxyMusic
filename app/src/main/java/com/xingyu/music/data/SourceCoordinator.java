@@ -62,19 +62,23 @@ public final class SourceCoordinator {
         // from its own raw metadata before it may enter Provider × Variant routing.
         Song enriched = ExactTrackMatcher.sanitizeVariants(song);
         enriched = ExactTrackMatcher.sanitizeVariants(variantStore.enrich(enriched));
-        // Never put the known-stable NetEase path behind extra catalog network calls.
-        // On-demand enrichment is reserved for TX-anchored tracks; imported playlists are also
-        // pre-enriched slowly in the background by MainActivity.
-        if ("tx".equals(song.source) && variantStore.shouldEnrich(enriched)) enriched = enricher.enrichIfNeeded(enriched, trace);
-        enriched = ExactTrackMatcher.sanitizeVariants(enriched);
+        Set<String> excluded = excludedRoutes == null ? Collections.emptySet() : excludedRoutes;
+        // A previously decoded exact route is stronger evidence than an untested
+        // high-bitrate lookup. Check both tiers before blocking on any network.
+        for (String quality : qualities(enriched)) {
+            if (attempt != null) attempt.requireActive();
+            Resolution cached = cachedRoute(enriched, quality, excluded, trace);
+            if (cached != null) return cached;
+        }
+        if ("tx".equals(song.source) && variantStore.shouldEnrich(enriched)) {
+            enriched = ExactTrackMatcher.sanitizeVariants(enricher.enrichIfNeeded(enriched, trace));
+        }
         if (attempt != null) attempt.requireActive();
         variantStore.remember(enriched);
-        List<SourceVariant> variants = enriched.variants();
-        if (variants.isEmpty()) throw new Exception("歌曲没有可用平台 ID");
+        if (enriched.variants().isEmpty()) throw new Exception("歌曲没有可用平台 ID");
         trace.add("identity", "Catalog variants=" + variantSummary(enriched) + " · anchor=" + Song.providerLabel(song.source));
 
-        Set<String> excluded = excludedRoutes == null ? Collections.emptySet() : excludedRoutes;
-        Set<String> crossQualitySkips = new HashSet<>(); // provider|platform, not whole provider
+        Set<String> crossQualitySkips = new HashSet<>();
         Exception last = null;
         for (String quality : qualities(enriched)) {
             if (attempt != null) attempt.requireActive();
@@ -87,7 +91,7 @@ public final class SourceCoordinator {
                 last = e;
                 trace.add("quality-fail", "MATRIX/" + quality + " / " + safe(e));
                 if (e instanceof ResolverFailure && !((ResolverFailure) e).lowerQualityMayHelp) {
-                    trace.add("quality-stop", "MATRIX/" + quality + " · 所有已尝试失败均与码率无关");
+                    trace.add("quality-stop", "MATRIX/" + quality + " · 未发现尚可验证的低码率路线");
                     break;
                 }
             }

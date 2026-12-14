@@ -15,7 +15,7 @@ public final class LxAudioProvider implements AudioProvider {
         // Warm only the top remote candidates. This downloads source scripts in the
         // background, never music URLs, so the first QQ fallback does not wait for
         // several serial script fetches.
-        if ("qdy".equals(spec.id) || "juhe".equals(spec.id) || "lx".equals(spec.id)) runtime();
+        if ("qdy".equals(spec.id) || "juhe".equals(spec.id)) runtime();
     }
 
     @Override public String id() { return spec.id; }
@@ -88,6 +88,9 @@ public final class LxAudioProvider implements AudioProvider {
     @Override public synchronized void destroy() { recycle(); }
 
     private synchronized LxSourceRuntime runtime() {
+        // A completed initialization failure is terminal for that instance. The
+        // hub has already recorded its cooldown before asking this route again.
+        if (runtime != null && runtime.initError() != null) recycle();
         if (runtime == null) runtime = new LxSourceRuntime(context, spec);
         return runtime;
     }

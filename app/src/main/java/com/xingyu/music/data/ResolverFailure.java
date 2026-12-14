@@ -38,17 +38,17 @@ public final class ResolverFailure extends Exception {
             return new ResolverFailure(Kind.QUALITY_UNSUPPORTED, text, true);
         if (s.contains("source not match") || s.contains("platform unsupported") || s.contains("不支持 tx") || s.contains("不支持 wy"))
             return new ResolverFailure(Kind.PLATFORM_UNSUPPORTED, text, false);
-        if (s.contains("http 401") || s.contains("http 403") || s.contains(" 401") || s.contains(" 403") || s.contains("forbidden") || s.contains("unauthorized"))
+        if (s.contains("http 401") || s.contains("http 403") || s.contains(" 401") || s.contains(" 403") || s.contains("forbidden") || s.contains("unauthorized") || s.contains("block ip") || s.contains("ip 被限制"))
             return new ResolverFailure(Kind.AUTH_OR_FORBIDDEN, text, false);
-        if (s.contains("429") || s.contains("too many") || s.contains("rate limit") || s.contains("请求过于频繁") || s.contains("频繁"))
+        if (s.matches("(?s).*\\b(?:http(?:错误)?|status(?: code)?)[ :：=]+429\\b.*") || s.contains("too many") || s.contains("rate limit") || s.contains("请求过于频繁") || s.contains("频繁"))
             return new ResolverFailure(Kind.RATE_LIMITED, text, false);
         if (s.contains("初始化") || s.contains("init failed") || s.contains("加载音源信息失败") || s.contains("脚本错误"))
             return new ResolverFailure(Kind.PROVIDER_INIT_FAILED, text, false);
         if (s.contains("http 503") || s.contains("http 502") || s.contains("http 504") || s.contains("service unavailable"))
             return new ResolverFailure(Kind.PROVIDER_UNAVAILABLE, text, false);
-        if (s.contains("404") || s.contains("410") || s.contains("get music url failed") || s.contains("not found") || s.contains("无可用播放") || s.contains("解析失败"))
+        if (s.matches("(?s).*\\b(?:http|status(?: code)?)[ :=]+(?:404|410)\\b.*") || s.contains("get music url failed") || s.contains("not found") || s.contains("无可用播放") || s.contains("解析失败"))
             return new ResolverFailure(Kind.TRACK_UNAVAILABLE, text, false);
-        if (s.contains("timeout") || s.contains("timed out") || s.contains("unknownhost") || s.contains("unable to resolve host") || s.contains("network"))
+        if (s.contains("超时") || s.contains("timeout") || s.contains("timed out") || s.contains("unknownhost") || s.contains("unable to resolve host") || s.contains("network"))
             return new ResolverFailure(Kind.NETWORK, text, false);
         if (s.contains("无效音频") || s.contains("invalid") || s.contains("candidate"))
             return new ResolverFailure(Kind.INVALID_CANDIDATE, text, false);

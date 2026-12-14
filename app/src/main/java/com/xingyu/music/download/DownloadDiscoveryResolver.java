@@ -78,7 +78,6 @@ public final class DownloadDiscoveryResolver {
         // download service from warming several resolver runtimes next to active playback.
         addSpec(new ResolverProvider("qdy", "全豆要 QDY", jsdelivr("qdy"), "", 108, true));
         addSpec(new ResolverProvider("juhe", "Juhe 聚合", jsdelivr("juhe"), "", 116, true));
-        addSpec(new ResolverProvider("lx", "LX Source", jsdelivr("lx"), "", 112, true));
         addSpec(new ResolverProvider("flower", "Flower 野花", jsdelivr("flower"), "", 106, false));
         addSpec(new ResolverProvider("grass", "Grass", jsdelivr("grass"), "", 100, false));
         addSpec(new ResolverProvider("sixyin", "SixYin 六音", jsdelivr("sixyin"), "", 96, false));

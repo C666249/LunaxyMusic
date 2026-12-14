@@ -12,11 +12,20 @@ import android.util.Log;
 import com.xingyu.music.MainActivity;
 import com.xingyu.music.data.QQMusicApi;
 import com.xingyu.music.data.NeteaseApi;
+import com.xingyu.music.data.PlaybackUrlStore;
 import com.xingyu.music.download.OfflineStore;
 import com.xingyu.music.model.Song;
 import com.xingyu.music.playback.PlaybackService;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.lang.reflect.Field;
@@ -55,6 +64,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             new OfflineStore(c).putLocalCopy(control,wav,"audio/wav");
             if (!observe(control,12_000L)) throw new AssertionError("Generated audio did not reach READY and advance");
             note("offline_control=PLAYING_AND_ADVANCING");
+            verifyCachedLowRate(c,wav);
             probe("夏天的风","火羊瞌睡了");
             probe("平凡之路","朴树");
             out.putString("stream","\n"+report);
@@ -65,6 +75,35 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             finish(Activity.RESULT_CANCELED,out);
         }
     }
+    private void verifyCachedLowRate(Context c, File wav) throws Exception {
+        byte[] audio=Files.readAllBytes(wav.toPath());
+        AtomicInteger gets=new AtomicInteger();
+        try(ServerSocket listener=new ServerSocket(0,4,InetAddress.getByName("127.0.0.1"))){
+            Thread server=new Thread(()->{
+                while(!listener.isClosed()) try(Socket request=listener.accept()){
+                    request.setSoTimeout(2500);
+                    BufferedReader in=new BufferedReader(new InputStreamReader(request.getInputStream(), StandardCharsets.US_ASCII));
+                    String first=in.readLine();
+                    if(first==null)continue;
+                    for(String line;(line=in.readLine())!=null&&!line.isEmpty();) { }
+                    if(first.startsWith("GET "))gets.incrementAndGet();
+                    var bytes=request.getOutputStream();
+                    bytes.write(("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: "+audio.length+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    if(first.startsWith("GET "))bytes.write(audio);
+                    bytes.flush();
+                }catch(Exception ignored){ }
+            },"qa-loopback-wave");
+            server.setDaemon(true);server.start();
+            Song s=new Song("wy","qa-valid-128","QA HTTP 128k cache","QA synthetic","","",12000L);
+            new PlaybackUrlStore(c).put("wy",s.sourceId,"128k","http://127.0.0.1:"+listener.getLocalPort()+"/tone.wav","qdy","QA loopback");
+            if(!observe(s,12_000L)||gets.get()<1)throw new AssertionError("Known exact lower-quality route did not play over HTTP");
+            String trace=player.diagnostics();
+            if(!trace.contains("ready-cache")||!trace.contains("playback-ok")||trace.contains(" · score="))
+                throw new AssertionError("Cache playback must not wait on a fresh provider");
+            note("cache_control=HTTP_GET_READY_AND_ADVANCING");
+        }
+    }
+
     private void probe(String title,String artist) throws Exception {
         List<Song> matches = new ArrayList<>();
         for (String provider : List.of("QQ","NetEase")) {
