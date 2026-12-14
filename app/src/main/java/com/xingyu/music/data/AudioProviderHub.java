@@ -247,6 +247,20 @@ public final class AudioProviderHub {
 
     public String preferredRoute(Song song, String quality) { return song == null ? "" : trackRoutes.preferredRoute(song.key(), quality); }
 
+    // Cache admission is subject to the same provider and health fences as fresh routes.
+    // This is a local recency ceiling, not a claim about the server's signed URL lifetime.
+    boolean mayUseReadyCache(PlaybackUrlStore.Entry cached, String platform, String quality) {
+        if (cached == null || cached.savedAt <= 0L) return false;
+        long now = System.currentTimeMillis();
+        if (cached.savedAt > now || now - cached.savedAt > RECENT_READY_WINDOW) return false;
+        for (AudioProvider provider : providers) {
+            if (provider.id().equals(cached.providerId))
+                return !health.cooling(cached.providerId, platform, quality);
+        }
+        // A retired or anonymous provider cannot be checked. Resolve afresh without deleting data.
+        return false;
+    }
+
     public void resetCommunityScripts() {
         for (AudioProvider p : providers) try { p.resetPinnedSource(); } catch (Exception ignored) { }
         recentReady.clear();

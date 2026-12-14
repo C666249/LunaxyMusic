@@ -12,6 +12,10 @@ import android.util.Log;
 import com.xingyu.music.MainActivity;
 import com.xingyu.music.data.QQMusicApi;
 import com.xingyu.music.data.NeteaseApi;
+import com.xingyu.music.data.KuwoMusicApi;
+import com.xingyu.music.data.KugouMusicApi;
+import com.xingyu.music.data.SearchRanker;
+import com.xingyu.music.data.ExactTrackMatcher;
 import com.xingyu.music.data.PlaybackUrlStore;
 import com.xingyu.music.download.OfflineStore;
 import com.xingyu.music.model.Song;
@@ -29,17 +33,32 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.lang.reflect.Field;
-import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /** Cloud emulator QA. Generated PCM is the decoder control; online cases are
- * observations of the unmodified stable app, not an availability guarantee. */
+ * independent observations of the current candidate, not an availability guarantee. */
 public final class PlaybackEvidenceInstrumentation extends Instrumentation {
+    private static final String[][] SONGS={
+        {"夏天的风","火羊瞌睡了"}, {"平凡之路","朴树"},
+        {"遇见","孙燕姿"}, {"天黑黑","孙燕姿"},
+        {"唯一","王力宏"}, {"需要人陪","王力宏"},
+        {"晴天","周杰伦"}, {"稻香","周杰伦"}
+    };
+    private int index;
     private MainActivity main;
     private PlaybackService player;
     private final StringBuilder report = new StringBuilder();
-    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        index=Integer.parseInt(args.getString("song_index","-1"));
+        start();
+    }
     @Override public void onStart() {
         Bundle out = new Bundle();
         try {
@@ -59,14 +78,17 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 SystemClock.sleep(200);
             }
             if (player == null) throw new AssertionError("PlaybackService not connected");
-            Song control = new Song("local","qa-tone", "QA 440 Hz PCM", "QA synthetic", "", "", 12000);
-            File wav = makeTone(c);
-            new OfflineStore(c).putLocalCopy(control,wav,"audio/wav");
-            if (!observe(control,12_000L)) throw new AssertionError("Generated audio did not reach READY and advance");
-            note("offline_control=PLAYING_AND_ADVANCING");
-            verifyCachedLowRate(c,wav);
-            probe("夏天的风","火羊瞌睡了");
-            probe("平凡之路","朴树");
+            if(index == -1){
+                Song control = new Song("local","qa-tone", "QA 440 Hz PCM", "QA synthetic", "", "", 12000);
+                File wav = makeTone(c);
+                new OfflineStore(c).putLocalCopy(control,wav,"audio/wav");
+                if (!observe(control,12_000L)) throw new AssertionError("Generated audio did not reach READY and advance");
+                note("offline_control=PLAYING_AND_ADVANCING");
+                verifyCachedLowRate(c,wav);
+                note("online_count="+SONGS.length);
+            } else {
+                probe(SONGS[index][0],SONGS[index][1]);
+            }
             out.putString("stream","\n"+report);
             finish(Activity.RESULT_OK,out);
         } catch (Throwable t) {
@@ -105,41 +127,66 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
     }
 
     private void probe(String title,String artist) throws Exception {
-        List<Song> matches = new ArrayList<>();
-        for (String provider : List.of("QQ","NetEase")) {
-            try {
-                List<Song> found = provider.equals("QQ") ? new QQMusicApi().search(title+" "+artist, 10)
-                        : new NeteaseApi().search(title+" "+artist,10);
-                note("catalog "+provider+" "+title+" results="+found.size());
-                for (Song s : found) if (title.equals(s.title) && s.artist.contains(artist)) {matches.add(s);break;}
-            } catch (Exception e) { note("catalog_error "+provider+" "+clean(e.getClass().getSimpleName()+": "+e.getMessage())); }
+        String query=title+" "+artist;
+        String[] providers={"tx","wy","kw","kg"};
+        List<Callable<List<Song>>> requests=List.of(
+                () -> new QQMusicApi().search(query,10), () -> new NeteaseApi().search(query,10),
+                () -> new KuwoMusicApi().search(query,10), () -> new KugouMusicApi().search(query,10));
+        Map<String,List<Song>> catalog=new LinkedHashMap<>();
+        var pool=Executors.newFixedThreadPool(2);
+        try {
+            var jobs=pool.invokeAll(requests,24,TimeUnit.SECONDS);
+            for(int i=0;i<jobs.size();i++){
+                String source=providers[i];
+                var job=jobs.get(i);
+                if(job.isCancelled()){note("catalog_timeout "+source+" "+query);continue;}
+                try{
+                    List<Song> found=job.get();
+                    catalog.put(source,found);
+                    int exact=0;
+                    for(Song s:found)if(title.equals(s.title)&&artist.equals(s.artist))exact++;
+                    note("catalog "+source+" "+query+" results="+found.size()+" exact="+exact);
+                }catch(java.util.concurrent.ExecutionException e){
+                    note("catalog_error "+source+" "+query+" "+clean(String.valueOf(e.getCause())));
+                }
+            }
+        }finally{pool.shutdownNow();}
+        // One app-ranked exact recording per process. Never substitute a cover or another singer.
+        for(Song candidate:SearchRanker.mergeAndRank(query,catalog,40)){
+            if(!title.equals(candidate.title)||!artist.equals(candidate.artist)||candidate.durationMs<=0)continue;
+            Song target=ExactTrackMatcher.sanitizeVariants(candidate);
+            note("catalog_selected "+query+" sources="+target.sourceLabel()+" duration_ms="+target.durationMs);
+            boolean played=observe(target,82_000L);
+            note("online_result "+query+" "+(played?"PLAYING_AND_ADVANCING":outcome));
+            return;
         }
-        if (matches.isEmpty()) { note("online_result "+title+" EXACT_CATALOG_MATCH_NOT_FOUND"); return; }
-        for (Song s : matches) {
-            boolean heard = observe(s,48_000L);
-            note("online_result "+title+" "+s.source+" "+(heard?"PLAYING_AND_ADVANCING":"NOT_VERIFIED"));
-            if (heard) break;
-        }
+        note("online_result "+query+" EXACT_CATALOG_MATCH_NOT_FOUND");
     }
+    private String outcome;
     private boolean observe(Song song,long timeout) throws Exception {
+        outcome="NOT_VERIFIED_TIMEOUT";
         runOnMainSync(() -> player.playQueue(List.of(song),0));
-        long deadline = SystemClock.elapsedRealtime()+timeout, first = -1;
+        long started=SystemClock.elapsedRealtime(), deadline = started+timeout, first = -1;
         JSONObject actual = null;
         boolean result = false;
         while (SystemClock.elapsedRealtime()<deadline) {
             actual = main.agentPlaybackState();
             JSONObject active=actual.optJSONObject("song");
-            if (active!=null && song.key().equals(active.optString("key"))) {
-                if(actual.optBoolean("playing")) {
+            if (active!=null && song.key().equals(active.optString("key"))
+                    && song.title.equals(active.optString("title")) && song.artist.equals(active.optString("artist"))) {
+                if(actual.has("error")){outcome="NOT_VERIFIED_ERROR";break;}
+                if(actual.optBoolean("playing") && player.diagnostics().contains("playback-ok")) {
                     long at=actual.optLong("position_ms");
                     if(first<0)first=at;
-                    if(at-first>=900L){result=true;break;}
-                }
-                if(actual.has("error"))break;
+                    if(at-first>=900L){
+                        note("verified_progress "+song.title+" from_ms="+first+" to_ms="+at);
+                        result=true;break;
+                    }
+                } else first=-1;
             }
             SystemClock.sleep(220);
         }
-        note("PLAYBACK_STATE "+song.title+" "+actual);
+        note("PLAYBACK_STATE "+song.title+" elapsed_ms="+(SystemClock.elapsedRealtime()-started)+" "+clean(String.valueOf(actual)));
         note("PLAYBACK_TRACE "+song.title+"\n"+clean(player.diagnostics()));
         return result;
     }

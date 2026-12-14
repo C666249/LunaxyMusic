@@ -57,10 +57,27 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     "${adb[@]}" install -t "$debug"
     "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
     "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-    timeout 360 "${adb[@]}" shell am instrument -w -r "$pkg/$class" 2>&1 | tee "$out/playback.log"
+    timeout 115 "${adb[@]}" shell am instrument -w -r "$pkg/$class" 2>&1 | tee "$out/playback.log"
     grep -F 'offline_control=PLAYING_AND_ADVANCING' "$out/playback.log"
     grep -F 'cache_control=HTTP_GET_READY_AND_ADVANCING' "$out/playback.log"
     grep -F 'INSTRUMENTATION_CODE: -1' "$out/playback.log"
+    count=$(sed -n 's/.*online_count=\([0-9][0-9]*\).*/\1/p' "$out/playback.log" | tail -1)
+    [[ "$count" =~ ^[1-9][0-9]*$ ]] && (( count <= 12 )) || exit 1
+    # Separate instrumentation processes discard late callbacks. Do not clear
+    # preferences: real rate limits and source cooldowns must survive each probe.
+    errors=0
+    for ((i=0; i<count; i++)); do
+        "${adb[@]}" shell am force-stop com.xingyu.music
+        log="$out/playback-$i.log"
+        if ! timeout 145 "${adb[@]}" shell am instrument -w -r -e song_index "$i" "$pkg/$class" 2>&1 | tee "$log" ||
+            ! grep -qF 'INSTRUMENTATION_CODE: -1' "$log" || ! grep -qF 'online_result ' "$log"; then
+            echo "online_harness_error song_index=$i"
+            errors=$((errors+1))
+        fi
+    done
+    verified=$(awk '/online_result .* PLAYING_AND_ADVANCING/{n++} END {print n+0}' "$out"/playback-*.log)
+    printf 'Online evidence: %s/%s tracks verified; harness errors: %s\n' "$verified" "$count" "$errors"
+    (( errors == 0 )) || exit 1
     exit 0
 fi
 queuepkg=com.xingyu.music.queueaccept155

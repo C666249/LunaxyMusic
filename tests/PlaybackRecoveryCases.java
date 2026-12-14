@@ -135,6 +135,30 @@ public final class PlaybackRecoveryCases {
         }
     }
 
+    static void cacheFence(String provider,String mode)throws Exception{
+        for(String affinity : List.of(provider, "juhe")){
+            Context c=new Context();
+            // Cover both preferred and fallback cache paths.
+            new TrackRouteStore(c).markReady(ONE.key(),"wy","128k",affinity,affinity);
+            new PlaybackUrlStore(c).put("wy","1","128k","https://qa.invalid/200",provider,provider);
+            if(mode.equals("cool")){
+                new SourceHealthStore(c).globalFailure(provider,"HTTP 429",20*60*1000L);
+            }
+            if(mode.equals("ancient") || mode.equals("future")){
+                var prefs=c.getSharedPreferences("xingyu_playback_urls_v8",0);
+                long saved=mode.equals("ancient") ? 1L : System.currentTimeMillis()+60*60*1000L;
+                var old=new org.json.JSONObject(prefs.getString("wy:1:128k","")).put("savedAt",saved);
+                prefs.edit().putString("wy:1:128k",old.toString()).apply();
+            }
+            calls.clear();
+            var r=resolve(new SourceCoordinator(c));
+            require(!r.fromCache && r.quality.equals("320k") && !calls.isEmpty(),
+                    "invalid cache displaced fresh 320k: "+r.routeKey+" "+mode+" affinity="+affinity);
+            if(mode.equals("cool")) require(calls.stream().noneMatch(s->s.startsWith(provider+"|")),
+                    "cooldown ignored on live route");
+        }
+    }
+
     public static void main(String[] args){
         run("first valid bind, not READY until player confirms",()->{
             Context c=new Context();
@@ -218,6 +242,9 @@ public final class PlaybackRecoveryCases {
             var r=resolve(sc);sc.markPlaybackFailure(r,"unsupported bitrate",0L);
             require(!new SourceHealthStore(c).cooling(r.providerId,"wy","320k"),"bitrate treated as rate limit");
         });
+        run("Retired lx no longer surfaces via its cached 128k URL",()->cacheFence("lx","retired"));
+        run("Known HTTP 429 applies before URL cache",()->cacheFence("qdy","cool"));
+        run("Ancient 128k does not outrank a valid 320k",()->{cacheFence("qdy","ancient");cacheFence("qdy","future");});
         System.out.println("Playback routing: "+(total-failures)+"/"+total);
         if(failures>0)throw new AssertionError("Failures: "+failures);
     }
