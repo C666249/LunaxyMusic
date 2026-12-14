@@ -195,6 +195,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             note("mini_progress=REAL_PLAYER_ADVANCE_AND_VERIFIED_REJECTION");
             note("mini_switch=CANCELLED_OBSOLETE_CALLBACK_AND_CURRENT_GENERATION_ONLY");
             note("mini_geometry=TITLE_COVER_PLAY_QUEUE_FIXED");
+            note("mini_status_anchor=TOP_RIGHT_10DP_GAP");
             note("mini_motion="+(reduced?"REDUCED":"NORMAL"));
         } finally {
             oldGate.countDown();newGate.countDown();lookup.countDown();switchGate.countDown();probeGate.countDown();
@@ -283,26 +284,33 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
     private Map<String,Rect> layout(){
         Map<String,Rect> out=new LinkedHashMap<>();
         runOnMainSync(()->{
-            out.put("title",rect(title));out.put("cover",rect(cover));
-            out.put("play",rect(play));out.put("queue",rect(queue));
-            Rect details=rect(artist);
+            out.put("title",localRect(title));out.put("cover",localRect(cover));
+            out.put("play",localRect(play));out.put("queue",localRect(queue));
+            out.put("artist",localRect(artist));
             if(status.isShown()){
-                Rect row=rect(status), mainText=out.get("title");
-                need(Rect.intersects(row,mainText)==false && row.top>=mainText.bottom
-                        && row.right<=mainText.right+1 && row.left>=details.right-1
-                        && !Rect.intersects(row,out.get("play")) && !Rect.intersects(row,out.get("queue")),
-                        "row overlaps existing content: "+row+" / "+out+" / artist "+details);
+                Rect badge=rect(status), mini=rect(bar);
+                int gap=Math.round(10 * bar.getResources().getDisplayMetrics().density);
+                need(status.getParent()==bar.getParent() && !status.isClickable() && !status.isFocusable(),
+                        "badge must be a passive overlay sibling");
+                need(Math.abs(badge.right-mini.right)<=1 && Math.abs(mini.top-badge.bottom-gap)<=1
+                        && !Rect.intersects(badge,mini),
+                        "expected Mini top-right with 10dp gap: "+mini+" / badge "+badge);
             }
         });
         return out;
     }
-    private Rect rect(View v){
+    private Rect localRect(View v){
         Rect r=new Rect(0,0,v.getWidth(),v.getHeight());
         bar.offsetDescendantRectToMyCoords(v,r);return r;
     }
+    private Rect rect(View v){
+        int[] xy=new int[2];
+        v.getLocationOnScreen(xy);
+        return new Rect(xy[0],xy[1],xy[0]+Math.round(v.getWidth()*v.getScaleX()),xy[1]+Math.round(v.getHeight()*v.getScaleY()));
+    }
     private void needSameGeometry(Map<String,Rect> before,String phase){
         Map<String,Rect> next=layout();
-        need(before.equals(next),"title, cover or hit targets moved on "+phase+": "+before+" -> "+next);
+        need(before.equals(next),"title, artist, cover or hit targets moved on "+phase+": "+before+" -> "+next);
     }
     private void screen(Context app,String path)throws Exception{
         Bitmap screenshot=getUiAutomation().takeScreenshot();

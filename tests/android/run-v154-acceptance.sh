@@ -85,6 +85,7 @@ if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
         grep -F 'mini_progress=REAL_PLAYER_ADVANCE_AND_VERIFIED_REJECTION' "$out/$mode/run.log"
         grep -F 'mini_switch=CANCELLED_OBSOLETE_CALLBACK_AND_CURRENT_GENERATION_ONLY' "$out/$mode/run.log"
         grep -F 'mini_geometry=TITLE_COVER_PLAY_QUEUE_FIXED' "$out/$mode/run.log"
+        grep -F 'mini_status_anchor=TOP_RIGHT_10DP_GAP' "$out/$mode/run.log"
         grep -F 'INSTRUMENTATION_CODE: -1' "$out/$mode/run.log"
         for shot in 01-finding 02-switch 03-verifying 04-check 05-collapsed 06-after-switch 07-failed; do
             test -s "$out/$mode/$shot.png"

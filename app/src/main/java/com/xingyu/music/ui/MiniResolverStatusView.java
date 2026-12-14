@@ -2,10 +2,12 @@ package com.xingyu.music.ui;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Color;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -13,7 +15,7 @@ import com.xingyu.music.model.PlaybackResolverProgress;
 import com.xingyu.music.model.PlaybackResolverProgress.Phase;
 import com.xingyu.music.model.PlaybackResolverProgress.State;
 
-/** Secondary, noninteractive mini-player line. Its geometry never changes the main transport. */
+/** Noninteractive status above the mini player; never consumes title or artist space. */
 public final class MiniResolverStatusView extends LinearLayout {
     private final AgentStatusMorphView mark;
     private final TextView text;
@@ -23,10 +25,24 @@ public final class MiniResolverStatusView extends LinearLayout {
     private long shownSelection = -1L;
     private boolean rendering = true, fading;
     private int animationToken;
+    private View anchor, locator;
+    private boolean anchorVisible;
+    private ViewTreeObserver observer;
+    private final ViewTreeObserver.OnPreDrawListener trackAnchor = () -> {
+        boolean visible = canSeeAnchor();
+        if (anchorVisible != visible) {
+            anchorVisible = visible;
+            render();
+        }
+        alignToAnchor();
+        return true;
+    };
 
     public MiniResolverStatusView(Context context) {
         super(context);
         setOrientation(HORIZONTAL);
+        int side = Ui.dp(context, 8);
+        setPadding(side, 0, side, 0);
         setGravity(Gravity.CENTER_VERTICAL);
         setClickable(false);
         setFocusable(false);
@@ -41,14 +57,52 @@ public final class MiniResolverStatusView extends LinearLayout {
         text.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         text.setSingleLine(true);
         text.setEllipsize(TextUtils.TruncateAt.END);
-        text.setMaxWidth(Ui.dp(context, 55));
+        text.setMaxWidth(Ui.dp(context, 100));
         text.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams lp = Ui.lp(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT);
         lp.setMarginStart(Ui.dp(context, 4));
         addView(text, lp);
+        refreshColors();
     }
 
-    public void refreshColors() { text.setTextColor(Ui.TEXT_2); }
+    public void anchorTo(View mini, View playlistLocator) {
+        anchor = mini;
+        locator = playlistLocator;
+    }
+
+    public void refreshColors() {
+        text.setTextColor(Ui.TEXT_2);
+        boolean solid = AppearanceSystem.reduceTransparency();
+        int bg = AppearanceSystem.isLight()
+                ? Color.argb(solid ? 255 : 240, 248, 247, 252)
+                : Color.argb(solid ? 255 : 232, 25, 26, 37);
+        setBackground(Ui.round(bg, 12, getContext()));
+    }
+
+    private boolean canSeeAnchor() {
+        return anchor != null && anchor.isShown() && anchor.getAlpha() > .05f;
+    }
+
+    private void alignToAnchor() {
+        boolean visible = anchorVisible && getVisibility() == VISIBLE && getWidth() > 0;
+        float lift = 0f;
+        if (visible) {
+            // Siblings share coordinates. Account for Mini's entry/exit translations
+            // and scale about its real pivot, without moving the actual transport.
+            float right = anchor.getX() + anchor.getPivotX()
+                    + (anchor.getWidth() - anchor.getPivotX()) * anchor.getScaleX();
+            float top = anchor.getY() + anchor.getPivotY() * (1f - anchor.getScaleY());
+            float tx = right - getRight();
+            float ty = top - Ui.dp(getContext(), 10) - getBottom();
+            if (getTranslationX() != tx) setTranslationX(tx);
+            if (getTranslationY() != ty) setTranslationY(ty);
+            if (locator != null && locator.isShown() && locator.getRight() > right - getWidth()
+                    && locator.getLeft() < right) {
+                lift = Math.max(0f, locator.getBottom() - getY() + Ui.dp(getContext(), 6));
+            }
+        }
+        if (locator != null && locator.getTranslationY() != -lift) locator.setTranslationY(-lift);
+    }
 
     public void bind(State next) {
         if (next == null) next = PlaybackResolverProgress.EMPTY;
@@ -63,8 +117,8 @@ public final class MiniResolverStatusView extends LinearLayout {
     }
 
     private boolean mayShow() {
-        return rendering && isAttachedToWindow() && getParent() instanceof View
-                && ((View) getParent()).isShown() && getWindowVisibility() == VISIBLE;
+        return rendering && isAttachedToWindow() && canSeeAnchor()
+                && getWindowVisibility() == VISIBLE;
     }
 
     private boolean reduced() {
@@ -160,7 +214,18 @@ public final class MiniResolverStatusView extends LinearLayout {
         shownSelection = -1L;
     }
 
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        observer = getViewTreeObserver();
+        observer.addOnPreDrawListener(trackAnchor);
+        anchorVisible = canSeeAnchor();
+        render();
+    }
+
     @Override protected void onDetachedFromWindow() {
+        if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(trackAnchor);
+        observer = null;
+        if (locator != null) locator.setTranslationY(0f);
         clearImmediately();
         super.onDetachedFromWindow();
     }

@@ -1992,15 +1992,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         miniArtist.setSingleLine(true);
         miniArtist.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(miniTitle, new LinearLayout.LayoutParams(-1, 0, 1f));
-        LinearLayout secondary = Ui.row(this);
-        secondary.setGravity(Gravity.CENTER_VERTICAL);
-        secondary.addView(miniArtist, new LinearLayout.LayoutParams(0, -1, 1f));
-        miniResolverStatus = new MiniResolverStatusView(this);
-        miniResolverStatus.setRendering(playerVisualsResumed);
-        LinearLayout.LayoutParams statusParams = Ui.lp(-2, -1);
-        statusParams.setMarginStart(Ui.dp(this, 6));
-        secondary.addView(miniResolverStatus, statusParams);
-        texts.addView(secondary, new LinearLayout.LayoutParams(-1, 0, 1f));
+        texts.addView(miniArtist, new LinearLayout.LayoutParams(-1, 0, 1f));
         FrameLayout.LayoutParams tp = Ui.frame(-1, Ui.dp(this, 44), Gravity.CENTER_VERTICAL);
         tp.leftMargin = Ui.dp(this, 68);
         tp.rightMargin = Ui.dp(this, 98);
@@ -2045,6 +2037,16 @@ public final class MainActivity extends Activity implements PlaybackService.List
         locateLp.rightMargin = Ui.dp(this, 24);
         locateLp.bottomMargin = Ui.dp(this, 160);
         safeLayer.addView(playlistLocateButton, locateLp);
+
+        // The playback label is an overlay sibling, not part of the transport row.
+        // Use the same right inset as the Mini card (including the safe area).
+        miniResolverStatus = new MiniResolverStatusView(this);
+        miniResolverStatus.anchorTo(miniBar, playlistLocateButton);
+        miniResolverStatus.setRendering(playerVisualsResumed);
+        FrameLayout.LayoutParams statusLp = Ui.frame(-2, Ui.dp(this, 24), Gravity.RIGHT | Gravity.BOTTOM);
+        statusLp.rightMargin = fp.rightMargin;
+        statusLp.bottomMargin = fp.bottomMargin + fp.height + Ui.dp(this, 10);
+        safeLayer.addView(miniResolverStatus, statusLp);
     }
 
     /** Bottom-anchored mini player enters as a physical object instead of popping in after service reconnect. */
