@@ -91,12 +91,14 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         {"海阔天空","Beyond"},
         {"安静","周杰伦"}
     };
+    private boolean catalogOnly;
     private int index;
     private MainActivity main;
     private PlaybackService player;
     private final StringBuilder report = new StringBuilder();
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        catalogOnly="1".equals(args.getString("catalog_only"));
         index=Integer.parseInt(args.getString("song_index","-1"));
         start();
     }
@@ -107,6 +109,12 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             if (!("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))
                     || (c.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) throw new AssertionError("isolated debug emulator required");
             if(index<0 || index>SONGS.length)throw new AssertionError("invalid playback slot");
+            if(catalogOnly) {
+                probe(SONGS[index][0],SONGS[index][1]);
+                out.putString("stream","\n"+report);
+                finish(Activity.RESULT_OK,out);
+                return;
+            }
             if(index==0) {
                 // No fixture runs before this point. Audit persistent storage before
                 // starting the Activity; never clear production data or cooldowns.
@@ -370,6 +378,15 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
                 }
             }
         }finally{pool.shutdownNow();}
+        if(catalogOnly){
+            for (var entry:catalog.entrySet()) for (Song c:entry.getValue())
+                if(title.equals(c.title) && ExactTrackMatcher.sameCredit(artist,c.artist))
+                    note("catalog_fact "+entry.getKey()+" "+title+" "+c.artist+" ms="+c.durationMs+" album="+c.album);
+            for(Song s:SearchRanker.mergeAndRank(query,catalog,40))
+                if(title.equals(s.title) && ExactTrackMatcher.sameCredit(artist,s.artist))
+                    note("rank_fact "+title+" "+s.artist+" ms="+s.durationMs+" album="+s.album+" variants="+s.sourceLabel());
+            return;
+        }
         // One app-ranked exact recording per process. Never substitute a cover or another singer.
         for(Song candidate:SearchRanker.mergeAndRank(query,catalog,40)){
             if(!title.equals(candidate.title)||!ExactTrackMatcher.sameCredit(artist,candidate.artist)||candidate.durationMs<60_000L)continue;
