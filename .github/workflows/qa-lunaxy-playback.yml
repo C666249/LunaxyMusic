@@ -2,6 +2,7 @@ name: Lunaxy V166 50-track playback evidence (Android 16)
 on:
   push:
     branches: [qa/work-playback-review]
+    paths: ['app/**', 'tests/**']
 permissions:
   contents: read
 jobs:
