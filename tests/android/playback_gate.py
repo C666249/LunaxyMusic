@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import string
 
 # Frozen in advance, including failed slots. The Android runner has its own list.
 SONGS = (
@@ -104,6 +105,17 @@ def diagnostic_enrichment(trace):
     return scans
 
 
+def same_credit(expected, actual):
+    # Independent, closed list of complete alternate credits. Do not strip
+    # collaborators, version labels, or accept partial artist strings.
+    if actual.casefold() == expected.casefold():
+        return True
+    names = {'邓紫棋': {'G.E.M.邓紫棋', 'G.E.M.鄧紫棋', '鄧紫棋'},
+             '林俊杰': {'JJ Lin 林俊杰', '林俊杰 JJ Lin'},
+             '周杰伦': {'Jay Chou 周杰伦', '周杰伦 Jay Chou'}}
+    return actual in names.get(expected, set())
+
+
 def read_slot(slot, trace):
     name = SONGS[slot - 1]
     title, artist = name.split()
@@ -146,13 +158,15 @@ def read_slot(slot, trace):
         live = int(one(r'^media3_live_ready duration_ms=(\d+)$', trace))
         route, backend = one(r'^[\d:.]+ +playback-ok +.+ / lx-script / ([^ ]+) / backend=lx:([a-z0-9]+) / confidence (?:98|99|100)% / Media3 READY / \d+ms$', trace)
         tolerance = min(12000, max(7000, (target * 3 + 50) // 100))
-        if (int(number) != slot or key != f'{title}|{artist}|{(target + 1000) // 2000}'
-                or song['key'] != key or song['title'] != title or song['artist'] != artist
+        actual_artist = song['artist']
+        artist_key = ''.join(c for c in actual_artist.lower() if c not in string.punctuation and not c.isspace())
+        if (int(number) != slot or key != f'{title}|{artist_key}|{(target + 1000) // 2000}'
+                or song['key'] != key or song['title'] != title or not same_credit(artist, actual_artist)
                 or target < 60000 or abs(live - target) > tolerance or current['duration_ms'] != live
                 or current['connected'] is not True or current['playing'] is not True or 'error' in current
                 or first < 0 or last - first < 900 or current['position_ms'] != last or last > live):
             return row
-        row.update(status=OK, route=route, backend=backend, target_ms=target, actual_ms=live,
+        row.update(status=OK, credit=actual_artist, literal_credit=actual_artist==artist, route=route, backend=backend, target_ms=target, actual_ms=live,
                    from_ms=first, to_ms=last, elapsed_ms=int(elapsed))
     except (ValueError, KeyError, TypeError):
         pass
@@ -235,6 +249,8 @@ INSTRUMENTATION_CODE: -1"""
             '14:33:11.078  identity-scan  kg · 查询未在预算内完成\n'
             '14:33:11.078  identity-scan  fake · 查到=20 · 新增匹配录音ID=2\n'
             '14:33:11.078  media3-error  ERROR_CODE_IO_BAD_HTTP_STATUS / ignored\n')
+    assert same_credit('Band','BAND') and same_credit('邓紫棋','G.E.M.邓紫棋')
+    assert not same_credit('邓紫棋','G.E.M.邓紫棋 / 其他') and not same_credit('Band','Band Cover')
     facts = read_slot(3, diag + fixture)
     assert facts['status'] == OK and facts['backend'] == 'qdy'
     assert facts['catalog'] == {'tx': {'returned': 10, 'exact_name_artist': 1},

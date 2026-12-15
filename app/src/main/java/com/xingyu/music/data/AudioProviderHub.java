@@ -190,6 +190,15 @@ public final class AudioProviderHub {
                     if (attempt != null) attempt.checkingCandidate();
                     AudioUrlProbe.Result probe = AudioUrlProbe.check(candidate.url);
                     requireActive(attempt);
+                    if (!probe.checked && !probe.playable) {
+                        deferred = true;
+                        if (attempt != null) attempt.missing(route, variant.sourceId);
+                        if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k"))
+                            lowerQualityMayHelp = true;
+                        trace.add("matrix-defer", provider.label() + " × " + Song.providerLabel(variant.source)
+                                + " / " + quality + " · 音频响应超时，继续核验其他候选");
+                        continue;
+                    }
                     if (probe.checked && !probe.playable) {
                         if (attempt != null) attempt.rejectedProbe(probe.statusCode);
                         ResolverFailure failure = ResolverFailure.http(probe.statusCode, "HTTP " + probe.statusCode + " · " + probe.reason);

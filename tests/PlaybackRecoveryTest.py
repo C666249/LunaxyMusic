@@ -57,7 +57,8 @@ public class Http {
     public static Response get(String s,Map<String,String> h,int a,int b){
         throw new AssertionError("Unexpected network IO");
     }
-    public static Response getNoBody(String url,Map<String,String> h){
+    public static Response getNoBody(String url,Map<String,String> h) throws java.net.SocketTimeoutException {
+        if(url.endsWith("/999"))throw new java.net.SocketTimeoutException();
         Response r=new Response();
         r.finalUrl=url;
         r.code=Integer.parseInt(url.substring(url.lastIndexOf('/')+1));
@@ -403,7 +404,7 @@ final class SwitchHost {
 ''' + switches + '\n}\n')
     classes = ('AudioProvider AudioCandidate AudioUrlProbe ResolutionAttempt ResolverFailure '
                'ResolverProvider TrackRouteStore SourceCoordinator SourceHealthStore TrackVariantStore TrackVariantEnricher '
-               'PlaybackUrlStore PlaybackTrace ExactTrackMatcher AudioProviderHub LxAudioProvider '
+               'PlaybackUrlStore PlaybackTrace SearchRanker ExactTrackMatcher AudioProviderHub LxAudioProvider '
                'SourceScriptStore').split()
     sources = [MUSIC/'data'/(n+'.java') for n in classes]
     sources += [MUSIC/'model'/(n+'.java') for n in ('Song','SourceVariant')]

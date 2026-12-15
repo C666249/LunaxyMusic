@@ -101,13 +101,13 @@ public final class SearchRanker {
     private static int score(String normalizedQuery, String originalQuery, Candidate c) {
         Song s = c.song;
         String rawTitle = normalize(s.title);
-        String artist = normalize(s.artist);
+        String artist = ExactTrackMatcher.creditKey(s.artist);
         int score = 0;
         String queryTitle = normalizedQuery;
         String queryArtist = "";
         String[] tokens = originalQuery == null ? new String[0] : originalQuery.trim().split("\\s+");
         if (tokens.length >= 2) {
-            queryArtist = normalize(tokens[tokens.length - 1]);
+            queryArtist = ExactTrackMatcher.creditKey(tokens[tokens.length - 1]);
             StringBuilder titlePart = new StringBuilder(); for (int i=0;i<tokens.length-1;i++) titlePart.append(tokens[i]);
             String possible = normalize(titlePart.toString()); if (!possible.isEmpty()) queryTitle = possible;
         }

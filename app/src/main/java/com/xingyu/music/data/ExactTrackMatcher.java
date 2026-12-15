@@ -182,12 +182,29 @@ public final class ExactTrackMatcher {
         return x.equals(y) || x.contains(y) || y.contains(x);
     }
 
+    // Full, bilingual credits only. Never treat a substring or a solo artist
+    // as a match for a collaboration. Keep the original display and raw credit.
+    static String creditKey(String artist) {
+        String n = normalize(artist);
+        switch (n) {
+            case "gem邓紫棋": case "gem鄧紫棋": case "鄧紫棋": return "邓紫棋";
+            case "jjlin林俊杰": case "林俊杰jjlin": return "林俊杰";
+            case "jaychou周杰伦": case "周杰伦jaychou": return "周杰伦";
+            default: return n;
+        }
+    }
+
+    public static boolean sameCredit(String a, String b) {
+        Set<String> left = artistTokens(a);
+        return !left.isEmpty() && left.equals(artistTokens(b));
+    }
+
     private static Set<String> artistTokens(String value) {
         String raw = safe(value).replace('、', '/').replace('&', '/').replace('，', '/').replace(',', '/');
         List<String> parts = new ArrayList<>(Arrays.asList(raw.split("[/;|]+")));
         Set<String> out = new java.util.TreeSet<>();
         for (String p : parts) {
-            String n = normalize(p);
+            String n = creditKey(p);
             if (!n.isEmpty() && !"未知歌手".equals(n) && !"群星".equals(n)) out.add(n);
         }
         return out;

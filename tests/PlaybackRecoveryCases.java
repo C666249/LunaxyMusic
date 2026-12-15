@@ -198,6 +198,9 @@ class LxSourceRuntime {
                         : v.sourceId.equals("second");
                 code=match ? 200 : 410;
                 break;
+            case "slow-header":
+                if(!id.equals("qdy"))throw new Exception("音质不支持");
+                code=999;break;
             case "invalid": throw new Exception("invalid musicUrl result");
             case "unsupported": throw new Exception("UNSUPPORTED wy/320k");
             case "404": case "410":
@@ -595,6 +598,14 @@ public final class PlaybackRecoveryCases {
             require(new PlaybackUrlStore(c).get("wy","1","320k")==null,"unconfirmed candidate cached");
             sc.markPlaybackSuccess(r,300);
             require(resolve(sc).fromCache&&calls.size()==1,"confirmed cache not reused");
+        });
+        run("slow response before headers does not capture renderer",()->checkLower("slow-header"));
+        run("artist credit matching is whole-token, not substring",()->{
+            require(ExactTrackMatcher.sameCredit("G.E.M.邓紫棋","邓紫棋"),"bilingual credit");
+            require(ExactTrackMatcher.sameCredit("BAND","Band"),"case");
+            require(!ExactTrackMatcher.sameCredit("G.E.M.邓紫棋 / 合唱者","邓紫棋"),"duet");
+            require(!ExactTrackMatcher.sameCredit("模仿者邓紫棋","邓紫棋"),"substring");
+            require(!ExactTrackMatcher.sameCredit("未知歌手","未知歌手"),"placeholder");
         });
         run("explicit unsupported quality",()->checkLower("unsupported"));
         run("invalid URL at high quality",()->checkLower("invalid"));

@@ -48,6 +48,10 @@ public final class AudioUrlProbe {
             // Network oddities / 5xx are not authoritative enough to discard a candidate;
             // Media3 remains the final judge.
             return new Result(false, true, r.code, r.finalUrl, type, "probe inconclusive");
+        } catch (java.net.SocketTimeoutException timeout) {
+            // No response headers. Do not hand a stalled socket to Media3 for
+            // another long wait or teach the health store a permanent failure.
+            return new Result(false, false, -1, "", "", "probe timeout");
         } catch (Exception e) {
             return new Result(false, true, -1, url, "", e.getMessage() == null ? "probe error" : e.getMessage());
         }

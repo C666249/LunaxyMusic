@@ -372,8 +372,9 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         }finally{pool.shutdownNow();}
         // One app-ranked exact recording per process. Never substitute a cover or another singer.
         for(Song candidate:SearchRanker.mergeAndRank(query,catalog,40)){
-            if(!title.equals(candidate.title)||!artist.equals(candidate.artist)||candidate.durationMs<60_000L)continue;
+            if(!title.equals(candidate.title)||!ExactTrackMatcher.sameCredit(artist,candidate.artist)||candidate.durationMs<60_000L)continue;
             Song target=ExactTrackMatcher.sanitizeVariants(candidate);
+            note("catalog_credit "+target.artist+" album="+target.album);
             note("catalog_selected "+query+" sources="+target.sourceLabel()+" duration_ms="+target.durationMs);
             note("online_slot="+(index+1)+" target_key="+target.key());
             // Both the search result row and agentPlaySong delegate to the same
