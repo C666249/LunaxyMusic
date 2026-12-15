@@ -103,14 +103,6 @@ if [[ "${LUNAXY_PLAYBACK_EVIDENCE:-0}" == 1 ]]; then
     "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
     # No synthetic track before the first live slot. Android and host
     # independently verify the fixed count and fresh persistent stores.
-    if [[ "${CATALOG_ONLY:-0}" == 1 ]]; then
-        for i in 34 44 28 2 5; do
-            "${adb[@]}" shell am force-stop com.xingyu.music
-            timeout 55 "${adb[@]}" shell am instrument -w -r -e song_index "$i" -e catalog_only 1 "$pkg/$class" | tee "$out/catalog-$i.log"
-            grep -q 'INSTRUMENTATION_CODE: -1' "$out/catalog-$i.log"
-        done
-        exit 0
-    fi
     count=50
     python3 "$root/tests/android/playback_gate.py" --manifest "$out"
     # Each gate extends the *same* cohort. The next gate must never replace,

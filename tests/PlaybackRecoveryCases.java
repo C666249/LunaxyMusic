@@ -728,6 +728,20 @@ public final class PlaybackRecoveryCases {
                 require(CatalogFixture.seen.equals(List.of("kg:20")),"unexpected metadata calls "+CatalogFixture.seen);
             } finally {e.destroy();}
         });
+        run("same title and singer cannot pool album-only alternate versions",()->{
+            Song studio=new Song("tx","a",ONE.title,ONE.artist,"首张专辑","",210000);
+            Song concert=new Song("wy","b",ONE.title,ONE.artist,"线上演唱会LIVE全纪录","",209000);
+            Song remake=new Song("kw","c",ONE.title,ONE.artist,"2021 全新录音专辑","",211000);
+            Song named=new Song("kg","d",ONE.title,ONE.artist,"首张专辑（"+ONE.artist+"版）","",210000);
+            for(Song alt:List.of(concert,remake,named)){
+                require(!ExactTrackMatcher.isExact(studio,alt),"edition leaked");
+                require(!ExactTrackMatcher.identityKey(studio).equals(ExactTrackMatcher.identityKey(alt)),"shared overlay");
+            }
+            var list=SearchRanker.mergeAndRank(ONE.title+" "+ONE.artist,
+                    Map.of("wy",List.of(concert),"kw",List.of(remake),"tx",List.of(studio),"kg",List.of(named)),10);
+            require(list.size()==4 && list.get(0)==studio,"edition suppressed original");
+            require(!ExactTrackMatcher.alternateRelease(new Song("tx","x",ONE.title,ONE.artist,"2021 录音室专辑","",210000)),"studio mistaken for remake");
+        });
         run("title index finds strongly verified sibling without changing identity",()->{
             Song anchor=new Song("tx","original",ONE.title,ONE.artist,"Album","",ONE.durationMs)
                     .withVariant(hit("kw","known",0,ONE.artist));

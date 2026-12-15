@@ -42,6 +42,7 @@ public final class SearchRanker {
         Song song;
         final Map<String,Integer> ranks = new LinkedHashMap<>();
         final Set<String> sources = new LinkedHashSet<>();
+        final Map<String,Set<String>> albumSources = new HashMap<>();
         int insertion;
         int score;
         int bestRank() { int best = 9999; for (int r : ranks.values()) best = Math.min(best, r); return best; }
@@ -75,6 +76,8 @@ public final class SearchRanker {
                         c.song = merged;
                     }
                     c.sources.add(source);
+                    String release = normalize(s.album);
+                    if (!release.isEmpty()) c.albumSources.computeIfAbsent(release, k -> new LinkedHashSet<>()).add(source);
                     c.ranks.put(source, Math.min(c.ranks.getOrDefault(source, 9999), i));
                 }
             }
@@ -130,6 +133,12 @@ public final class SearchRanker {
         if (!s.album.isEmpty()) score += 330;
         if (s.durationMs >= 90_000L && s.durationMs <= 8 * 60_000L) score += 180;
         if (s.durationMs > 0 && s.durationMs < 55_000L) score -= 900;
+        // Count platforms, not rows from a compilation. Explicitly requested
+        // editions still remain searchable and are never deleted.
+        Set<String> agreeing = c.albumSources.get(normalize(s.album));
+        if (agreeing != null && agreeing.size() >= 2) score += 480;
+        if (ExactTrackMatcher.alternateRelease(s) && !normalizedQuery.contains(normalize(s.album))
+                && !ExactTrackMatcher.hasAlternateVersionMarker(originalQuery)) score -= 3600;
         score += recordingQualityBias(s);
         String[] preferred = AMBIGUITY_HINTS.get(queryTitle);
         if (preferred != null) for (String a : preferred) if (artist.contains(normalize(a))) { score += 5400; break; }

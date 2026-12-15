@@ -37,6 +37,9 @@ public final class ExactTrackMatcher {
         if (at.isEmpty() || !at.equals(bt)) return 0d;
         if (!versionSignature(anchor.title).equals(versionSignature(candidate.title))) return 0d;
 
+        // Some catalogs put the version only on the release, leaving the
+        // title identical even for a concert, remaster or later recording.
+        if (!recordingEdition(anchor).equals(recordingEdition(candidate))) return 0d;
         Set<String> aa = artistTokens(anchor.artist);
         Set<String> ba = artistTokens(candidate.artist);
         if (aa.isEmpty() || ba.isEmpty()) return 0d;
@@ -59,10 +62,29 @@ public final class ExactTrackMatcher {
 
     public static boolean isExact(Song anchor, Song candidate) { return confidence(anchor, candidate) >= 0.98d; }
 
+    private static String recordingEdition(Song song) {
+        String album = normalize(song.album);
+        if (album.isEmpty()) return "";
+        String artist = normalize(song.artist);
+        boolean namedEdition = !artist.isEmpty() && album.endsWith(artist+"版");
+        if (namedEdition || album.contains("演唱会") || album.contains("演唱會")
+                || album.contains("音乐会现场") || album.contains("演奏会现场")
+                || album.contains("重录") || album.contains("重錄") || album.contains("重新录制")
+                || album.contains("重制版") || album.contains("重製版") || album.contains("remastered")
+                || album.contains("rerecorded") || song.album.toLowerCase(Locale.ROOT).matches(".*\\blive +(?:at|in) +.+")
+                || album.matches(".*(?:19|20)[0-9]{2}.*(?:录音专辑|錄音專輯|全新录制|全新錄製).*"))
+            return album;
+        return "";
+    }
+
+    public static boolean alternateRelease(Song song) {
+        return song != null && !recordingEdition(song).isEmpty();
+    }
+
     /** Stable overlay key. Version signature is intentionally included. */
     public static String identityKey(Song s) {
         if (s == null) return "";
-        return normalizeTitle(s.title) + "|" + String.join("/", artistTokens(s.artist)) + "|" + versionSignature(s.title);
+        return normalizeTitle(s.title) + "|" + String.join("/", artistTokens(s.artist)) + "|" + versionSignature(s.title) + (alternateRelease(s) ? "|" + recordingEdition(s) : "");
     }
 
     public static boolean hasAlternateVersionMarker(String title) { return !versionSignature(title).isEmpty(); }
