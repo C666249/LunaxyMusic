@@ -65,7 +65,31 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         {"晴天","周杰伦"}, {"开不了口","周杰伦"}, {"我不难过","孙燕姿"},
         {"落叶归根","王力宏"}, {"曹操","林俊杰"},
         {"园游会","周杰伦"}, {"我怀念的","孙燕姿"}, {"改变自己","王力宏"},
-        {"一千年以后","林俊杰"}, {"背对背拥抱","林俊杰"}
+        {"一千年以后","林俊杰"}, {"背对背拥抱","林俊杰"},
+        // Prospectively frozen extension. No availability preselection or substitutions.
+        {"十年","陈奕迅"}, {"倒带","蔡依林"}, {"倔强","五月天"}, {"勇气","梁静茹"},
+        {"童话","光良"}, {"流年","王菲"}, {"隐形的翅膀","张韶涵"},
+        {"有何不可","许嵩"}, {"小情歌","苏打绿"}, {"痴心绝对","李圣杰"},
+        {"红豆","王菲"},
+        {"七里香","周杰伦"},
+        {"演员","薛之谦"},
+        {"突然好想你","五月天"},
+        {"后来","刘若英"},
+        {"富士山下","陈奕迅"},
+        {"光年之外","邓紫棋"},
+        {"修炼爱情","林俊杰"},
+        {"日不落","蔡依林"},
+        {"天黑黑","孙燕姿"},
+        {"可惜不是你","梁静茹"},
+        {"青花瓷","周杰伦"},
+        {"平凡之路","朴树"},
+        {"南山南","马頔"},
+        {"起风了","买辣椒也用券"},
+        {"年轮","张碧晨"},
+        {"清明雨上","许嵩"},
+        {"泡沫","邓紫棋"},
+        {"海阔天空","Beyond"},
+        {"安静","周杰伦"}
     };
     private int index;
     private MainActivity main;
@@ -108,7 +132,7 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             if (player == null) throw new AssertionError("PlaybackService not connected");
             if(index == SONGS.length) {
                 // Terminal controls only. The fixed online cohort has already been
-                // scored, even if it stopped at the first or second threshold.
+                // scored in full regardless of earlier misses.
                 verifyWebViewDeadline(c);
                 Song control = new Song("local","qa-tone", "QA 440 Hz PCM", "QA synthetic", "", "", 12000);
                 File wav = makeTone(c);
@@ -348,8 +372,10 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         }finally{pool.shutdownNow();}
         // One app-ranked exact recording per process. Never substitute a cover or another singer.
         for(Song candidate:SearchRanker.mergeAndRank(query,catalog,40)){
-            if(!title.equals(candidate.title)||!artist.equals(candidate.artist)||candidate.durationMs<60_000L)continue;
+            if(!title.equals(candidate.title)||!ExactTrackMatcher.sameCredit(artist,candidate.artist)||candidate.durationMs<60_000L)continue;
+            if(ExactTrackMatcher.alternateRelease(candidate))continue;
             Song target=ExactTrackMatcher.sanitizeVariants(candidate);
+            note("catalog_credit "+target.artist+" album="+target.album);
             note("catalog_selected "+query+" sources="+target.sourceLabel()+" duration_ms="+target.durationMs);
             note("online_slot="+(index+1)+" target_key="+target.key());
             // Both the search result row and agentPlaySong delegate to the same
@@ -358,6 +384,15 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
             note("playback_entry=MainActivity.agentPlaySong_to_playPickedSong");
             runOnMainSync(() -> main.agentPlaySong(target));
             boolean played=observeStarted(target,82_000L);
+            if (!played || index==1 || index==5 || index==28 || index==49) {
+                try(FileOutputStream out=getTargetContext().openFileOutput("qa-"+index+".png",Context.MODE_PRIVATE)){
+                    var bitmap=getUiAutomation().takeScreenshot();
+                    if (bitmap!=null) {
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);
+                        bitmap.recycle();
+                    }
+                }catch(Exception ignored){note("screenshot unavailable");}
+            }
             note("online_result "+query+" "+(played?"PLAYING_AND_ADVANCING":outcome));
             return;
         }
@@ -473,5 +508,5 @@ public final class PlaybackEvidenceInstrumentation extends Instrumentation {
         return f;
     }
     private static String clean(String s) {return s==null?"":s.replaceAll("https?://[^\\s]+","[url redacted]");}
-    private void note(String s) { report.append(s).append('\n'); Log.i("LunaxyPlayQA",s); }
+    private void note(String s) { s=clean(s); report.append(s).append('\n'); Log.i("LunaxyPlayQA",s); }
 }

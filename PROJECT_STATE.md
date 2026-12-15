@@ -1,3 +1,8 @@
+# Lunaxy Stable V166 · 在线检索与录音核验
+
+- [V166 发布说明](RELEASE_NOTES_V166.md) · 166-stable（1662）。从 V165 升级，保留 Mini 玻璃进度、Agent、原签名与更新入口。
+- [50 首实测](https://github.com/C666249/LunaxyMusic/actions/runs/49436270114) 47/50。测试源码与 QA 62a3795 对齐，原 30 首 28/30，新增 20 首 19/20。保留严格原录音要求，不以多轮并集替代同轮得分。
+
 # Lunaxy Stable V165 · Mini 右上方同款玻璃播放进度
 
 - 基于 V164 Stable，保留固定签名、应用内更新和原有音源策略。

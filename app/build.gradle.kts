@@ -46,8 +46,8 @@ android {
         applicationId = "com.xingyu.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1652
-        versionName = "165-stable"
+        versionCode = 1662
+        versionName = "166-stable"
     }
 
     buildTypes {

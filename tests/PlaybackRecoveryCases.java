@@ -19,7 +19,7 @@ class CatalogFixture {
         seen.add(service+":"+limit);
         if(!service.equals(active)) return List.of();
         if(response.equals("denial")) throw new java.io.IOException("HTTP 403 private-url-test-marker");
-        if(!"测试音轨 测试艺术家".equals(query)) throw new IllegalArgumentException("query drift");
+        if(!(response.equals("focused")?"测试音轨":"测试音轨 测试艺术家").equals(query)) throw new IllegalArgumentException("query drift");
         return hits.subList(0, Math.min(limit,hits.size()));
     }
 }
@@ -126,7 +126,7 @@ class LxSourceRuntime {
         if(mode.startsWith("handoff-")) {
             if(!id.equals("qdy"))throw new Exception("音质不支持");
             if(v.sourceId.equals("missing") && q.equals("320k"))
-                code=mode.equals("handoff-404")?404:410;
+                code=mode.endsWith("204")?204:mode.endsWith("205")?205:mode.equals("handoff-404")?404:410;
             else code=206;
         }
         if(mode.startsWith("slot-")){
@@ -198,6 +198,9 @@ class LxSourceRuntime {
                         : v.sourceId.equals("second");
                 code=match ? 200 : 410;
                 break;
+            case "slow-header":
+                if(!id.equals("qdy"))throw new Exception("音质不支持");
+                code=999;break;
             case "invalid": throw new Exception("invalid musicUrl result");
             case "unsupported": throw new Exception("UNSUPPORTED wy/320k");
             case "404": case "410":
@@ -559,6 +562,8 @@ public final class PlaybackRecoveryCases {
     }
 
     public static void main(String[] args){
+        for(String kind:List.of("container","duration","transport","wrong-artist","http-401","http-403","http-429","http-410"))
+            run("content rejection scope: "+kind,()->{Context c=new Context();new PlayerFailureHost(c).verifySibling(c,kind);});
         for(String service:List.of("wy","kg","kw"))
             for(String mode:List.of("deep","raw","pair","rank","foreign","empty","borderline","version","denial"))
                 run("catalog "+service+" "+mode,()->catalogDiscovery(service,mode));
@@ -579,7 +584,7 @@ public final class PlaybackRecoveryCases {
         });
         for(String kind:List.of("1-late","2-late","3-late","1-short","1-record","2-short","3-short"))
             run("active cooldown: "+kind,()->overlappingSignals(kind));
-        for(String kind:List.of("404","410","lower","cache","fallback","reset"))
+        for(String kind:List.of("404","410","204","205","lower","cache","fallback","reset"))
             run("selection handoff: "+kind,()->new SwitchHost().rendererHandoff(kind));
         for(String mode: List.of("short","near","early","full","boundary","401","403","429"))
             run("residual wait: "+mode,()->residualWait(mode));
@@ -593,6 +598,14 @@ public final class PlaybackRecoveryCases {
             require(new PlaybackUrlStore(c).get("wy","1","320k")==null,"unconfirmed candidate cached");
             sc.markPlaybackSuccess(r,300);
             require(resolve(sc).fromCache&&calls.size()==1,"confirmed cache not reused");
+        });
+        run("slow response before headers does not capture renderer",()->checkLower("slow-header"));
+        run("artist credit matching is whole-token, not substring",()->{
+            require(ExactTrackMatcher.sameCredit("G.E.M.邓紫棋","邓紫棋"),"bilingual credit");
+            require(ExactTrackMatcher.sameCredit("BAND","Band"),"case");
+            require(!ExactTrackMatcher.sameCredit("G.E.M.邓紫棋 / 合唱者","邓紫棋"),"duet");
+            require(!ExactTrackMatcher.sameCredit("模仿者邓紫棋","邓紫棋"),"substring");
+            require(!ExactTrackMatcher.sameCredit("未知歌手","未知歌手"),"placeholder");
         });
         run("explicit unsupported quality",()->checkLower("unsupported"));
         run("invalid URL at high quality",()->checkLower("invalid"));
@@ -676,6 +689,94 @@ public final class PlaybackRecoveryCases {
                 checkLower(code);
                 require(Collections.frequency(calls,"qdy|wy|320k")==1,"same dead URL requested twice");
             }
+        });
+        for(String scenario:List.of("fresh","expired","future","denied","other-quality")){
+            run("cold start prioritizes only fresh same-route confirmed playback: "+scenario,()->{
+                Context c=new Context();
+                Song s=new Song("tx","3","测试","歌手","","",120000);
+                SourceHealthStore health=new SourceHealthStore(c);
+                health.playbackSuccess("qdy","tx",scenario.equals("other-quality")?"128k":"320k",18000L);
+                var prefs=c.getSharedPreferences("source_health_v8",Context.MODE_PRIVATE);
+                prefs.edit().putFloat("qdy|tx|320k.learnScore",0f).apply();
+                if(scenario.equals("future")||scenario.equals("expired"))
+                    prefs.edit().putLong("qdy|tx|320k.lastOk",System.currentTimeMillis()+
+                            (scenario.equals("future")?60_000L:-660_000L)).apply();
+                if(scenario.equals("denied"))health.platformFailure("qdy","tx","HTTP 403",60_000L);
+                var r=resolveImported(c,s);
+                require(r.providerId.equals(scenario.equals("fresh")?"qdy":"juhe"),
+                        "wrong cold-start priority "+r.providerId);
+                if(scenario.equals("denied"))require(calls.stream().noneMatch(x->x.startsWith("qdy|tx|")),
+                        "persisted READY bypassed access fence");
+            });
+        }
+        run("stale wrong-artist overlay does not hide fresh same-recording catalog candidate",()->{
+            Song anchor=new Song("tx","original",ONE.title,ONE.artist,"","",ONE.durationMs);
+            Context c=new Context();
+            TrackVariantStore store=new TrackVariantStore(c);
+            List<SourceVariant> v=new ArrayList<>(anchor.variants());
+            v.add(hit("kw","known-kw",0,anchor.artist).variant("kw"));
+            v.add(hit("wy","known-wy",0,anchor.artist).variant("wy"));
+            v.add(hit("kg","bad-kg",0,"different singer").variant("kg"));
+            store.remember(new Song(anchor.title,anchor.artist,anchor.album,anchor.coverUrl,anchor.durationMs,v));
+            require(store.enrich(anchor).variant("kg")!=null,"stale-data fixture did not load");
+            CatalogFixture.active="kg";CatalogFixture.hits=List.of(hit("kg","right-kg",0,anchor.artist));
+            TrackVariantEnricher e=new TrackVariantEnricher(store);
+            try {
+                Song actual=e.enrichIfNeeded(anchor,new PlaybackTrace());
+                require(actual.variant("kg")!=null && "right-kg".equals(actual.variant("kg").sourceId),
+                        "selected stale or missed exact id");
+                require(CatalogFixture.seen.equals(List.of("kg:20")),"unexpected metadata calls "+CatalogFixture.seen);
+            } finally {e.destroy();}
+        });
+        run("same title and singer cannot pool album-only alternate versions",()->{
+            Song studio=new Song("tx","a",ONE.title,ONE.artist,"首张专辑","",210000);
+            Song concert=new Song("wy","b",ONE.title,ONE.artist,"线上演唱会LIVE全纪录","",209000);
+            Song remake=new Song("kw","c",ONE.title,ONE.artist,"2021 全新录音专辑","",211000);
+            Song named=new Song("kg","d",ONE.title,ONE.artist,"首张专辑（"+ONE.artist+"版）","",210000);
+            for(Song alt:List.of(concert,remake,named)){
+                require(!ExactTrackMatcher.isExact(studio,alt),"edition leaked");
+                require(!ExactTrackMatcher.identityKey(studio).equals(ExactTrackMatcher.identityKey(alt)),"shared overlay");
+            }
+            var list=SearchRanker.mergeAndRank(ONE.title+" "+ONE.artist,
+                    Map.of("wy",List.of(concert),"kw",List.of(remake),"tx",List.of(studio),"kg",List.of(named)),10);
+            require(list.size()==4 && list.get(0)==studio,"edition suppressed original");
+            require(!ExactTrackMatcher.alternateRelease(new Song("tx","x",ONE.title,ONE.artist,"2021 录音室专辑","",210000)),"studio mistaken for remake");
+        });
+        run("title index finds strongly verified sibling without changing identity",()->{
+            Song anchor=new Song("tx","original",ONE.title,ONE.artist,"Album","",ONE.durationMs)
+                    .withVariant(hit("kw","known",0,ONE.artist));
+            CatalogFixture.active="kw";CatalogFixture.response="focused";
+            CatalogFixture.hits=List.of(hit("kw","wrong",0,"different"),hit("kw","known",0,ONE.artist),
+                    hit("kw","second",0,ONE.artist),hit("kw","third",0,ONE.artist));
+            var enricher=new TrackVariantEnricher(new TrackVariantStore(new Context()));
+            try {
+                Song result=enricher.enrichIfNeeded(anchor,new PlaybackTrace());
+                require(result.variants().size()==3 && result.variants().get(2).sourceId.equals("second")
+                        && result.key().equals(anchor.key()),"unsafe sibling merge");
+                require(Collections.frequency(CatalogFixture.seen,"kw:20")==1,"duplicate title lookup");
+            } finally {enricher.destroy();CatalogFixture.response=""; }
+        });
+        run("hash-only catalog cache keys are isolated and persistent",()->{
+            String h="0123456789ABCDEF0123456789ABCDEF";
+            var raw=new org.json.JSONObject().put("hash",h).put("audioId","0");
+            var a=new SourceVariant("kg","0",true,true,raw);
+            var b=new SourceVariant("kg","0",true,true,raw.put("hash",h.replace('A','F')));
+            require(!a.key().equals(b.key())&&!a.sourceId.equals("0")&&a.key().equals(
+                    SourceVariant.fromJson(a.toJson()).key()),"kg alias");
+            require(new SourceVariant("kg","527",true,true,raw).sourceId.equals("527"),"native id replaced");
+        });
+        run("cancelled-before-start catalog discovery does not use its 8h slot",()->{
+            Context c=new Context();
+            Song s=new Song("tx","3","测试","歌手","","",120000);
+            TrackVariantStore store=new TrackVariantStore(c);
+            TrackVariantEnricher e=new TrackVariantEnricher(store);
+            try{
+                Thread.currentThread().interrupt();
+                e.enrichIfNeeded(s,new PlaybackTrace());
+                require(Thread.currentThread().isInterrupted(),"interrupt consumed");
+                require(CatalogFixture.seen.isEmpty() && store.shouldEnrich(s),
+                        "pre-cancelled request used discovery budget");
+            } finally {Thread.interrupted();e.destroy();}
         });
         run("already initialized LX outranks cold default on a new track",()->{
             LxSourceRuntime.mode="warm";

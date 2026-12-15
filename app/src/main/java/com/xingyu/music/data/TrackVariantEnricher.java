@@ -15,8 +15,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Low-concurrency exact identity discovery for imported/library tracks. */
 public final class TrackVariantEnricher {
-    // Same first-page width as the app's ordinary catalog search. Do not start
-    // additional requests after a genuine miss, denial or rate-limit response.
+    // Single page per catalog per discovery window. No pagination or blind retries.
     private static final int CATALOG_PAGE_SIZE = 20;
     private static final int MAX_EXACT_IDS = 2;
     private static final double EXACT = 0.98d;
@@ -32,18 +31,27 @@ public final class TrackVariantEnricher {
 
     public Song enrichIfNeeded(Song song, PlaybackTrace trace) {
         if (song == null) return null;
-        Song current = store.enrich(song);
-        if (!store.shouldEnrich(current)) return current;
-        store.markEnrichAttempt(current);
+        Song current = ExactTrackMatcher.sanitizeVariants(store.enrich(song));
+        if (Thread.currentThread().isInterrupted() || !store.shouldEnrich(current)) return current;
         String query = query(current);
         List<CatalogJob> jobs = new ArrayList<>();
-        if (current.variant("kw") == null) jobs.add(new CatalogJob("kw", () -> kuwo.search(query, CATALOG_PAGE_SIZE)));
-        if (current.variant("kg") == null) jobs.add(new CatalogJob("kg", () -> kugou.search(query, CATALOG_PAGE_SIZE)));
-        // Preserve the established discovery scope, runtime budget and one
-        // metadata request per missing catalog. No new route permissions.
+        // The search page already uses title + artist. Vary retrieval, never identity:
+        // for a well-described recording look up the title index, then check raw
+        // artist, version and duration locally. Avoid broad one-character queries.
+        String title = current.title.trim();
+        boolean focused = title.codePointCount(0, title.length()) >= 2
+                && current.durationMs >= 60_000L && !current.album.trim().isEmpty()
+                && !current.artist.trim().isEmpty() && !ExactTrackMatcher.hasAlternateVersionMarker(title);
+        String alternate = focused ? title : query;
+        long kwIds = current.variants().stream().filter(v -> "kw".equals(v.source)).count();
+        boolean sparse = focused && kwIds == 1 && current.variant("kg") == null
+                && current.variant("wy") == null && "tx".equals(current.source);
+        if (kwIds == 0 || sparse) jobs.add(new CatalogJob("kw", () -> kuwo.search(alternate, CATALOG_PAGE_SIZE)));
+        if (current.variant("kg") == null) jobs.add(new CatalogJob("kg", () -> kugou.search(alternate, CATALOG_PAGE_SIZE)));
         if ("tx".equals(current.source) && current.variant("wy") == null)
             jobs.add(new CatalogJob("wy", () -> netease.search(query, CATALOG_PAGE_SIZE)));
         if (jobs.isEmpty()) return current;
+        store.markEnrichAttempt(current);
 
         try {
             List<Future<List<Song>>> futures = pool.invokeAll(jobs, 7, TimeUnit.SECONDS);
@@ -104,8 +112,10 @@ public final class TrackVariantEnricher {
         qualified.sort((a, b) -> Double.compare(b.confidence, a.confidence));
         Song result = anchor;
         Set<String> added = new HashSet<>();
+        for (SourceVariant existing : anchor.variants())
+            if (platform.equals(existing.source)) added.add(existing.sourceId);
         for (Match match : qualified) {
-            if (added.size() == MAX_EXACT_IDS || (!added.isEmpty() && match.confidence < STRONG_EXACT)) break;
+            if (added.size() >= MAX_EXACT_IDS || (!added.isEmpty() && match.confidence < STRONG_EXACT)) break;
             if (!added.add(match.variant.sourceId)) continue;
             Song source = match.song;
             result = result.withVariant(new Song(source.title, source.artist, source.album, source.coverUrl,

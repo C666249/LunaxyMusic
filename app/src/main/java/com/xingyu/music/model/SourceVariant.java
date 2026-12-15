@@ -28,7 +28,16 @@ public final class SourceVariant {
 
     public SourceVariant(String source, String sourceId, boolean quality128, boolean quality320, String rawMusicInfoJson) {
         this.source = source == null ? "" : source.trim();
-        this.sourceId = sourceId == null ? "" : sourceId.trim();
+        String id = sourceId == null ? "" : sourceId.trim();
+        // Older catalog entries can contain a real file hash but AudioID=0.
+        // Rebuild the same key on deserialization. Never share the kg:0 URL cache.
+        if ("kg".equals(this.source) && ("0".equals(id) || id.isEmpty())) {
+            try {
+                String hash = new JSONObject(rawMusicInfoJson).optString("hash", "").trim();
+                if (hash.matches("(?i)[0-9a-f]{32}")) id = hash.toLowerCase(java.util.Locale.ROOT);
+            } catch (Exception ignored) { /* No usable hash. */ }
+        }
+        this.sourceId = id;
         this.quality128 = quality128;
         this.quality320 = quality320;
         this.rawMusicInfoJson = rawMusicInfoJson == null ? "" : rawMusicInfoJson.trim();

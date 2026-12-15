@@ -190,6 +190,15 @@ public final class AudioProviderHub {
                     if (attempt != null) attempt.checkingCandidate();
                     AudioUrlProbe.Result probe = AudioUrlProbe.check(candidate.url);
                     requireActive(attempt);
+                    if (!probe.checked && !probe.playable) {
+                        deferred = true;
+                        if (attempt != null) attempt.missing(route, variant.sourceId);
+                        if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k"))
+                            lowerQualityMayHelp = true;
+                        trace.add("matrix-defer", provider.label() + " × " + Song.providerLabel(variant.source)
+                                + " / " + quality + " · 音频响应超时，继续核验其他候选");
+                        continue;
+                    }
                     if (probe.checked && !probe.playable) {
                         if (attempt != null) attempt.rejectedProbe(probe.statusCode);
                         ResolverFailure failure = ResolverFailure.http(probe.statusCode, "HTTP " + probe.statusCode + " · " + probe.reason);
@@ -199,12 +208,13 @@ public final class AudioProviderHub {
                         boolean missing = probe.statusCode == 404 || probe.statusCode == 410;
                         // Keep the local one-time refresh eligible. Only a later
                         // renderer fallback needs this exact ID's miss evidence.
-                        if (missing && attempt != null) attempt.missing(route, variant.sourceId);
+                        boolean candidateOnly = missing || (probe.statusCode >= 200 && probe.statusCode < 300);
+                        if (candidateOnly && attempt != null) attempt.missing(route, variant.sourceId);
                         if (probe.statusCode == 401 || probe.statusCode == 403 || probe.statusCode == 429)
                             denied.add(provider.id());
                         final ResolverFailure confirmed = failure;
                         recordIfActive(attempt, () -> {
-                            if (missing) health.candidateMiss(provider.id(), variant.source, quality, confirmed.getMessage());
+                            if (candidateOnly) health.candidateMiss(provider.id(), variant.source, quality, confirmed.getMessage());
                             else health.routeFailure(provider.id(), variant.source, quality, confirmed.getMessage(), 0L);
                             if (confirmed.kind == ResolverFailure.Kind.AUTH_OR_FORBIDDEN
                                     || confirmed.kind == ResolverFailure.Kind.RATE_LIMITED)
@@ -338,6 +348,12 @@ public final class AudioProviderHub {
         recentReady.put(candidate.providerId + "|" + candidate.variant.source, System.currentTimeMillis());
     }
 
+    void markContentMiss(AudioCandidate candidate, String reason) {
+        if (candidate == null || candidate.variant == null || candidate.providerId.isEmpty()
+                || "cache".equals(candidate.providerId)) return;
+        health.candidateMiss(candidate.providerId, candidate.variant.source, candidate.quality, reason);
+    }
+
     public void markPlaybackFailure(AudioCandidate candidate, Song song, String reason) {
         markPlaybackFailure(candidate, song, reason, 0L, -1);
     }
@@ -453,6 +469,15 @@ public final class AudioProviderHub {
                 score += trackRoutes.platformAffinityBonus(song.key(), variant.source, quality, provider.id());
                 Long ready = recentReady.get(provider.id() + "|" + variant.source);
                 if (ready != null && now - ready >= 0L && now - ready <= RECENT_READY_WINDOW) score += 3_000;
+                else {
+                    // Process restart loses the in-memory READY preference. Reuse only
+                    // recent actual playback for this exact provider/platform/bitrate.
+                    // This just ranks candidates; the existing cooldown and decode gates still apply.
+                    long persisted = health.lastOkAt(provider.id(), variant.source, quality);
+                    long age = now - persisted;
+                    if (persisted > 0L && age >= 0L && age <= RECENT_READY_WINDOW)
+                        score += 1_200;
+                }
                 score += Math.round(health.learningScore(provider.id(), variant.source, quality) * 900f);
                 long latency = health.latency(provider.id(), variant.source, quality); if (latency > 0) score -= (int) Math.min(700, latency / 20L);
                 out.add(new RouteCell(provider, variant, score, pass));
