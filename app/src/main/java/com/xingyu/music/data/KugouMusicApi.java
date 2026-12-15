@@ -69,7 +69,7 @@ public final class KugouMusicApi {
         if (o == null) return;
         String audioId = String.valueOf(o.optLong("Audioid", o.optLong("AudioID", 0L)));
         String fileHash = firstNonEmpty(o.optString("FileHash", ""), o.optString("Hash", ""));
-        if (("0".equals(audioId) || audioId.isEmpty()) && fileHash.isEmpty()) return;
+        if (("0".equals(audioId) || audioId.isEmpty()) && !fileHash.matches("(?i)[0-9a-f]{32}")) return;
         String unique = audioId + "|" + fileHash;
         if (!seen.add(unique)) return;
         String title = decode(firstNonEmpty(o.optString("SongName", ""), o.optString("SongNameOri", ""), "未知歌曲"));

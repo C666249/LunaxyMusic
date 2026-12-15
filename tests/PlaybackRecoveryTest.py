@@ -77,6 +77,9 @@ public class Http {
         return service[a:service.index(end,a)]
     handlers=snippet('    private void handlePlayerFailure(', '    /** False means this candidate')
     handlers+=snippet('    private static long cooldownForHttp(', '    private void restorePlaybackSession(')
+    proof=snippet('    private boolean inspectReady()', '    /**\n     * READY proves')
+    proof+=snippet('    private static boolean durationMatches(', '    private static long cooldownForHttp(')
+    handlers+=proof
     put(d,'com/xingyu/music/data/PlayerFailureHost.java','''package com.xingyu.music.data;
 import java.util.*;
 import com.xingyu.music.model.Song;
@@ -93,8 +96,22 @@ final class PlayerFailureHost {
     private final Set<Song> offlineStore=new HashSet<>();
     private final SourceCoordinator sourceCoordinator;
     private SourceCoordinator.Resolution currentResolution;
-    private final Song song=PlaybackRecoveryCases.ONE;
-    private static final class NoAudio { void stop(){throw new AssertionError("offline");} }
+    private Song song=PlaybackRecoveryCases.ONE;
+    // Only the Media3 error and the transport are controlled. The callback,
+    // exclusion set, exact matching, matrix ordering and fallback are production.
+    static final class PlaybackException extends Exception {
+        static final int ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED=3003;
+        final int errorCode;
+        PlaybackException(int code,Throwable cause){super("source error",cause);errorCode=code;}
+    }
+    private boolean routeProven;
+    private long candidateStartedAt;
+    static class C { static final long TIME_UNSET=-9223372036854775807L; }
+    private static final class NoAudio {
+        void stop(){throw new AssertionError("offline");}
+        void pause(){}
+        long getDuration(){return 30_000L;}
+    }
     private final NoAudio player=new NoAudio();
     private Song currentSong(){return song;}
     private void updateNotification(boolean b){}
@@ -106,6 +123,45 @@ final class PlayerFailureHost {
         catch(Exception e){throw new AssertionError(e);}
     }
     PlayerFailureHost(Context c){sourceCoordinator=new SourceCoordinator(c);}
+    void verifySibling(Context c,String kind)throws Exception{
+        try{
+            var second=PlaybackRecoveryCases.hit("wy","10",0,
+                    kind.equals("wrong-artist")?"different artist":song.artist);
+            song=song.withVariant(second);
+            for(String id:PlaybackRecoveryCases.SOURCES)if(!id.equals("qdy"))
+                for(String q:List.of("320k","128k"))failedRoutes.add(id+"|wy|"+q);
+            resolveCurrent();
+            PlaybackRecoveryCases.require(currentResolution!=null && "1".equals(currentResolution.variant.sourceId)
+                    && "320k".equals(currentResolution.quality) && !currentResolution.fromCache,"sibling fixture");
+            var first=currentResolution;
+            LxSourceRuntime.variants.clear();
+            Throwable cause=kind.startsWith("http-")?new InvalidResponseCodeException(Integer.parseInt(kind.substring(5))):null;
+            if(kind.equals("duration"))PlaybackRecoveryCases.require(!inspectReady(),"short preview accepted");
+            else handlePlayerFailure(new PlaybackException(kind.equals("transport")?2001:3003,cause));
+            var got=LxSourceRuntime.variants;
+            var h=new SourceHealthStore(c);
+            PlaybackRecoveryCases.require(h.ok("qdy","wy","320k")==0,"rejected route marked ready");
+            if(kind.startsWith("http-")&&!kind.equals("http-410")){
+                PlaybackRecoveryCases.require(got.isEmpty() && currentResolution==null && h.cooling("qdy","wy","128k"),
+                        "media denial escaped to alternate native ID: "+got);return;
+            }
+            if(kind.equals("transport")||kind.equals("wrong-artist")||kind.equals("http-410")){
+                PlaybackRecoveryCases.require(got.equals(List.of("qdy|wy:1|128k")),"scope/identity changed: "+got);return;
+            }
+            PlaybackRecoveryCases.require(got.equals(List.of("qdy|wy:10|320k")) && currentResolution!=null
+                    && currentResolution.variant.sourceId.equals("10"),"skipped eligible sibling: "+got);
+            PlaybackRecoveryCases.require(failedRoutes.contains(first.routeKey+"#1") && !failedRoutes.contains(first.routeKey),
+                    "non-isolated exclusion: "+failedRoutes);
+            PlaybackRecoveryCases.require(h.peekLearningScore("qdy","wy","320k")==0f,"content penalized sibling IDs");
+            handlePlayerFailure(new PlaybackException(3003,null));
+            PlaybackRecoveryCases.require(got.equals(List.of("qdy|wy:10|320k","qdy|wy:1|128k")),
+                    "error re-used rejected candidate: "+got);
+            // A duplicate failure cannot create an unbounded resolve loop.
+            currentResolution=first;
+            handlePlayerFailure(new PlaybackException(3003,null));
+            PlaybackRecoveryCases.require(got.size()==2 && currentResolution==null,"same rejected candidate rescheduled");
+        }finally{sourceCoordinator.destroy();}
+    }
     void verify(Context c,int code,boolean cached)throws Exception{
         if(cached)new PlaybackUrlStore(c).put("wy","1","320k","https://qa.invalid/200","qdy","QDY");
         for(String id:PlaybackRecoveryCases.SOURCES)if(!id.equals("qdy"))
@@ -133,8 +189,6 @@ final class PlayerFailureHost {
     }
 ''' + handlers + '\n}\n')
     # Exercise the release handler under delayed timeline metadata.
-    proof=snippet('    private boolean inspectReady()', '    /**\n     * READY proves')
-    proof+=snippet('    private static boolean durationMatches(', '    private static long cooldownForHttp(')
     put(d,'com/xingyu/music/data/ReadyProofHost.java','''package com.xingyu.music.data;
 import java.util.*;
 import static com.xingyu.music.data.PlaybackRecoveryCases.require;

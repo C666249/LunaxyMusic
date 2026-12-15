@@ -179,6 +179,9 @@ public final class SourceCoordinator {
         if (r != null && r.variant != null && r.song != null)
             providerHub.markPlaybackFailure(r.candidate, r.song, reason, cooldownMs, status);
     }
+    public void markContentMiss(Resolution r, String reason) {
+        if (r != null) providerHub.markContentMiss(r.candidate, reason);
+    }
     public void invalidate(Resolution r) { if (r != null && r.variant != null) cache.invalidate(r.variant.source, r.variant.sourceId, r.quality); }
     public void resetCommunityScripts() { providerHub.resetCommunityScripts(); }
     public void resetRouteLearning() { providerHub.resetRouteLearning(); }

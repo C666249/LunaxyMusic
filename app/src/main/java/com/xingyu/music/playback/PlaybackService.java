@@ -1077,15 +1077,22 @@ public final class PlaybackService extends Service {
 
         // Media3 rejected this candidate. Pass the typed status, not only its diagnostic text.
         long cooldown = cooldownForHttp(detail.statusCode);
-        sourceCoordinator.markPlaybackFailure(failed, reason, cooldown, detail.statusCode);
-        failedRoutes.add(failed.routeKey);
+        // A rejected payload says nothing about a second exact recording ID.
+        // A typed HTTP error always wins and keeps its existing scope/cooldown.
+        boolean contentOnly = detail.statusCode <= 0 && (error instanceof DurationMismatch
+                || (error instanceof PlaybackException && ((PlaybackException) error).errorCode
+                        == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED));
+        if (contentOnly) sourceCoordinator.markContentMiss(failed, reason);
+        else sourceCoordinator.markPlaybackFailure(failed, reason, cooldown, detail.statusCode);
+        String exclusion = contentOnly ? failed.routeKey + "#" + failed.variant.sourceId : failed.routeKey;
+        boolean newlyExcluded = failedRoutes.add(exclusion);
         trace.add("route-failed", failed.resolverLabel + " / "
                 + Song.providerLabel(failed.variant.source) + "/" + failed.quality
-                + " · 本轮不再重复");
+                + (contentOnly ? " · 仅排除此录音 ID" : " · 本轮不再重复"));
         currentResolution = null;
 
         // Continue the matrix: same platform/quality other resolver -> lower quality -> other platform.
-        if (failedRoutes.size() < 40) {
+        if (newlyExcluded && failedRoutes.size() < 40) {
             resolveCurrent();
             return;
         }
@@ -1116,7 +1123,7 @@ public final class PlaybackService extends Service {
                         + " / expected=" + expected + "ms / actual=" + actualDuration
                         + "ms · READY 但不是可靠的目标录音");
                 if (player != null) player.pause();
-                handlePlayerFailure(new IllegalStateException(
+                handlePlayerFailure(new DurationMismatch(
                         "候选音频时长与目标歌曲不匹配：expected=" + expected + "ms actual=" + actualDuration + "ms"));
                 return false;
             }
@@ -1131,6 +1138,10 @@ public final class PlaybackService extends Service {
             routeProven = true;
         }
         return true;
+    }
+
+    private static final class DurationMismatch extends IllegalStateException {
+        DurationMismatch(String message) { super(message); }
     }
 
     /**
