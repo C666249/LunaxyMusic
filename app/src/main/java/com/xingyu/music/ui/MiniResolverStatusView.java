@@ -14,7 +14,7 @@ import com.xingyu.music.model.PlaybackResolverProgress;
 import com.xingyu.music.model.PlaybackResolverProgress.Phase;
 import com.xingyu.music.model.PlaybackResolverProgress.State;
 
-/** Noninteractive status above the mini player; never consumes title or artist space. */
+/** Shared playback status: positioned above Mini, or centered in the detail header. */
 public final class MiniResolverStatusView extends LinearLayout {
     private final AgentStatusMorphView mark;
     private final TextView text;
@@ -24,7 +24,9 @@ public final class MiniResolverStatusView extends LinearLayout {
     private long shownSelection = -1L;
     private boolean rendering = true, fading;
     private int animationToken;
-    private View anchor, locator;
+    private View anchor, locator, detailScreen;
+    private ValueAnimator alignmentMotion;
+    private float centerFraction;
     private boolean anchorVisible;
     private ViewTreeObserver observer;
     private final ViewTreeObserver.OnPreDrawListener trackAnchor = () -> {
@@ -69,16 +71,23 @@ public final class MiniResolverStatusView extends LinearLayout {
         locator = playlistLocator;
     }
 
+    /** In detail, the header owns positioning; the overlay controls visibility. */
+    public void showInside(View screen) {
+        detailScreen = screen;
+    }
+
     public void refreshColors() {
         text.setTextColor(Ui.TEXT_2);
 
     }
 
     private boolean canSeeAnchor() {
+        if (detailScreen != null) return detailScreen.isShown() && detailScreen.getAlpha() > .05f;
         return anchor != null && anchor.isShown() && anchor.getAlpha() > .05f;
     }
 
     private void alignToAnchor() {
+        if (anchor == null) return;
         boolean visible = anchorVisible && getVisibility() == VISIBLE && getWidth() > 0;
         float lift = 0f;
         if (visible) {
@@ -87,12 +96,14 @@ public final class MiniResolverStatusView extends LinearLayout {
             float right = anchor.getX() + anchor.getPivotX()
                     + (anchor.getWidth() - anchor.getPivotX()) * anchor.getScaleX();
             float top = anchor.getY() + anchor.getPivotY() * (1f - anchor.getScaleY());
-            float tx = right - getRight();
+            float width = anchor.getWidth() * anchor.getScaleX();
+            float left = right - getWidth() - Math.max(0f, width - getWidth()) * .5f * centerFraction;
+            float tx = left - getLeft();
             float ty = top - Ui.dp(getContext(), 10) - getBottom();
             if (getTranslationX() != tx) setTranslationX(tx);
             if (getTranslationY() != ty) setTranslationY(ty);
-            if (locator != null && locator.isShown() && locator.getRight() > right - getWidth()
-                    && locator.getLeft() < right) {
+            if (locator != null && locator.isShown() && locator.getRight() > left
+                    && locator.getLeft() < left + getWidth()) {
                 lift = Math.max(0f, locator.getBottom() - getY() + Ui.dp(getContext(), 6));
             }
         }
@@ -139,6 +150,7 @@ public final class MiniResolverStatusView extends LinearLayout {
                 if (rendered == Phase.IDLE) mark.restart();
                 setLabel(bound.phase());
                 mark.finish(bound.phase() == Phase.PLAYED);
+                if (bound.phase() == Phase.PLAYED) centerMiniSuccess();
             }
             postDelayed(refresh, Math.max(1L, until - now));
             return;
@@ -151,8 +163,37 @@ public final class MiniResolverStatusView extends LinearLayout {
             if (now < revealAt) { postDelayed(refresh, revealAt - now); return; }
         }
         show();
-        if (rendered == Phase.PLAYED || rendered == Phase.FAILED || rendered == Phase.IDLE) mark.restart();
+        if (rendered == Phase.PLAYED || rendered == Phase.FAILED || rendered == Phase.IDLE) {
+            resetAlignment();
+            mark.restart();
+        }
         if (rendered != bound.phase()) setLabel(bound.phase());
+    }
+
+    private void centerMiniSuccess() {
+        if (anchor == null) return;
+        if (reduced()) {
+            centerFraction = 1f;
+            alignToAnchor();
+            return;
+        }
+        if (alignmentMotion != null) alignmentMotion.cancel();
+        alignmentMotion = ValueAnimator.ofFloat(centerFraction, 1f);
+        alignmentMotion.setDuration(220L);
+        alignmentMotion.setInterpolator(SpringMotion.TAB_PAGE);
+        alignmentMotion.addUpdateListener(a -> {
+            centerFraction = (float) a.getAnimatedValue();
+            alignToAnchor();
+        });
+        alignmentMotion.start();
+    }
+
+    private void resetAlignment() {
+        if (alignmentMotion != null) {
+            alignmentMotion.cancel();
+            alignmentMotion = null;
+        }
+        centerFraction = 0f;
     }
 
     private void setLabel(Phase phase) {
@@ -204,6 +245,7 @@ public final class MiniResolverStatusView extends LinearLayout {
             setVisibility(GONE);
             setAlpha(1f);
         }
+        resetAlignment();
         rendered = Phase.IDLE;
         fading = false;
         shownSelection = -1L;

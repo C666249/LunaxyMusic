@@ -455,7 +455,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private ImageView miniCover;
     private TextView miniTitle;
     private TextView miniArtist;
-    private MiniResolverStatusView miniResolverStatus;
+    private MiniResolverStatusView miniResolverStatus, detailResolverStatus;
     private FrameLayout miniPlayButton;
     private IconView miniPlayIcon;
     private IconView miniQueueIcon;
@@ -1162,6 +1162,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         if (miniProgress != null) miniProgress.setRendering(true);
         if (miniResolverStatus != null) miniResolverStatus.setRendering(true);
+        if (detailResolverStatus != null) detailResolverStatus.setRendering(true);
         if (pendingDesktopLyricsDirectEnable) {
             pendingDesktopLyricsDirectEnable = false;
             if (Settings.canDrawOverlays(this)) enableDesktopLyricsAfterOverlay(true);
@@ -1192,6 +1193,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
         if (miniProgress != null) miniProgress.setRendering(false);
         if (miniResolverStatus != null) miniResolverStatus.setRendering(false);
+        if (detailResolverStatus != null) detailResolverStatus.setRendering(false);
         super.onPause();
     }
 
@@ -1559,6 +1561,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (miniResolverStatus != null) {
             applyLabGlass(miniResolverStatus, 23f);
             miniResolverStatus.refreshColors();
+        }
+        if (detailResolverStatus != null) {
+            detailResolverStatus.setBackground(Ui.functionalGlass(23f, this));
+            detailResolverStatus.refreshColors();
         }
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
         if (miniQueueIcon != null) miniQueueIcon.setIconColor(Ui.TEXT_2);
@@ -15672,6 +15678,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (snapshot.song == null) {
                 miniBar.setVisibility(View.GONE);
                 if (miniResolverStatus != null) miniResolverStatus.bind(null);
+                if (detailResolverStatus != null) detailResolverStatus.bind(null);
                 if (playlistLocateButton != null) playlistLocateButton.setVisibility(View.GONE);
                 refreshActivePlaylistHighlights();
                 if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) finishPlayerClose();
@@ -16925,9 +16932,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
         // Keep the title geometrically centered in the screen: left and right actions float
         // independently instead of participating in a weighted row.
         FrameLayout top = new FrameLayout(this);
-        TextView label = Ui.text(this, "正在播放", 12.2f, Ui.TEXT, true);
-        label.setGravity(Gravity.CENTER);
-        top.addView(label, Ui.frame(-1, Ui.dp(this, 42), Gravity.CENTER));
+        // Preserve the header's height even while status is hidden, so the cover never jumps.
+        // Symmetric side space keeps the centered status away from the actions.
+        FrameLayout statusSlot = new FrameLayout(this);
+        FrameLayout.LayoutParams statusSlotParams = Ui.frame(-1, Ui.dp(this, 42), Gravity.CENTER);
+        Ui.margins(statusSlotParams, 84, 0, 84, 0, this);
+        detailResolverStatus = new MiniResolverStatusView(this);
+        detailResolverStatus.showInside(playerOverlay);
+        detailResolverStatus.setRendering(playerVisualsResumed);
+        detailResolverStatus.setBackground(Ui.functionalGlass(23f, this));
+        statusSlot.addView(detailResolverStatus, Ui.frame(-2, Ui.dp(this, 24), Gravity.CENTER));
+        top.addView(statusSlot, statusSlotParams);
 
         FrameLayout back = Ui.iconButton(this, IconView.Type.BACK, 42, Ui.playerControlIconColor(Ui.PURPLE), Color.TRANSPARENT);
         back.setBackground(Ui.playerIconRipple(Ui.PURPLE, 21, this));
@@ -17430,6 +17445,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void updateNowPlaying(PlaybackSnapshot s) {
         if (playerOverlay == null || playerOverlay.getVisibility() != View.VISIBLE || s.song == null) return;
+        if (detailResolverStatus != null) detailResolverStatus.bind(s.resolverProgress);
         if (trackBrowseGestureActive && !trackBrowseCommitInFlight) return;
         nowTitle.setText(s.song.title);
         setNowPlayingArtistText(s.song);

@@ -177,6 +177,8 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             checkNativeProgress("fallback");
             SystemClock.sleep(reduced?80:475);
             need(stage().phase()==Phase.PLAYED,"success did not remain on confirmed attempt");
+            runOnMainSync(()->need(Math.abs(rect(status).centerX()-rect(bar).centerX())<=1,
+                    "verified success should settle above the Mini center"));
             screen(app,"mini-resolver-04-check.png");
             await("automatic collapse",2600L,()->!rowVisible());
             needSameGeometry(first,"collapse");
@@ -193,9 +195,24 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             oldGate.countDown();
             awaitStage("replacement finding",Phase.FINDING,"replacement","正在寻找可播放音源");
             screen(app,"mini-resolver-06-after-switch.png");
+            callPlayerPage("openNowPlaying");
+            View detail = (View)get(activity,"detailResolverStatus");
+            awaitStage("detail finding",Phase.FINDING,"replacement","正在寻找可播放音源",detail);
+            await("Mini yields to detail",2400L,()->!rowVisible());
+            Rect header = rectOnMain((View)detail.getParent());
+            Rect artwork = rectOnMain((View)get(activity,"artworkFlip"));
+            need(Math.abs(rectOnMain(detail).centerX()-header.centerX())<=1, "detail capsule not centered");
+            screen(app,"mini-resolver-08-detail-finding.png");
             newGate.countDown();
-            awaitStage("replacement success",Phase.PLAYED,"replacement","已确认开始播放");
+            awaitStage("detail success",Phase.PLAYED,"replacement","已确认开始播放",detail);
             checkNativeProgress("replacement");
+            screen(app,"mini-resolver-09-detail-check.png");
+            await("detail automatic collapse",3000L,()->!rowVisible(detail));
+            need(rectOnMain((View)get(activity,"artworkFlip")).equals(artwork),
+                    "detail artwork shifted during capsule dismissal");
+            screen(app,"mini-resolver-10-detail-collapsed.png");
+            callPlayerPage("closeNowPlaying");
+            await("return to Mini",3500L,()->viewShown(bar));
             need(service.diagnostics().indexOf("obsolete control failure")==-1,"late error reached replacement");
 
             select("fails","所有合格线路失败");
@@ -210,6 +227,8 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             note("mini_switch=CANCELLED_OBSOLETE_CALLBACK_AND_CURRENT_GENERATION_ONLY");
             note("mini_geometry=TITLE_COVER_PLAY_QUEUE_FIXED");
             note("mini_status_anchor=TOP_RIGHT_10DP_GAP");
+            note("mini_success_anchor=TOP_CENTER_10DP_GAP");
+            note("detail_resolver=HEADER_CENTER_NATIVE_SUCCESS_AUTO_HIDE");
             note("mini_glass=SHARED_MINI_PLAYER_PROFILE");
             note("mini_motion="+(reduced?"REDUCED":"NORMAL"));
         } finally {
@@ -272,20 +291,39 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
         runOnMainSync(()->state.set(service.snapshot().resolverProgress));
         return state.get();
     }
-    private boolean rowVisible(){
+    private boolean rowVisible(){ return rowVisible(status); }
+    private boolean rowVisible(View row){ return viewShown(row); }
+    private boolean viewShown(View view){
         final boolean[] state={false};
-        runOnMainSync(()->state[0]=status.isShown()&&status.getAlpha()>.1f);
+        runOnMainSync(()->state[0]=view.isShown()&&view.getAlpha()>.1f);
         return state[0];
     }
+    private Rect rectOnMain(View v){
+        final var result=new AtomicReference<Rect>();
+        runOnMainSync(()-> result.set(rect(v)));
+        return result.get();
+    }
+    private void callPlayerPage(String name){
+        runOnMainSync(()->{
+            try{
+                var method=MainActivity.class.getDeclaredMethod(name);
+                method.setAccessible(true);
+                method.invoke(activity);
+            }catch(Exception e){throw new AssertionError(name,e);}
+        });
+    }
     private void awaitStage(String label,Phase phase,String id,String description) throws Exception{
+        awaitStage(label,phase,id,description,status);
+    }
+    private void awaitStage(String label,Phase phase,String id,String description,View badge) throws Exception{
         await(label,10_000L,()->{
             final boolean[] matches={false};
             runOnMainSync(()->{
                 Song song=service.currentSong();
                 State p=service.snapshot().resolverProgress;
                 matches[0]=song!=null&&id.equals(song.sourceId)&&p.phase()==phase
-                        &&status.isShown()&&status.getAlpha()>.1f
-                        && description.contentEquals(status.getContentDescription()==null?"":status.getContentDescription());
+                        &&badge.isShown()&&badge.getAlpha()>.1f
+                        && description.contentEquals(badge.getContentDescription()==null?"":badge.getContentDescription());
             });
             return matches[0];
         });
