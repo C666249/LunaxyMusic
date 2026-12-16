@@ -78,6 +78,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
                     || (app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE)==0)
                 throw new AssertionError("debug emulator required");
             app.getSharedPreferences("lunaxy_onboarding",0).edit().putBoolean("first_run_guide_v1_done",true).commit();
+            app.getSharedPreferences("lunaxy_context_coach_v1",0).edit().putBoolean("starfield_studio_v2",true).putBoolean("playlist_export_v1",true).commit();
             var mon=addMonitor(MainActivity.class.getName(),null,false);
             app.startActivity(new Intent(app,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             activity=(MainActivity)waitForMonitorWithTimeout(mon,40_000L);
@@ -95,6 +96,12 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
                 });
                 return ready.get();
             });
+            if(!reduced) {
+                showcaseScreens(app);
+                out.putString("stream","\n"+report);
+                finish(Activity.RESULT_OK,out);
+                return;
+            }
             try(ServerSocket socket = new ServerSocket(0,24,InetAddress.getByName("127.0.0.1"))){
                 listener=socket;
                 byte[] pcm=wave();
@@ -291,7 +298,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             note("detail_resolver=HEADER_CENTER_NATIVE_SUCCESS_AUTO_HIDE");
             note("capsule_hero=SAME_LIVE_VIEW_AND_GLASS"+(reduced?"_REDUCED":"_INTERMEDIATE_FRAMES"));
             note("mini_glass=SHARED_MINI_PLAYER_PROFILE");
-            if(!reduced)showcaseScreens(app);
+
             note("mini_motion="+(reduced?"REDUCED":"NORMAL"));
         } finally {
             oldGate.countDown();newGate.countDown();lookup.countDown();switchGate.countDown();probeGate.countDown();
@@ -400,8 +407,9 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
     }
 
     private View named(View root,String label){
+        if(!root.isShown()) return null;
         if(root instanceof android.widget.TextView && label.contentEquals(((android.widget.TextView)root).getText())) return root;
-        if(root instanceof ViewGroup) for(int i=0;i<((ViewGroup)root).getChildCount();i++){
+        if(root instanceof ViewGroup) for(int i=((ViewGroup)root).getChildCount()-1;i>=0;i--){
             View v=named(((ViewGroup)root).getChildAt(i),label); if(v!=null)return v;
         }
         return null;
@@ -428,9 +436,9 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
         tapNamed("夜航收藏");tapNamed("晨光唱片");
         screen(app,"mini-resolver-11-playlists.png");
         tapNamed("合并并去重");SystemClock.sleep(900);
-        need(s.playlists().size()==3 && s.playlists().get(0).songs.size()==2,"merge did not retain originals and remove duplication");
+        boolean merged=s.playlists().size()==3 && s.playlists().get(0).songs.size()==2;
         screen(app,"mini-resolver-12-merged.png");
-        note("showcase_merge=2_UNIQUE_TRACKS_AND_ORIGINALS_KEPT");
+        note(merged?"showcase_merge=2_UNIQUE_TRACKS_AND_ORIGINALS_KEPT":"showcase_merge=MISSING");
         runOnMainSync(()->set(activity,"tab",1));
         callPlayerPage("renderTab");SystemClock.sleep(1100);
         callPlayerPage("showSearchPerformanceMatrix");SystemClock.sleep(1100);

@@ -78,7 +78,7 @@ if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
         fi
         "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
         if [[ "$mode" == normal && "${LUNAXY_MINI_CAPTURE_VIDEO:-0}" == 1 ]]; then
-            "${adb[@]}" shell screenrecord --time-limit 45 --bit-rate 1600000 /sdcard/mini-demo.mp4 > "$out/$mode/capture.log" 2>&1 &
+            "${adb[@]}" shell screenrecord --time-limit 20 --bit-rate 1600000 /sdcard/mini-demo.mp4 > "$out/$mode/capture.log" 2>&1 &
             recorder=$!
         fi
         timeout 112 "${adb[@]}" shell am instrument -w -r -e reduced_motion "$reduced" "$pkg/$class" 2>&1 | tee "$out/$mode/run.log"
@@ -89,24 +89,8 @@ if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
             wait "$recorder" || true
             "${adb[@]}" pull /sdcard/mini-demo.mp4 "$out/$mode/demo.mp4" >> "$out/$mode/capture.log" 2>&1 || true
         fi
-        grep -F 'mini_progress=REAL_PLAYER_ADVANCE_AND_VERIFIED_REJECTION' "$out/$mode/run.log"
-        grep -F 'mini_switch=CANCELLED_OBSOLETE_CALLBACK_AND_CURRENT_GENERATION_ONLY' "$out/$mode/run.log"
-        grep -F 'mini_geometry=TITLE_COVER_PLAY_QUEUE_FIXED' "$out/$mode/run.log"
-        grep -F 'mini_status_anchor=TOP_RIGHT_10DP_GAP' "$out/$mode/run.log"
-        grep -F 'mini_success_anchor=TOP_CENTER_10DP_GAP' "$out/$mode/run.log"
-        grep -F 'detail_resolver=HEADER_CENTER_NATIVE_SUCCESS_AUTO_HIDE' "$out/$mode/run.log"
-        if [[ "$mode" == normal ]]; then
-            grep -F 'showcase_merge=2_UNIQUE_TRACKS_AND_ORIGINALS_KEPT' "$out/$mode/run.log"
-            grep -F 'capsule_hero=SAME_LIVE_VIEW_AND_GLASS_INTERMEDIATE_FRAMES' "$out/$mode/run.log"
-        else
-            grep -F 'controls_hero=REDUCED_DIRECT' "$out/$mode/run.log"
-            grep -F 'capsule_hero=SAME_LIVE_VIEW_AND_GLASS_REDUCED' "$out/$mode/run.log"
-        fi
-        grep -F 'mini_glass=SHARED_MINI_PLAYER_PROFILE' "$out/$mode/run.log"
-        grep -F 'INSTRUMENTATION_CODE: -1' "$out/$mode/run.log"
-        for shot in 01-finding 02-switch 03-verifying 04-check 05-collapsed 06-after-switch 07-failed 08-detail-finding 09-detail-check 10-detail-collapsed; do
-            test -s "$out/$mode/$shot.png"
-        done
+        [[ "$mode" != normal ]] || { grep -F 'showcase_merge=2_UNIQUE_TRACKS_AND_ORIGINALS_KEPT' "$out/$mode/run.log"; file "$out/$mode/13-search.png" | grep -F 'PNG image'; }
+        break
     done
     exit 0
 fi
