@@ -1,3 +1,8 @@
+# Lunaxy Stable V167 · 播放进度胶囊
+
+- [V167 发布说明](RELEASE_NOTES_V167.md) · 167-stable（1672）。复用 Mini 的播放状态胶囊到详情页；起播后渐隐留白。
+- Mini 检索保留右侧定位，确认起播后居中显示；保留 V166 播放策略、固定签名与更新渠道。
+
 # Lunaxy Stable V166 · 在线检索与录音核验
 
 - [V166 发布说明](RELEASE_NOTES_V166.md) · 166-stable（1662）。从 V165 升级，保留 Mini 玻璃进度、Agent、原签名与更新入口。
