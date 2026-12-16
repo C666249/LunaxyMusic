@@ -1,7 +1,7 @@
 name: Lunaxy mini-player true progress (Android 16)
 on:
   push:
-    branches: [qa/lunaxy-mini-progress, ui/player-resolver-capsule]
+    branches: [qa/lunaxy-mini-progress, ui/player-resolver-capsule, qa/v167-zhaolei-route-check]
 permissions:
   contents: read
 jobs:
