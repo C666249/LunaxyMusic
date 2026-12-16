@@ -82,14 +82,14 @@ if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
             recorder=$!
         fi
         timeout 112 "${adb[@]}" shell am instrument -w -r -e reduced_motion "$reduced" "$pkg/$class" 2>&1 | tee "$out/$mode/run.log"
-        for shot in 01-finding 02-switch 03-verifying 04-check 05-collapsed 06-after-switch 07-failed 08-detail-finding 09-detail-check 10-detail-collapsed 11-playlists 12-merged 13-search; do
+        for shot in 11-live-search 12-live-search 13-live-search 14-live-search 20-live-home; do
             "${adb[@]}" exec-out run-as com.xingyu.music cat "files/mini-resolver-$shot.png" > "$out/$mode/$shot.png" || true
         done
         if [[ "$mode" == normal && -n "${recorder:-}" ]]; then
             wait "$recorder" || true
             "${adb[@]}" pull /sdcard/mini-demo.mp4 "$out/$mode/demo.mp4" >> "$out/$mode/capture.log" 2>&1 || true
         fi
-        [[ "$mode" != normal ]] || { grep -F 'showcase_merge=2_UNIQUE_TRACKS_AND_ORIGINALS_KEPT' "$out/$mode/run.log"; file "$out/$mode/13-search.png" | grep -F 'PNG image'; }
+        grep -F 'live_home=SEEDED_RECENT_WITH_NATIVE_LOOKUP_RESULTS' "$out/$mode/run.log"
         break
     done
     exit 0

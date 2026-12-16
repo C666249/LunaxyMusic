@@ -1,4 +1,4 @@
-name: Lunaxy V169 showcase capture (Android 16)
+name: Lunaxy V169 public catalog capture (Android 16)
 on:
   push:
     branches: [qa/lunaxy-showcase-media]
@@ -82,7 +82,7 @@ jobs:
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard || true
           set +e
-          timeout 300 env LUNAXY_MINI_PROGRESS=1 LUNAXY_MINI_CAPTURE_VIDEO=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
+          timeout 300 env LUNAXY_MINI_PROGRESS=1 LUNAXY_MINI_CAPTURE_VIDEO=0 bash tests/android/run-v154-acceptance.sh emulator-5554 results
           result=$?
           timeout 15 adb -s emulator-5554 logcat -d -s MiniResolverQA ExoPlayerImpl MediaCodec MediaCodecAudioRenderer DefaultAudioSink AndroidRuntime > emulator-logcat.log 2>&1
           exit "$result"
