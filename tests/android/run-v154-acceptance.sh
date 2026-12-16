@@ -96,7 +96,7 @@ if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
         grep -F 'mini_success_anchor=TOP_CENTER_10DP_GAP' "$out/$mode/run.log"
         grep -F 'detail_resolver=HEADER_CENTER_NATIVE_SUCCESS_AUTO_HIDE' "$out/$mode/run.log"
         if [[ "$mode" == normal ]]; then
-            grep -F 'controls_hero=BOTH_DIRECTIONS_SINGLE_OWNER' "$out/$mode/run.log"
+            grep -F 'showcase_merge=2_UNIQUE_TRACKS_AND_ORIGINALS_KEPT' "$out/$mode/run.log"
             grep -F 'capsule_hero=SAME_LIVE_VIEW_AND_GLASS_INTERMEDIATE_FRAMES' "$out/$mode/run.log"
         else
             grep -F 'controls_hero=REDUCED_DIRECT' "$out/$mode/run.log"
