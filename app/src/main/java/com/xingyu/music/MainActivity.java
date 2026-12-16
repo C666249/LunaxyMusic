@@ -476,8 +476,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private View activePlayerHeroSource;
     private boolean miniMorphGeometryReady;
     private float miniMorphDx, miniMorphDy, miniMorphStartScale;
-    private boolean labTitleGeometryReady;
-    private float labTitleDx, labTitleDy;
+    private com.xingyu.music.ui.PlayerControlsHeroView playerControlsHero;
+    private String playerControlsHeroSongKey;
     private final WeakHashMap<View, FluidTrackHaloDrawable> playbackRowHalos = new WeakHashMap<>();
     private ValueAnimator playlistLocateAnimator;
     private ScrollView activePlaylistScroll;
@@ -15823,6 +15823,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (nowVinylStack != null) nowVinylStack.setSidesReveal(0f);
         appRoot.post(() -> {
             if (openGeneration != playerOpenGeneration) { retireMotionBitmap(artwork); return; }
+            if (sourceArtwork == miniCover) startPlayerControlsHero(0f);
             if (nowVinyl == null || nowVinyl.getWidth() <= 0 || artwork == null) {
                 completePlayerOpenWithoutHero();
                 retireMotionBitmap(artwork);
@@ -15896,6 +15897,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             hero.addUpdateListener(a -> {
                 float p = (Float) a.getAnimatedValue();
                 movePlaybackCapsule(true, p);
+                movePlayerControlsHero(p);
                 surface.setProgress(p);
 
                 float artP = p;
@@ -15967,6 +15969,38 @@ public final class MainActivity extends Activity implements PlaybackService.List
         });
     }
 
+    private void startPlayerControlsHero(float progress) {
+        if (playerControlsHero != null || miniPlayIcon == null || nowPlayIcon == null
+                || miniBar == null || !miniBar.isShown() || playerOverlay == null
+                || !playerOverlay.isShown() || SpringMotion.isReducedMotion()
+                || !ValueAnimator.areAnimatorsEnabled() || privateRadioFullScreen()) return;
+        Song song = playback == null ? null : playback.currentSong();
+        if (song == null) return;
+        var layer = new com.xingyu.music.ui.PlayerControlsHeroView(this, appRoot,
+                miniTitle, nowTitle, miniArtist, nowArtist, miniPlayButton, nowPlayButton, miniPlayIcon, nowPlayIcon);
+        if (layer.elementCount() == 0) return;
+        playerControlsHeroSongKey = song.key();
+        playerControlsHero = layer;
+        appRoot.addView(layer, Ui.frame(-1,-1,Gravity.FILL));
+        // Visible in this very frame, including when installed from the return pre-draw.
+        layer.layout(0,0,appRoot.getWidth(),appRoot.getHeight());
+        layer.setFlightProgress(progress);
+        layerPlaybackCapsule();
+    }
+
+    private void movePlayerControlsHero(float progress) {
+        if (playerControlsHero != null) playerControlsHero.setFlightProgress(progress);
+    }
+
+    private void clearPlayerControlsHero() {
+        if (playerControlsHero == null) return;
+        var layer = playerControlsHero;
+        playerControlsHero = null;
+        playerControlsHeroSongKey = null;
+        layer.restoreEndpoints();
+        appRoot.removeView(layer);
+    }
+
     private Bitmap captureViewBitmap(View view) {
         if (view == null || view.getWidth() <= 0 || view.getHeight() <= 0) return null;
         try {
@@ -16001,13 +16035,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
         activePlayerHeroAnimator = hero;
         // A visible badge still travels a screen height, even when cover art is absent.
         // Tie both the reveal and the badge to one longer clock in that case.
-        hero.setDuration(miniResolverStatus != null && miniResolverStatus.isShown()
+        hero.setDuration(playerControlsHero != null || miniResolverStatus != null && miniResolverStatus.isShown()
                 ? Math.max(420L, Math.min(640L, playerOpenMorphDurationMs)) : 190L);
         hero.setInterpolator(SpringMotion.PLAYER_OPEN);
         hero.addUpdateListener(a -> {
             float p = (float)a.getAnimatedValue();
             playerOverlay.setAlpha(p);
             movePlaybackCapsule(true,p);
+            movePlayerControlsHero(p);
         });
         hero.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator animation) {
@@ -16020,6 +16055,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void finalizePlayerOpen() {
+        clearPlayerControlsHero();
         if (pageHost != null) { pageHost.setAlpha(1f); pageHost.setVisibility(View.GONE); }
         if (navHost != null) { navHost.setAlpha(1f); navHost.setVisibility(View.GONE); }
         if (miniBar != null) {
@@ -16087,7 +16123,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void closeNowPlaying() {
         if (playerClosing) return;
         Song song = playback == null ? null : playback.currentSong();
-        if (SpringMotion.isReducedMotion() || song == null || miniPlayerMorphProgress < .999f
+        if (SpringMotion.isReducedMotion() || !ValueAnimator.areAnimatorsEnabled() || song == null || miniPlayerMorphProgress < .999f
                 || nowVinyl == null || miniCover == null || playerOverlay == null
                 || playerOverlay.getVisibility() != View.VISIBLE || privateRadioFullScreen()) {
             finishPlayerClose();
@@ -16095,11 +16131,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         Bitmap cached = ImageLoader.peek(song.coverUrl);
         Bitmap artwork = cached != null ? cached : captureViewBitmap(miniCover);
-        if (artwork == null) {
-            finishPlayerClose();
-            return;
-        }
-
         cancelPlayerOpenMotion();
         int generation = ++playerOpenGeneration;
         playerClosing = true;
@@ -16112,15 +16143,39 @@ public final class MainActivity extends Activity implements PlaybackService.List
         appRoot.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 appRoot.getViewTreeObserver().removeOnPreDrawListener(this);
-                if (generation == playerOpenGeneration) animatePlayerClose(artwork);
+                if (generation == playerOpenGeneration) {
+                    startPlayerControlsHero(1f);
+                    if (artwork != null) animatePlayerClose(artwork);
+                    else animatePlayerCloseWithoutArtwork();
+                }
                 return true;
             }
         });
     }
 
+    private void animatePlayerCloseWithoutArtwork() {
+        ValueAnimator hero = ValueAnimator.ofFloat(0f,1f);
+        activePlayerHeroAnimator = hero;
+        hero.setDuration(Math.max(420L, Math.min(640L, playerOpenMorphDurationMs)));
+        hero.setInterpolator(SpringMotion.PLAYER_OPEN);
+        hero.addUpdateListener(a -> {
+            float p = (float)a.getAnimatedValue();
+            movePlaybackCapsule(true,1f-p);
+            movePlayerControlsHero(1f-p);
+            playerOverlay.setAlpha(1f-p);
+            miniBar.setAlpha(p);
+        });
+        hero.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                if (activePlayerHeroAnimator == animation) finishPlayerClose();
+            }
+        });
+        hero.start();
+    }
+
     private void animatePlayerClose(Bitmap artwork) {
         if (miniCover.getWidth() <= 0 || nowVinyl.getWidth() <= 0) {
-            finishPlayerClose();
+            animatePlayerCloseWithoutArtwork();
             return;
         }
         int[] root = new int[2], player = new int[2], mini = new int[2], bar = new int[2];
@@ -16171,6 +16226,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         hero.addUpdateListener(a -> {
             float p = (float) a.getAnimatedValue();
             movePlaybackCapsule(true, 1f-p);
+            movePlayerControlsHero(1f-p);
             surface.setProgress(1f - p);
             morph.setX(startX + (endX - startX) * p);
             morph.setY(startY + (endY - startY) * p);
@@ -16211,7 +16267,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (artworkFlip != null) artworkFlip.reset();
         playerOpenGeneration++;
         cancelPlayerOpenMotion();
-        miniMorphGeometryReady = false; labTitleGeometryReady = false;
+        miniMorphGeometryReady = false;
         trackSwipeGeneration++;
         trackSwipeAnimating = false;
         trackSwipeAdoptionStarted = false;
@@ -16249,6 +16305,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void cancelPlayerOpenMotion() {
+        clearPlayerControlsHero();
         if (activePlayerHeroAnimator != null) {
             activePlayerHeroAnimator.removeAllListeners();
             activePlayerHeroAnimator.cancel();
@@ -16291,7 +16348,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             int action = e.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 miniPlayerDownX = e.getRawX(); miniPlayerDownY = e.getRawY();
-                miniMorphGeometryReady = false; labTitleGeometryReady = false;
+                miniMorphGeometryReady = false;
                 miniPlayerMorphDragging = false;
                 if (miniPlayerVelocity != null) miniPlayerVelocity.recycle();
                 miniPlayerVelocity = VelocityTracker.obtain(); miniPlayerVelocity.addMovement(e);
@@ -16312,6 +16369,18 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     movePlaybackCapsule(true, 0f);
                     updateNowPlaying(playback.snapshot());
                     playerOverlay.setAlpha(0f);
+                    // A freshly opened persistent page may still need layout before its anchors exist.
+                    appRoot.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        @Override public boolean onPreDraw() {
+                            appRoot.getViewTreeObserver().removeOnPreDrawListener(this);
+                            if (!miniPlayerMorphDragging) return true;
+                            float dy = miniBar.getTranslationY(), sx = miniBar.getScaleX(), sy = miniBar.getScaleY();
+                            miniBar.setTranslationY(0f); miniBar.setScaleX(1f); miniBar.setScaleY(1f);
+                            startPlayerControlsHero(miniPlayerMorphProgress);
+                            miniBar.setTranslationY(dy); miniBar.setScaleX(sx); miniBar.setScaleY(sy);
+                            return true;
+                        }
+                    });
                 }
                 float p = Math.max(0f, Math.min(1f, (-dy) / Ui.dp(this, 230f)));
                 applyMiniFullMorphProgress(p);
@@ -16340,6 +16409,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         miniPlayerMorphProgress = p;
         if (playerOverlay == null) return;
         movePlaybackCapsule(!SpringMotion.isReducedMotion(), p);
+        movePlayerControlsHero(p);
         if (!miniMorphGeometryReady && nowVinyl != null && nowVinyl.getWidth() > 0 && miniCover.getWidth() > 0) {
             // Capture untransformed endpoints once. Reading the animated view every frame feeds
             // its previous translation/scale back into the next position and causes drift.
@@ -16351,19 +16421,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
             miniMorphStartScale = miniCover.getWidth() / Math.max(1f, nowVinyl.artworkDiameterPx());
             miniMorphGeometryReady = true;
             miniBar.animate().cancel();
-        }
-        // Measure the untransformed title anchors once, before moving the mini bar.
-        // The old per-frame getLocationOnScreen(nowTitle) fed its own translation back.
-        if (!labTitleGeometryReady && nowTitle != null && miniTitle != null
-                && nowTitle.getWidth() > 0 && miniTitle.getWidth() > 0
-                && nowTitle.getParent() instanceof View) {
-            int[] srcTitle = new int[2], parentTitle = new int[2];
-            View titleParent = (View) nowTitle.getParent();
-            miniTitle.getLocationOnScreen(srcTitle);
-            titleParent.getLocationOnScreen(parentTitle);
-            labTitleDx = srcTitle[0] - (parentTitle[0] + nowTitle.getLeft() - titleParent.getScrollX());
-            labTitleDy = srcTitle[1] - (parentTitle[1] + nowTitle.getTop() - titleParent.getScrollY());
-            labTitleGeometryReady = true;
         }
         playerOverlay.setVisibility(View.VISIBLE);
         playerOverlay.setAlpha(Math.min(1f, p * 1.10f));
@@ -16380,12 +16437,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
             nowVinyl.setTranslationX(miniMorphDx * (1f - p));
             nowVinyl.setTranslationY(miniMorphDy * (1f - p));
             nowVinyl.setAlpha(Math.min(1f, .16f + p * 1.05f));
-        }
-        if (nowTitle != null && labTitleGeometryReady) {
-            nowTitle.setTranslationX(labTitleDx * (1f - p));
-            nowTitle.setTranslationY(labTitleDy * (1f - p));
-            nowTitle.setScaleX(.72f + .28f * p); nowTitle.setScaleY(.72f + .28f * p);
-            nowTitle.setAlpha(p);
         }
         if (nowVinylStack != null) nowVinylStack.setSidesReveal(smoothstep01((p - .55f) / .45f));
         if (nowSeek != null) {
@@ -16420,6 +16471,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (stars != null) stars.setAlpha(1f);
                     miniPlayerMorphProgress = 0f;
                     movePlaybackCapsule(false, 0f);
+                    clearPlayerControlsHero();
                 }
             }
         });
@@ -16434,7 +16486,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void resetMiniFullMorphTransforms() {
         if (nowVinyl != null) { nowVinyl.setTranslationX(0f); nowVinyl.setTranslationY(0f); nowVinyl.setScaleX(1f); nowVinyl.setScaleY(1f); nowVinyl.setAlpha(1f); }
         if (nowVinylStack != null) nowVinylStack.setSidesReveal(1f);
-        if (nowTitle != null) { nowTitle.setTranslationX(0f); nowTitle.setTranslationY(0f); nowTitle.setScaleX(1f); nowTitle.setScaleY(1f); nowTitle.setAlpha(1f); }
         if (nowSeek != null) { nowSeek.setTranslationY(0f); nowSeek.setAlpha(1f); }
     }
 
@@ -17458,7 +17509,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         // Explicitly restore the stable V84 text path on every snapshot. This avoids a stale
         // span/movement-method state leaving the metadata row visually blank after updates.
         nowArtist.setTextColor(Ui.TEXT_2);
-        nowArtist.setAlpha(1f);
+        if (playerControlsHero == null || !playerControlsHero.owns(nowArtist)) nowArtist.setAlpha(1f);
         nowArtist.setVisibility(View.VISIBLE);
         nowArtist.setText(full);
     }
@@ -17492,6 +17543,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void updateNowPlaying(PlaybackSnapshot s) {
         if (playerOverlay == null || playerOverlay.getVisibility() != View.VISIBLE || s.song == null) return;
         if (trackBrowseGestureActive && !trackBrowseCommitInFlight) return;
+        if (playerControlsHero != null && !s.song.key().equals(playerControlsHeroSongKey)) clearPlayerControlsHero();
         nowTitle.setText(s.song.title);
         setNowPlayingArtistText(s.song);
         int sourceTint = s.song.variants().size() > 1 ? Ui.CYAN : ("tx".equals(s.song.source) ? Ui.GREEN : Ui.GOLD);

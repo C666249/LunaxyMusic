@@ -17,6 +17,7 @@ import android.view.View;
 import android.view.ViewGroup;
 
 import com.xingyu.music.MainActivity;
+import com.xingyu.music.ui.PlayerControlsHeroView;
 import com.xingyu.music.data.AudioCandidate;
 import com.xingyu.music.data.AudioProvider;
 import com.xingyu.music.data.PlaybackTrace;
@@ -195,9 +196,11 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             screen(app,"mini-resolver-06-after-switch.png");
             final Rect miniOrigin = rectOnMain(status);
             final Object capsuleGlass = status.getBackground();
+            final List<float[]> openControls = new ArrayList<>(), closeControls = new ArrayList<>();
             final List<Rect> flight = java.util.Collections.synchronizedList(new ArrayList<>());
             android.view.ViewTreeObserver.OnPreDrawListener observeCapsule = () -> {
                 if (status.isShown() && status.getAlpha()>.1f) flight.add(rect(status));
+                observeControls(openControls);
                 return true;
             };
             runOnMainSync(()->status.getViewTreeObserver().addOnPreDrawListener(observeCapsule));
@@ -229,6 +232,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
                 need(samples.stream().filter(r->r.top>low && r.top<high).map(r->r.top).distinct().count()>=2,
                         "shared capsule snapped instead of traveling through intermediate frames");
             }
+            runOnMainSync(()->verifyControls(openControls,true));
             screen(app,"mini-resolver-08-detail-finding.png");
             newGate.countDown();
             awaitStage("detail success",Phase.PLAYED,"replacement","已确认开始播放",status);
@@ -238,8 +242,25 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             need(rectOnMain((View)get(activity,"artworkFlip")).equals(artwork),
                     "detail artwork shifted during capsule dismissal");
             screen(app,"mini-resolver-10-detail-collapsed.png");
+            android.view.ViewTreeObserver.OnPreDrawListener observeReturn = () -> {
+                observeControls(closeControls);
+                return true;
+            };
+            runOnMainSync(()->status.getViewTreeObserver().addOnPreDrawListener(observeReturn));
             callPlayerPage("closeNowPlaying");
-            await("return to Mini",3500L,()->viewShown(bar));
+            await("return to Mini",4500L,()->{
+                final boolean[] done={false};
+                runOnMainSync(()->done[0]=bar.isShown() && get(activity,"playerControlsHero")==null
+                        && !((View)get(activity,"playerOverlay")).isShown());
+                return done[0];
+            });
+            runOnMainSync(()->{
+                status.getViewTreeObserver().removeOnPreDrawListener(observeReturn);
+                verifyControls(closeControls,false);
+                need(play.isClickable(),"Mini lost its transport click");
+                play.performClick();
+            });
+            await("real pause still works after handoff",3000L,()->!appPlaying());
             need(service.diagnostics().indexOf("obsolete control failure")==-1,"late error reached replacement");
 
             select("fails","所有合格线路失败");
@@ -264,6 +285,44 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             runOnMainSync(()->set(service,"sourceCoordinator",baseline));
             isolated.destroy();
         }
+    }
+
+    private void observeControls(List<float[]> samples) {
+        Object instance=get(activity,"playerControlsHero");
+        if (!(instance instanceof PlayerControlsHeroView)) return;
+        PlayerControlsHeroView hero=(PlayerControlsHeroView)instance;
+        float p=hero.flightProgress();
+        need(hero.getImportantForAccessibility()==View.IMPORTANT_FOR_ACCESSIBILITY_NO,
+                "visual proxy must not duplicate screen reader controls");
+        if (p>.04f && p<.96f) {
+            need(get(activity,"playerControlsHero") == hero, "control layer continuity");
+            samples.add(new float[]{p,hero.elementCount(),hero.flightY(0),hero.flightY(1),hero.flightY(2),
+                    title.getAlpha(),artist.getAlpha(),play.getAlpha(),
+                    ((View)get(activity,"nowTitle")).getAlpha(),((View)get(activity,"nowArtist")).getAlpha(),
+                    ((View)get(activity,"nowPlayButton")).getAlpha()});
+        }
+    }
+
+    private void verifyControls(List<float[]> samples,boolean forward) {
+        need(get(activity,"playerControlsHero")==null,"hero proxy leaked after landing");
+        for (String field : new String[]{"miniTitle","miniArtist","miniPlayButton","nowTitle","nowArtist","nowPlayButton"}) {
+            View endpoint=(View)get(activity,field);
+            need(endpoint.getAlpha()>.95f,"hero failed to restore " + field);
+        }
+        if (reduced) need(samples.isEmpty(),"Reduced Motion created a flying layer");
+        else {
+            need(samples.size()>=2,"no intermediate control frames " + samples.size());
+            float[] first=samples.get(0), last=samples.get(samples.size()-1);
+            need(forward ? first[0]<last[0] : first[0]>last[0],"wrong direction for shared controls");
+            for (float[] sample:samples) {
+                need(sample[1]==3,"missing label/control pair");
+                for (int i=5;i<sample.length;i++) need(sample[i]==0,"duplicate endpoint during transfer");
+            }
+            for (int i=2;i<=4;i++) need(Math.abs(first[i]-last[i])>4f,"shared control didn't move: "+i);
+            note("controls_flight_"+(forward?"open":"close")+"="+samples.size()+" frames; y="+
+                    java.util.Arrays.toString(first)+" -> "+java.util.Arrays.toString(last));
+        }
+        if(!forward) note("controls_hero="+(reduced?"REDUCED_DIRECT":"BOTH_DIRECTIONS_SINGLE_OWNER"));
     }
 
     private final class FixtureProvider implements AudioProvider {

@@ -495,6 +495,14 @@ public final class IconView extends View {
             }
         }
     }
+    int heroColor() { return color; }
+
+    /** Reuse the actual, current play/pause path without drawing a second button. */
+    void drawHeroPlayback(Canvas canvas, float x, float y, float size, int tint) {
+        paint.setColor(tint);
+        drawPlaybackMorph(canvas, x, y, size, playbackMorph);
+    }
+
     private void drawPlaybackMorph(Canvas c, float cx, float cy, float s, float progress) {
         float p = Math.max(0f, Math.min(1f, progress));
         paint.setStyle(Paint.Style.FILL);

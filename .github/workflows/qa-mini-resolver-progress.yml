@@ -1,7 +1,7 @@
 name: Lunaxy mini-player true progress (Android 16)
 on:
   push:
-    branches: [qa/lunaxy-mini-progress, ui/player-resolver-capsule, ui/player-capsule-hero]
+    branches: [qa/lunaxy-mini-progress, ui/player-resolver-capsule, ui/player-capsule-hero, ui/player-shared-controls]
 permissions:
   contents: read
 jobs:
