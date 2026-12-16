@@ -15999,7 +15999,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         ValueAnimator hero = ValueAnimator.ofFloat(0f,1f);
         activePlayerHeroAnimator = hero;
-        hero.setDuration(190L);
+        // A visible badge still travels a screen height, even when cover art is absent.
+        // Tie both the reveal and the badge to one longer clock in that case.
+        hero.setDuration(miniResolverStatus != null && miniResolverStatus.isShown()
+                ? Math.max(420L, Math.min(640L, playerOpenMorphDurationMs)) : 190L);
         hero.setInterpolator(SpringMotion.PLAYER_OPEN);
         hero.addUpdateListener(a -> {
             float p = (float)a.getAnimatedValue();

@@ -125,8 +125,8 @@ public final class MiniResolverStatusView extends LinearLayout {
     }
 
     private boolean placeDetail(RectF out) {
-        if (!detailInViewport() || detailSlot.getWidth() <= 0 ||
-                !(getParent() instanceof View root)) return false;
+        if (detailSlot == null || detailSlot.getWidth() <= 0 || detailSlot.getHeight() <= 0 ||
+                (!inTransit && !detailInViewport()) || !(getParent() instanceof View root)) return false;
         root.getLocationInWindow(rootXY);
         detailSlot.getLocationInWindow(slotXY);
         float left = slotXY[0] - rootXY[0] + (detailSlot.getWidth() - getWidth()) * .5f;
@@ -142,7 +142,7 @@ public final class MiniResolverStatusView extends LinearLayout {
 
     private boolean canSeeAnchor() {
         boolean mini = anchor != null && anchor.isShown() && (inTransit || anchor.getAlpha() > .05f);
-        boolean detail = detailActive() && detailInViewport();
+        boolean detail = detailActive() && (inTransit ? detailSlot != null : detailInViewport());
         return inTransit ? mini || detail : (detailActive() ? detail : mini);
     }
 

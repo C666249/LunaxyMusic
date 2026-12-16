@@ -69,6 +69,8 @@ if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
             reduced=0
         fi
         "${adb[@]}" shell wm density 320
+        # Ensure the normal run is not accidentally using a zero-duration emulator profile.
+        "${adb[@]}" shell settings put global animator_duration_scale 1
         "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
         if [[ "$mode" == normal && "${LUNAXY_MINI_CAPTURE_VIDEO:-0}" == 1 ]]; then
             "${adb[@]}" shell screenrecord --time-limit 24 --bit-rate 1600000 /sdcard/mini-demo.mp4 > "$out/$mode/capture.log" 2>&1 &

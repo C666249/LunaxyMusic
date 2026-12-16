@@ -139,10 +139,8 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
         providers.add(new FixtureProvider("fixture-local",125,base,false));
         runOnMainSync(()->set(service,"sourceCoordinator",isolated));
         try{
-            if(reduced) {
-                // Exercise the app's existing reduced-motion mode; do not alter the behavior of the transport.
-                runOnMainSync(()->com.xingyu.music.ui.SpringMotion.setReducedMotion(true));
-            }
+            // Exercise the app's own preference, independently of the emulator defaults.
+            runOnMainSync(()->com.xingyu.music.ui.SpringMotion.setReducedMotion(reduced));
             select("fallback","带有实际候选的长歌名");
             awaitStage("finding",Phase.FINDING,"fallback","正在寻找可播放音源");
             need(!status.isClickable()&&!status.isFocusable(),"status intercepted a transport target");
@@ -221,6 +219,10 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             need(Math.abs(landed.centerX()-header.centerX())<=1
                     && Math.abs(landed.centerY()-header.centerY())<=1,"detail capsule not centered");
             List<Rect> samples = new ArrayList<>(flight);
+            note("hero_frames_normal=" + !reduced + " systemAnimations=" +
+                    android.animation.ValueAnimator.areAnimatorsEnabled() + " origin=" + miniOrigin +
+                    " destination=" + landed + " frameY=" + samples.stream()
+                    .map(r->Integer.toString(r.top)).distinct().collect(java.util.stream.Collectors.joining(",")));
             if (!reduced) {
                 int low = landed.top + (miniOrigin.top-landed.top)/5;
                 int high = miniOrigin.top - (miniOrigin.top-landed.top)/5;
