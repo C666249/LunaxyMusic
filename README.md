@@ -9,12 +9,12 @@
 </p>
 
 <p align="center">
-<a href="https://c666249.github.io/pages/lunaxy-music/#motion"><img src="https://c666249.github.io/pages/lunaxy-music/media/player.webp" width="185" alt="播放详情：点击看双向转场实录"></a>
-<a href="https://c666249.github.io/pages/lunaxy-music/#library"><img src="https://c666249.github.io/pages/lunaxy-music/media/search.webp" width="185" alt="多平台搜索界面"></a>
+<a href="https://c666249.github.io/pages/lunaxy-music/#motion"><img src="https://c666249.github.io/pages/lunaxy-music/media/home-live.webp" width="185" alt="Android 首页的真实唱片封面：点击看双向转场实录"></a>
+<a href="https://c666249.github.io/pages/lunaxy-music/#library"><img src="https://c666249.github.io/pages/lunaxy-music/media/search-live.webp" width="185" alt="真实曲目搜索结果"></a>
 <a href="https://c666249.github.io/pages/lunaxy-music/#library"><img src="https://c666249.github.io/pages/lunaxy-music/media/playlists.webp" width="185" alt="合并歌单面板"></a>
 </p>
 
-<p align="center"><sub>Android 模拟器原生界面 · 演示画面基于 V169 Stable</sub></p>
+<p align="center"><sub>Android 模拟器原生界面 · V169 Stable 实搜曲目与封面</sub></p>
 
 ### 不只是换一张播放器皮肤
 
