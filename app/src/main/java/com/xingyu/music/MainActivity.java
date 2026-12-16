@@ -455,7 +455,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private ImageView miniCover;
     private TextView miniTitle;
     private TextView miniArtist;
-    private MiniResolverStatusView miniResolverStatus, detailResolverStatus;
+    private MiniResolverStatusView miniResolverStatus;
+    private boolean queuePlayerCapture;
     private FrameLayout miniPlayButton;
     private IconView miniPlayIcon;
     private IconView miniQueueIcon;
@@ -1162,7 +1163,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         if (miniProgress != null) miniProgress.setRendering(true);
         if (miniResolverStatus != null) miniResolverStatus.setRendering(true);
-        if (detailResolverStatus != null) detailResolverStatus.setRendering(true);
         if (pendingDesktopLyricsDirectEnable) {
             pendingDesktopLyricsDirectEnable = false;
             if (Settings.canDrawOverlays(this)) enableDesktopLyricsAfterOverlay(true);
@@ -1193,7 +1193,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (nowSeekFlow != null) nowSeekFlow.setRendering(false);
         if (miniProgress != null) miniProgress.setRendering(false);
         if (miniResolverStatus != null) miniResolverStatus.setRendering(false);
-        if (detailResolverStatus != null) detailResolverStatus.setRendering(false);
         super.onPause();
     }
 
@@ -1562,10 +1561,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
             applyLabGlass(miniResolverStatus, 23f);
             miniResolverStatus.refreshColors();
         }
-        if (detailResolverStatus != null) {
-            detailResolverStatus.setBackground(Ui.functionalGlass(23f, this));
-            detailResolverStatus.refreshColors();
-        }
         if (miniPlayIcon != null) miniPlayIcon.setIconColor(Ui.TEXT);
         if (miniQueueIcon != null) miniQueueIcon.setIconColor(Ui.TEXT_2);
         if (miniPlayButton != null) miniPlayButton.setBackground(Ui.playerControlSurface(Ui.PURPLE, 21, this));
@@ -1673,6 +1668,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     privateRadioDiscoveryBackdrop, (com.xingyu.music.ui.LabBackdropFrame)pageHost,
                     (owner == miniBar || owner == miniResolverStatus) ? LabLiquidGlassDrawable.Surface.MINI_PLAYER
                             : LabLiquidGlassDrawable.Surface.NAVIGATION));
+        }
+        if (owner == miniResolverStatus && owner.getBackground() instanceof LabLiquidGlassDrawable glass) {
+            glass.setPlayerBackdrop(playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame backdrop ? backdrop : null);
         }
         owner.invalidate();
     }
@@ -2047,16 +2045,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
         locateLp.bottomMargin = Ui.dp(this, 160);
         safeLayer.addView(playlistLocateButton, locateLp);
 
-        // The playback label is an overlay sibling, not part of the transport row.
-        // Use the same right inset as the Mini card (including the safe area).
+        // One persistent status layer. It sits outside both backdrop captures and
+        // remains attached while the Mini and full player exchange visibility.
         miniResolverStatus = new MiniResolverStatusView(this);
         miniResolverStatus.anchorTo(miniBar, playlistLocateButton);
+        miniResolverStatus.setBackdropChangedListener(this::syncPlayerBackdropCapture);
         applyLabGlass(miniResolverStatus, 23f);
         miniResolverStatus.setRendering(playerVisualsResumed);
-        FrameLayout.LayoutParams statusLp = Ui.frame(-2, Ui.dp(this, 24), Gravity.RIGHT | Gravity.BOTTOM);
-        statusLp.rightMargin = fp.rightMargin;
-        statusLp.bottomMargin = fp.bottomMargin + fp.height + Ui.dp(this, 10);
-        safeLayer.addView(miniResolverStatus, statusLp);
+        appRoot.addView(miniResolverStatus, Ui.frame(-2, Ui.dp(this, 24), Gravity.TOP | Gravity.LEFT));
     }
 
     /** Bottom-anchored mini player enters as a physical object instead of popping in after service reconnect. */
@@ -14022,8 +14018,24 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void setQueuePlayerCapture(boolean enabled) {
-        if(playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame)
-            ((com.xingyu.music.ui.LabBackdropFrame)playerOverlay).setRecordingEnabled(enabled);
+        queuePlayerCapture = enabled;
+        syncPlayerBackdropCapture();
+    }
+
+    private void syncPlayerBackdropCapture() {
+        if (playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame backdrop) {
+            backdrop.setRecordingEnabled(queuePlayerCapture ||
+                    (miniResolverStatus != null && miniResolverStatus.needsDetailBackdrop()));
+        }
+    }
+
+    private void layerPlaybackCapsule() {
+        if (miniResolverStatus != null) miniResolverStatus.bringToFront();
+    }
+
+    private void movePlaybackCapsule(boolean flying, float progress) {
+        if (miniResolverStatus != null) miniResolverStatus.setPlayerFlight(flying, progress);
+        syncPlayerBackdropCapture();
     }
 
     private void showPlaybackQueue() {
@@ -15678,7 +15690,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
             if (snapshot.song == null) {
                 miniBar.setVisibility(View.GONE);
                 if (miniResolverStatus != null) miniResolverStatus.bind(null);
-                if (detailResolverStatus != null) detailResolverStatus.bind(null);
                 if (playlistLocateButton != null) playlistLocateButton.setVisibility(View.GONE);
                 refreshActivePlaylistHighlights();
                 if (playerOverlay != null && playerOverlay.getVisibility() == View.VISIBLE) finishPlayerClose();
@@ -15787,8 +15798,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         cancelPlayerOpenMotion();
         final int openGeneration = ++playerOpenGeneration;
         playerOverlay.setVisibility(View.VISIBLE);
+        movePlaybackCapsule(!SpringMotion.isReducedMotion() && android.animation.ValueAnimator.areAnimatorsEnabled(), 0f);
         updateNowPlaying(playback.snapshot());
-        if (SpringMotion.isReducedMotion()) {
+        if (SpringMotion.isReducedMotion() || !ValueAnimator.areAnimatorsEnabled()) {
             finalizePlayerOpen();
             return;
         }
@@ -15805,6 +15817,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 : captureViewBitmap(sourceArtwork != null ? sourceArtwork : miniCover);
         playerOverlay.setVisibility(View.VISIBLE);
         playerOverlay.bringToFront();
+        layerPlaybackCapsule();
         playerOverlay.setAlpha(0f);
         if (nowVinyl != null) nowVinyl.setAlpha(0f);
         if (nowVinylStack != null) nowVinylStack.setSidesReveal(0f);
@@ -15882,6 +15895,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             hero.setInterpolator(SpringMotion.PLAYER_OPEN);
             hero.addUpdateListener(a -> {
                 float p = (Float) a.getAnimatedValue();
+                movePlaybackCapsule(true, p);
                 surface.setProgress(p);
 
                 float artP = p;
@@ -15974,12 +15988,32 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void completePlayerOpenWithoutHero() {
         if (playerOverlay == null) return;
-        playerOverlay.animate().alpha(1f).setDuration(190L).withEndAction(this::finalizePlayerOpen).start();
         if (nowVinyl != null) { nowVinyl.setAlpha(1f); nowVinyl.endHeroTransition(); }
         if (nowVinylStack != null) {
             nowVinylStack.setCenterRevealSuppressed(false);
             nowVinylStack.setSidesReveal(1f);
         }
+        if (!ValueAnimator.areAnimatorsEnabled() || SpringMotion.isReducedMotion()) {
+            finalizePlayerOpen();
+            return;
+        }
+        ValueAnimator hero = ValueAnimator.ofFloat(0f,1f);
+        activePlayerHeroAnimator = hero;
+        hero.setDuration(190L);
+        hero.setInterpolator(SpringMotion.PLAYER_OPEN);
+        hero.addUpdateListener(a -> {
+            float p = (float)a.getAnimatedValue();
+            playerOverlay.setAlpha(p);
+            movePlaybackCapsule(true,p);
+        });
+        hero.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                if (activePlayerHeroAnimator != animation) return;
+                activePlayerHeroAnimator = null;
+                finalizePlayerOpen();
+            }
+        });
+        hero.start();
     }
 
     private void finalizePlayerOpen() {
@@ -15992,6 +16026,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (playlistLocateButton != null) playlistLocateButton.setVisibility(View.GONE);
         if (stars != null) { stars.setAlpha(1f); stars.setVisibility(View.GONE); }
         if (playerOverlay != null) { playerOverlay.setAlpha(1f); playerOverlay.setVisibility(View.VISIBLE); playerOverlay.bringToFront(); }
+        layerPlaybackCapsule();
+        movePlaybackCapsule(false, 1f);
         miniPlayerMorphProgress = 1f;
         miniPlayerMorphDragging = false;
         main.removeCallbacks(lyricKaraokeTicker);
@@ -16064,6 +16100,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         cancelPlayerOpenMotion();
         int generation = ++playerOpenGeneration;
         playerClosing = true;
+        movePlaybackCapsule(true, 1f);
         stars.setVisibility(View.VISIBLE);
         pageHost.setVisibility(View.VISIBLE);
         navHost.setVisibility(View.VISIBLE);
@@ -16130,6 +16167,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         hero.setInterpolator(SpringMotion.PLAYER_OPEN);
         hero.addUpdateListener(a -> {
             float p = (float) a.getAnimatedValue();
+            movePlaybackCapsule(true, 1f-p);
             surface.setProgress(1f - p);
             morph.setX(startX + (endX - startX) * p);
             morph.setY(startY + (endY - startY) * p);
@@ -16203,6 +16241,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         miniBar.setVisibility(showMini ? View.VISIBLE : View.GONE);
         miniBar.setAlpha(1f); miniBar.setTranslationY(0f); miniBar.setScaleX(1f); miniBar.setScaleY(1f);
         miniPlayerMorphProgress = 0f;
+        movePlaybackCapsule(false, 0f);
         updatePlaylistLocateButtonVisibility();
     }
 
@@ -16217,6 +16256,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             miniPlayerMorphAnimator.cancel();
             miniPlayerMorphAnimator = null;
         }
+        movePlaybackCapsule(false, playerOverlay != null && playerOverlay.isShown() ? 1f : 0f);
         if (activePlayerHeroSource != null) activePlayerHeroSource.setAlpha(1f);
         activePlayerHeroSource = null;
         if (activeArtworkMorph != null) {
@@ -16265,6 +16305,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     miniPlayerMorphDragging = true;
                     if (playerOverlay == null) buildNowPlaying();
                     playerOverlay.setVisibility(View.VISIBLE); playerOverlay.bringToFront();
+                    layerPlaybackCapsule();
+                    movePlaybackCapsule(true, 0f);
                     updateNowPlaying(playback.snapshot());
                     playerOverlay.setAlpha(0f);
                 }
@@ -16294,6 +16336,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         float p = Math.max(0f, Math.min(1f, progress));
         miniPlayerMorphProgress = p;
         if (playerOverlay == null) return;
+        movePlaybackCapsule(!SpringMotion.isReducedMotion(), p);
         if (!miniMorphGeometryReady && nowVinyl != null && nowVinyl.getWidth() > 0 && miniCover.getWidth() > 0) {
             // Capture untransformed endpoints once. Reading the animated view every frame feeds
             // its previous translation/scale back into the next position and causes drift.
@@ -16373,6 +16416,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (navHost != null) navHost.setAlpha(1f);
                     if (stars != null) stars.setAlpha(1f);
                     miniPlayerMorphProgress = 0f;
+                    movePlaybackCapsule(false, 0f);
                 }
             }
         });
@@ -16937,12 +16981,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout statusSlot = new FrameLayout(this);
         FrameLayout.LayoutParams statusSlotParams = Ui.frame(-1, Ui.dp(this, 42), Gravity.CENTER);
         Ui.margins(statusSlotParams, 84, 0, 84, 0, this);
-        detailResolverStatus = new MiniResolverStatusView(this);
-        detailResolverStatus.showInside(playerOverlay);
-        detailResolverStatus.setRendering(playerVisualsResumed);
-        detailResolverStatus.setBackground(Ui.functionalGlass(23f, this));
-        statusSlot.addView(detailResolverStatus, Ui.frame(-2, Ui.dp(this, 24), Gravity.CENTER));
         top.addView(statusSlot, statusSlotParams);
+        if (miniResolverStatus != null) {
+            miniResolverStatus.setDetailAnchor(playerOverlay,statusSlot);
+            applyLabGlass(miniResolverStatus,23f);
+        }
 
         FrameLayout back = Ui.iconButton(this, IconView.Type.BACK, 42, Ui.playerControlIconColor(Ui.PURPLE), Color.TRANSPARENT);
         back.setBackground(Ui.playerIconRipple(Ui.PURPLE, 21, this));
@@ -17445,7 +17488,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void updateNowPlaying(PlaybackSnapshot s) {
         if (playerOverlay == null || playerOverlay.getVisibility() != View.VISIBLE || s.song == null) return;
-        if (detailResolverStatus != null) detailResolverStatus.bind(s.resolverProgress);
         if (trackBrowseGestureActive && !trackBrowseCommitInFlight) return;
         nowTitle.setText(s.song.title);
         setNowPlayingArtistText(s.song);

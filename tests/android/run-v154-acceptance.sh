@@ -88,6 +88,11 @@ if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
         grep -F 'mini_status_anchor=TOP_RIGHT_10DP_GAP' "$out/$mode/run.log"
         grep -F 'mini_success_anchor=TOP_CENTER_10DP_GAP' "$out/$mode/run.log"
         grep -F 'detail_resolver=HEADER_CENTER_NATIVE_SUCCESS_AUTO_HIDE' "$out/$mode/run.log"
+        if [[ "$mode" == normal ]]; then
+            grep -F 'capsule_hero=SAME_LIVE_VIEW_AND_GLASS_INTERMEDIATE_FRAMES' "$out/$mode/run.log"
+        else
+            grep -F 'capsule_hero=SAME_LIVE_VIEW_AND_GLASS_REDUCED' "$out/$mode/run.log"
+        fi
         grep -F 'mini_glass=SHARED_MINI_PLAYER_PROFILE' "$out/$mode/run.log"
         grep -F 'INSTRUMENTATION_CODE: -1' "$out/$mode/run.log"
         for shot in 01-finding 02-switch 03-verifying 04-check 05-collapsed 06-after-switch 07-failed 08-detail-finding 09-detail-check 10-detail-collapsed; do

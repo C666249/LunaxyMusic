@@ -124,7 +124,7 @@ public class PullCheck extends Parent {
     float density=2;
     static class Ui {static int dp(Object c,int n){return n;}}
     class Renderer {boolean rendering=true; void setRendering(boolean value){rendering=value;}}
-    Renderer nowSeekFlow,miniProgress,miniResolverStatus=new Renderer(),detailResolverStatus=new Renderer();
+    Renderer nowSeekFlow,miniProgress,miniResolverStatus=new Renderer();
     boolean playerVisualsResumed;
     void stopAgentVoiceInput(){}
     void applyImmersiveStatusBar(){}
@@ -212,7 +212,7 @@ public class PullCheck extends Parent {
         s=new PullCheck();s.pair();s.release(66);ValueAnimator.clock.frame(1);s.opened("fast pointer-up-only swipe");
         s=new PullCheck();s.pair();s.move(36);s.onWindowFocusChanged(false);s.move(70);s.untouched("lost focus before commit");
         s=new PullCheck();s.pair();s.move(72);entry=ValueAnimator.clock;entry.frame(.3f);s.onPause();
-        check(!s.miniResolverStatus.rendering && !s.detailResolverStatus.rendering,"pause stops both playback status surfaces");
+        check(!s.miniResolverStatus.rendering,"pause stops the shared playback status renderer");
         s.opened("pause during entry");s.release(70);entry.frame(.75f);s.opened("late frame ignored");
         s.hideAgentPanel();closing=ValueAnimator.clock;closing.frame(.3f);s.onWindowFocusChanged(false);
         closing.frame(1);s.closed("focus loss during close");

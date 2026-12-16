@@ -169,7 +169,7 @@ public final class LabLiquidGlassDrawable extends Drawable {
     private final StarfieldView stars;
     private final View radioWall;
     private final LabBackdropFrame page;
-    private final LabBackdropFrame fullPlayer;
+    private LabBackdropFrame fullPlayer;
     private final View dimLayer;
     private final float[] localPreset;
     private final Surface surface;
@@ -201,6 +201,13 @@ public final class LabLiquidGlassDrawable extends Drawable {
         this.localPreset=localPreset==null?null:localPreset.clone();
         this.surface=surface;
     }
+    /** Used only for a root-layer lens whose backdrop changes with the player hero. */
+    public void setPlayerBackdrop(LabBackdropFrame player) {
+        if (fullPlayer == player) return;
+        fullPlayer = player;
+        invalidateSelf();
+    }
+
     @Override public void draw(Canvas canvas) {
         Rect b=getBounds();
         if (Build.VERSION.SDK_INT<33 || !canvas.isHardwareAccelerated() || failed

@@ -195,19 +195,44 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             oldGate.countDown();
             awaitStage("replacement finding",Phase.FINDING,"replacement","正在寻找可播放音源");
             screen(app,"mini-resolver-06-after-switch.png");
+            final Rect miniOrigin = rectOnMain(status);
+            final Object capsuleGlass = status.getBackground();
+            final List<Rect> flight = java.util.Collections.synchronizedList(new ArrayList<>());
+            android.view.ViewTreeObserver.OnPreDrawListener observeCapsule = () -> {
+                if (status.isShown() && status.getAlpha()>.1f) flight.add(rect(status));
+                return true;
+            };
+            runOnMainSync(()->status.getViewTreeObserver().addOnPreDrawListener(observeCapsule));
             callPlayerPage("openNowPlaying");
-            View detail = (View)get(activity,"detailResolverStatus");
-            awaitStage("detail finding",Phase.FINDING,"replacement","正在寻找可播放音源",detail);
-            await("Mini yields to detail",2400L,()->!rowVisible());
-            Rect header = rectOnMain((View)detail.getParent());
+            await("Mini yields to detail",3000L,()->{
+                final boolean[] gone={false};
+                runOnMainSync(()->gone[0]=bar.getVisibility()==View.GONE);
+                return gone[0];
+            });
+            runOnMainSync(()->status.getViewTreeObserver().removeOnPreDrawListener(observeCapsule));
+            View headerSlot = (View)get(status,"detailSlot");
+            need(headerSlot!=null,"missing detail header anchor");
+            awaitStage("detail finding",Phase.FINDING,"replacement","正在寻找可播放音源",status);
+            Rect header = rectOnMain(headerSlot);
+            Rect landed = rectOnMain(status);
             Rect artwork = rectOnMain((View)get(activity,"artworkFlip"));
-            need(Math.abs(rectOnMain(detail).centerX()-header.centerX())<=1, "detail capsule not centered");
+            need(status == get(activity,"miniResolverStatus") && status.getBackground() == capsuleGlass,
+                    "detail must keep the exact same live capsule and glass");
+            need(Math.abs(landed.centerX()-header.centerX())<=1
+                    && Math.abs(landed.centerY()-header.centerY())<=1,"detail capsule not centered");
+            List<Rect> samples = new ArrayList<>(flight);
+            if (!reduced) {
+                int low = landed.top + (miniOrigin.top-landed.top)/5;
+                int high = miniOrigin.top - (miniOrigin.top-landed.top)/5;
+                need(samples.stream().filter(r->r.top>low && r.top<high).map(r->r.top).distinct().count()>=2,
+                        "shared capsule snapped instead of traveling through intermediate frames");
+            }
             screen(app,"mini-resolver-08-detail-finding.png");
             newGate.countDown();
-            awaitStage("detail success",Phase.PLAYED,"replacement","已确认开始播放",detail);
+            awaitStage("detail success",Phase.PLAYED,"replacement","已确认开始播放",status);
             checkNativeProgress("replacement");
             screen(app,"mini-resolver-09-detail-check.png");
-            await("detail automatic collapse",3000L,()->!rowVisible(detail));
+            await("detail automatic collapse",3000L,()->!rowVisible(status));
             need(rectOnMain((View)get(activity,"artworkFlip")).equals(artwork),
                     "detail artwork shifted during capsule dismissal");
             screen(app,"mini-resolver-10-detail-collapsed.png");
@@ -229,6 +254,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             note("mini_status_anchor=TOP_RIGHT_10DP_GAP");
             note("mini_success_anchor=TOP_CENTER_10DP_GAP");
             note("detail_resolver=HEADER_CENTER_NATIVE_SUCCESS_AUTO_HIDE");
+            note("capsule_hero=SAME_LIVE_VIEW_AND_GLASS"+(reduced?"_REDUCED":"_INTERMEDIATE_FRAMES"));
             note("mini_glass=SHARED_MINI_PLAYER_PROFILE");
             note("mini_motion="+(reduced?"REDUCED":"NORMAL"));
         } finally {
@@ -343,7 +369,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             if(status.isShown()){
                 Rect badge=rect(status), mini=rect(bar);
                 int gap=Math.round(10 * bar.getResources().getDisplayMetrics().density);
-                need(status.getParent()==bar.getParent() && !status.isClickable() && !status.isFocusable(),
+                need(status.getParent()==bar.getParent().getParent() && !status.isClickable() && !status.isFocusable(),
                         "badge must be a passive overlay sibling");
                 need(Math.abs(badge.right-mini.right)<=1 && Math.abs(mini.top-badge.bottom-gap)<=1
                         && !Rect.intersects(badge,mini),

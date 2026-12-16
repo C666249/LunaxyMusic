@@ -3,6 +3,8 @@ package com.xingyu.music.ui;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.os.SystemClock;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -24,7 +26,13 @@ public final class MiniResolverStatusView extends LinearLayout {
     private long shownSelection = -1L;
     private boolean rendering = true, fading;
     private int animationToken;
-    private View anchor, locator, detailScreen;
+    private View anchor, locator, detailScreen, detailSlot;
+    private final int[] rootXY = new int[2], anchorXY = new int[2], slotXY = new int[2];
+    private final Rect visibleSlot = new Rect();
+    private final RectF endpointsStart = new RectF(), endpointsEnd = new RectF();
+    private Runnable backdropChanged;
+    private float playerProgress;
+    private boolean inTransit;
     private ValueAnimator alignmentMotion;
     private float centerFraction;
     private boolean anchorVisible;
@@ -71,9 +79,60 @@ public final class MiniResolverStatusView extends LinearLayout {
         locator = playlistLocator;
     }
 
-    /** In detail, the header owns positioning; the overlay controls visibility. */
-    public void showInside(View screen) {
+    /** The same root-layer view owns the glyph, timer and lens across both surfaces. */
+    public void setDetailAnchor(View screen, View slot) {
         detailScreen = screen;
+        detailSlot = slot;
+    }
+
+    public void setBackdropChangedListener(Runnable listener) { backdropChanged = listener; }
+
+    public boolean needsDetailBackdrop() {
+        return getVisibility() == VISIBLE && (inTransit ||
+                detailScreen != null && detailScreen.isShown());
+    }
+
+    /** The existing player gesture/hero clock is the only source of spatial progress. */
+    public void setPlayerFlight(boolean travelling, float progress) {
+        boolean changed = travelling != inTransit;
+        inTransit = travelling;
+        playerProgress = Math.max(0f, Math.min(1f, progress));
+        if (changed && backdropChanged != null) backdropChanged.run();
+        alignToAnchor();
+    }
+
+    private boolean detailActive() { return detailScreen != null && detailScreen.isShown(); }
+
+    private boolean detailInViewport() {
+        return detailSlot != null && detailSlot.getHeight() > 0
+                && detailSlot.getLocalVisibleRect(visibleSlot)
+                && visibleSlot.top <= (detailSlot.getHeight() - getHeight()) / 2
+                && visibleSlot.bottom >= (detailSlot.getHeight() + getHeight()) / 2;
+    }
+
+    private boolean placeMini(RectF out) {
+        if (anchor == null || anchor.getWidth() <= 0 || !(getParent() instanceof View root)) return false;
+        root.getLocationInWindow(rootXY);
+        anchor.getLocationInWindow(anchorXY);
+        float left = anchorXY[0] - rootXY[0];
+        float top = anchorXY[1] - rootXY[1];
+        float width = anchor.getWidth() * anchor.getScaleX();
+        float right = left + width;
+        float badgeLeft = right - getWidth() - Math.max(0f,width-getWidth()) * .5f * centerFraction;
+        float badgeBottom = top - Ui.dp(getContext(), 10);
+        out.set(badgeLeft, badgeBottom-getHeight(), badgeLeft+getWidth(), badgeBottom);
+        return true;
+    }
+
+    private boolean placeDetail(RectF out) {
+        if (!detailInViewport() || detailSlot.getWidth() <= 0 ||
+                !(getParent() instanceof View root)) return false;
+        root.getLocationInWindow(rootXY);
+        detailSlot.getLocationInWindow(slotXY);
+        float left = slotXY[0] - rootXY[0] + (detailSlot.getWidth() - getWidth()) * .5f;
+        float top = slotXY[1] - rootXY[1] + (detailSlot.getHeight() - getHeight()) * .5f;
+        out.set(left, top, left + getWidth(), top + getHeight());
+        return true;
     }
 
     public void refreshColors() {
@@ -82,29 +141,32 @@ public final class MiniResolverStatusView extends LinearLayout {
     }
 
     private boolean canSeeAnchor() {
-        if (detailScreen != null) return detailScreen.isShown() && detailScreen.getAlpha() > .05f;
-        return anchor != null && anchor.isShown() && anchor.getAlpha() > .05f;
+        boolean mini = anchor != null && anchor.isShown() && (inTransit || anchor.getAlpha() > .05f);
+        boolean detail = detailActive() && detailInViewport();
+        return inTransit ? mini || detail : (detailActive() ? detail : mini);
     }
 
     private void alignToAnchor() {
-        if (anchor == null) return;
-        boolean visible = anchorVisible && getVisibility() == VISIBLE && getWidth() > 0;
         float lift = 0f;
-        if (visible) {
-            // Siblings share coordinates. Account for Mini's entry/exit translations
-            // and scale about its real pivot, without moving the actual transport.
-            float right = anchor.getX() + anchor.getPivotX()
-                    + (anchor.getWidth() - anchor.getPivotX()) * anchor.getScaleX();
-            float top = anchor.getY() + anchor.getPivotY() * (1f - anchor.getScaleY());
-            float width = anchor.getWidth() * anchor.getScaleX();
-            float left = right - getWidth() - Math.max(0f, width - getWidth()) * .5f * centerFraction;
-            float tx = left - getLeft();
-            float ty = top - Ui.dp(getContext(), 10) - getBottom();
-            if (getTranslationX() != tx) setTranslationX(tx);
-            if (getTranslationY() != ty) setTranslationY(ty);
-            if (locator != null && locator.isShown() && locator.getRight() > left
-                    && locator.getLeft() < left + getWidth()) {
-                lift = Math.max(0f, locator.getBottom() - getY() + Ui.dp(getContext(), 6));
+        if (anchorVisible && getVisibility() == VISIBLE && getWidth() > 0) {
+            boolean mini = (inTransit || !detailActive()) && placeMini(endpointsStart);
+            boolean detail = (inTransit || detailActive()) && placeDetail(endpointsEnd);
+            if (mini || detail) {
+                RectF source = mini ? endpointsStart : endpointsEnd;
+                RectF target = detail ? endpointsEnd : source;
+                float p = !mini || !inTransit ? 1f : playerProgress;
+                float x = source.left + (target.left-source.left)*p;
+                float y = source.top + (target.top-source.top)*p;
+                if (getX() != x) setX(x);
+                if (getY() != y) setY(y);
+                if (mini && !inTransit && locator != null && locator.isShown()) {
+                    locator.getLocationInWindow(slotXY);
+                    float locateX = slotXY[0]-rootXY[0];
+                    if (locateX+locator.getWidth() > x && locateX < x+getWidth()) {
+                        float unshiftedBottom = slotXY[1]-rootXY[1]+locator.getHeight()-locator.getTranslationY();
+                        lift = Math.max(0f, unshiftedBottom-y+Ui.dp(getContext(),6));
+                    }
+                }
             }
         }
         if (locator != null && locator.getTranslationY() != -lift) locator.setTranslationY(-lift);
@@ -219,6 +281,7 @@ public final class MiniResolverStatusView extends LinearLayout {
         fading = false;
         shownSelection = bound.selection();
         setVisibility(VISIBLE);
+        if (backdropChanged != null) backdropChanged.run();
         if (reduced()) {
             setAlpha(1f);
         } else {
@@ -244,6 +307,7 @@ public final class MiniResolverStatusView extends LinearLayout {
             animate().cancel();
             setVisibility(GONE);
             setAlpha(1f);
+            if (backdropChanged != null) backdropChanged.run();
         }
         resetAlignment();
         rendered = Phase.IDLE;
