@@ -1,3 +1,8 @@
+# Lunaxy Stable V168 · 同款玻璃与共享转场
+
+- [V168 发布说明](RELEASE_NOTES_V168.md) · 168-stable（1682）。Mini 和播放详情共用一个实时玻璃进度胶囊，随播放器展开过渡。
+- 仅修改 UI，保留 V167 播放/音源链、固定签名及更新渠道。
+
 # Lunaxy Stable V167 · 播放进度胶囊
 
 - [V167 发布说明](RELEASE_NOTES_V167.md) · 167-stable（1672）。复用 Mini 的播放状态胶囊到详情页；起播后渐隐留白。
