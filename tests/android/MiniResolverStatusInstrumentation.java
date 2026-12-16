@@ -34,9 +34,8 @@ public class MiniResolverStatusInstrumentation extends Instrumentation {
  ArrayList<Song> live=new ArrayList<>();
  for(String[] query:prompts){
   runOnMainSync(()->{
-   var view=(LinearLayout)get("activeSearchResultsHolder");
-   if(view==null)throw new AssertionError("native search result container unavailable");
-   invoke("performSearch",new Class[]{String.class,LinearLayout.class},query[0],view);
+   set("pendingSearchQuery",query[0]);
+   invoke("renderTab",new Class[]{});
   });
   Song selected=null;
   for(int i=0;i<32;i++){
@@ -60,7 +59,7 @@ public class MiniResolverStatusInstrumentation extends Instrumentation {
  if(live.isEmpty())throw new AssertionError("No live catalog results verified");
  LibraryStore library=(LibraryStore)get("store");
  for(int i=live.size()-1;i>=0;i--)library.addHistory(live.get(i));
- runOnMainSync(()->{set("tab",0);invoke("renderTab",new Class[]{});});
+ runOnMainSync(()->{set("history", library.history());set("tab",0);invoke("renderTab",new Class[]{});});
  SystemClock.sleep(2200);
  shot(c,"mini-resolver-20-live-home.png");
  report("live_home=SEEDED_RECENT_WITH_NATIVE_LOOKUP_RESULTS no_audio_played");
