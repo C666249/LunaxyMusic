@@ -1,4 +1,4 @@
-<p align="center"><img src="https://c666249.github.io/pages/lunaxy-music/moon.svg" width="64" height="64" alt="Lunaxy Music"></p>
+<p align="center"><img src="https://c666249.github.io/pages/lunaxy-music/launch-icon-v169.png" width="64" height="64" alt="Lunaxy Music"></p>
 <h1 align="center">Lunaxy Music</h1>
 <p align="center"><strong>把喜欢的歌，放在一起。</strong></p>
 <p align="center">一个原生 Android 音乐播放器：多平台找歌、合并歌单，<br>还有从 Mini 一路延展到全屏的玻璃播放器。</p>
