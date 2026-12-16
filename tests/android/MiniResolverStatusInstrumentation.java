@@ -214,8 +214,20 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             View headerSlot = (View)get(status,"detailSlot");
             need(headerSlot!=null,"missing detail header anchor");
             awaitStage("detail finding",Phase.FINDING,"replacement","正在寻找可播放音源",status);
-            Rect header = rectOnMain(headerSlot);
-            Rect landed = rectOnMain(status);
+            Rect[] landing = new Rect[2];
+            await("detail capsule aligned after final layout",1800L,()->{
+                final boolean[] centered={false};
+                runOnMainSync(()->{
+                    landing[0]=rect(headerSlot);
+                    landing[1]=rect(status);
+                    centered[0]=Math.abs(landing[1].centerX()-landing[0].centerX())<=1
+                            && Math.abs(landing[1].centerY()-landing[0].centerY())<=1;
+                });
+                if (!centered[0]) Log.i("MiniResolverQA","settling header="+landing[0]+" capsule="+landing[1]);
+                return centered[0];
+            });
+            Rect header = landing[0];
+            Rect landed = landing[1];
             Rect artwork = rectOnMain((View)get(activity,"artworkFlip"));
             need(status == get(activity,"miniResolverStatus") && status.getBackground() == capsuleGlass,
                     "detail must keep the exact same live capsule and glass");
