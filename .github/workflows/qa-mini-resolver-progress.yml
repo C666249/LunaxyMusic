@@ -1,7 +1,7 @@
-name: Lunaxy mini-player true progress (Android 16)
+name: Lunaxy V169 showcase capture (Android 16)
 on:
   push:
-    branches: [qa/lunaxy-mini-progress, ui/player-resolver-capsule, ui/player-capsule-hero, ui/player-shared-controls]
+    branches: [qa/lunaxy-showcase-media]
 permissions:
   contents: read
 jobs:

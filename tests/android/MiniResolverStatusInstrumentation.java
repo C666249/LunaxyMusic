@@ -62,7 +62,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
     private ServerSocket listener;
     private final List<String> providerEvents=java.util.Collections.synchronizedList(new ArrayList<>());
     private static final int RATE=16_000, DURATION=12_000;
-    private static final String BOGUS_ARTIST="录音与线路实机演示";
+    private static final String BOGUS_ARTIST="Lunaxy Studio · 示例音轨";
     private boolean reduced;
 
     @Override public void onCreate(Bundle b){
@@ -142,7 +142,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
         try{
             // Exercise the app's own preference, independently of the emulator defaults.
             runOnMainSync(()->com.xingyu.music.ui.SpringMotion.setReducedMotion(reduced));
-            select("fallback","带有实际候选的长歌名");
+            select("fallback","蓝色轨道");
             awaitStage("finding",Phase.FINDING,"fallback","正在寻找可播放音源");
             need(!status.isClickable()&&!status.isFocusable(),"status intercepted a transport target");
             runOnMainSync(()->{
@@ -183,11 +183,11 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             needSameGeometry(first,"collapse");
             screen(app,"mini-resolver-05-collapsed.png");
 
-            select("slow-old","刚取消的旧歌曲");
+            select("slow-old","零点之后");
             need(oldEntered.await(8,TimeUnit.SECONDS),"old resolver not entered");
             awaitStage("old finding",Phase.FINDING,"slow-old","正在寻找可播放音源");
             long obsolete=stage().selection();
-            select("replacement","真正选中的新歌曲");
+            select("replacement","月光穿过玻璃");
             need(oldInterrupted.await(4,TimeUnit.SECONDS),"obsolete worker not interrupted");
             await("new token and track",2500L,()->track("replacement")&&stage().selection()!=obsolete);
             need(stage().phase()!=Phase.PLAYED,"stale success leaked into selection");
@@ -291,6 +291,7 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
             note("detail_resolver=HEADER_CENTER_NATIVE_SUCCESS_AUTO_HIDE");
             note("capsule_hero=SAME_LIVE_VIEW_AND_GLASS"+(reduced?"_REDUCED":"_INTERMEDIATE_FRAMES"));
             note("mini_glass=SHARED_MINI_PLAYER_PROFILE");
+            if(!reduced)showcaseScreens(app);
             note("mini_motion="+(reduced?"REDUCED":"NORMAL"));
         } finally {
             oldGate.countDown();newGate.countDown();lookup.countDown();switchGate.countDown();probeGate.countDown();
@@ -372,8 +373,71 @@ public final class MiniResolverStatusInstrumentation extends Instrumentation {
         public void resetPinnedSource(){} public void recycle(){} public void destroy(){}
     }
 
+    private String artwork(Context c, int palette) throws Exception {
+        File f=new File(c.getCacheDir(),"showcase-cover-"+palette+".png");
+        if(f.exists()) return android.net.Uri.fromFile(f).toString();
+        Bitmap bitmap=Bitmap.createBitmap(768,768,Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas cv=new android.graphics.Canvas(bitmap);
+        android.graphics.Paint p=new android.graphics.Paint(3);
+        int light=palette==0?0xffa28bfb:0xff57e4ba, dark=palette==0?0xff19143d:0xff062625;
+        p.setShader(new android.graphics.LinearGradient(0,0,768,768,new int[]{dark,0xff0c112a,dark},null,android.graphics.Shader.TileMode.CLAMP));
+        cv.drawRect(0,0,768,768,p); p.setShader(null);
+        java.util.Random r=new java.util.Random(71L+palette);
+        for(int i=0;i<320;i++){p.setColor((r.nextInt(120)+35)<<24 | (light&0xffffff));cv.drawCircle(r.nextInt(768),r.nextInt(768),.6f+r.nextFloat()*1.9f,p);}
+        cv.save();cv.rotate(-28,384,384);
+        p.setStyle(android.graphics.Paint.Style.STROKE);
+        for(int i=0;i<22;i++){p.setColor(Math.max(12,190-i*7)<<24 | light&0xffffff);p.setStrokeWidth(1.2f+(i%5==0?2:0)); cv.drawOval(54-i*5,302-i*4,714+i*5,465+i*4,p);}
+        cv.restore();p.setStyle(android.graphics.Paint.Style.FILL);
+        p.setShader(new android.graphics.RadialGradient(325,303,272,new int[]{0xffedfff5,light,dark},new float[]{0,.44f,1},android.graphics.Shader.TileMode.CLAMP));
+        cv.drawCircle(384,384,173,p);p.setShader(null);
+        p.setColor(0xffe4e1f5);p.setTextSize(24);
+        cv.drawText("L U N A X Y    /    0 "+(palette+1),72,678,p);
+        try(FileOutputStream out=new FileOutputStream(f)){bitmap.compress(Bitmap.CompressFormat.PNG,100,out);}
+        bitmap.recycle(); return android.net.Uri.fromFile(f).toString();
+    }
+
+    private View named(View root,String label){
+        if(root instanceof android.widget.TextView && label.contentEquals(((android.widget.TextView)root).getText())) return root;
+        if(root instanceof ViewGroup) for(int i=0;i<((ViewGroup)root).getChildCount();i++){
+            View v=named(((ViewGroup)root).getChildAt(i),label); if(v!=null)return v;
+        }
+        return null;
+    }
+    private void tapNamed(String label){
+        runOnMainSync(()->{
+            View v=named(activity.getWindow().getDecorView(),label);
+            while(v!=null&&!v.isClickable())v=v.getParent() instanceof View?(View)v.getParent():null;
+            need(v!=null&&v.performClick(),"showcase control missing: "+label);
+        });
+    }
+
+    private void showcaseScreens(Context app)throws Exception {
+        String a=artwork(app,0), b=artwork(app,1);
+        var s=new com.xingyu.music.data.LibraryStore(app);
+        var first=new Song("wy","demo-track-a","月光穿过玻璃",BOGUS_ARTIST,"夜航",a,DURATION);
+        var same=new Song("tx","demo-track-b","月光穿过玻璃",BOGUS_ARTIST,"夜航",a,DURATION);
+        var other=new Song("kw","demo-track-c","蓝色轨道",BOGUS_ARTIST,"晨光",b,DURATION);
+        s.savePlaylist(new com.xingyu.music.model.ImportedPlaylist("showcase-a","夜航收藏","wy",List.of(first)));
+        s.savePlaylist(new com.xingyu.music.model.ImportedPlaylist("showcase-b","晨光唱片","tx",List.of(same,other)));
+        runOnMainSync(()->{set(activity,"playlists",s.playlists());set(activity,"tab",2);});
+        callPlayerPage("renderTab");SystemClock.sleep(1150);
+        callPlayerPage("showMergePlaylists");SystemClock.sleep(950);
+        tapNamed("夜航收藏");tapNamed("晨光唱片");
+        screen(app,"mini-resolver-11-playlists.png");
+        tapNamed("合并并去重");SystemClock.sleep(900);
+        need(s.playlists().size()==3 && s.playlists().get(0).songs.size()==2,"merge did not retain originals and remove duplication");
+        screen(app,"mini-resolver-12-merged.png");
+        note("showcase_merge=2_UNIQUE_TRACKS_AND_ORIGINALS_KEPT");
+        runOnMainSync(()->set(activity,"tab",1));
+        callPlayerPage("renderTab");SystemClock.sleep(1100);
+        callPlayerPage("showSearchPerformanceMatrix");SystemClock.sleep(1100);
+        screen(app,"mini-resolver-13-search.png");
+    }
+
     private void select(String id,String title) {
-        runOnMainSync(()->activity.agentPlaySong(new Song("wy",id,title,BOGUS_ARTIST,"","",DURATION)));
+        final String art;
+        try{art=artwork(getTargetContext(),id.equals("replacement")?1:0);}catch(Exception e){throw new AssertionError(e);}
+        runOnMainSync(()->activity.agentPlaySong(new Song("wy",id,title,BOGUS_ARTIST,"",art,DURATION)));
     }
     private boolean track(String id) {
         final boolean[] matched={false};
