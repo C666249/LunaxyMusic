@@ -88,8 +88,10 @@ public final class MiniResolverStatusView extends LinearLayout {
     public void setBackdropChangedListener(Runnable listener) { backdropChanged = listener; }
 
     public boolean needsDetailBackdrop() {
-        return getVisibility() == VISIBLE && (inTransit ||
-                detailScreen != null && detailScreen.isShown());
+        // Don't record a second full-screen layer while the lens is still near Mini.
+        // The existing lens stays live and starts sampling the full player near landing.
+        return getVisibility() == VISIBLE && (inTransit
+                ? playerProgress >= .62f : detailScreen != null && detailScreen.isShown());
     }
 
     /** The existing player gesture/hero clock is the only source of spatial progress. */
