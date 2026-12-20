@@ -98,6 +98,7 @@ public final class AgentRuntime {
      * The transcript is never checkpointed. */
     private static final class ModelFrame {
         final JSONArray turn;
+        AgentSemanticPlan semantic;
         JSONArray calls;
         final java.util.Map<String,JSONObject> offered=new java.util.HashMap<>();
         int round,repairs,stalls,total,index,progress,networkRetries,requestBase;
@@ -177,7 +178,9 @@ public final class AgentRuntime {
         task.awaiting=true;task.state.put("resumable",false).put("choice_pending",true);
         pendingChoice=next;
         try{
-            end(task,listener,next.kind==AgentToolRegistry.ChoiceKind.PREVIEW?
+            end(task,listener,task.state.has("semantic_preview")?
+                    "请确认："+next.form.title+task.state.getString("semantic_preview")+"\n确认前不会修改歌曲或播放器。":
+                    next.kind==AgentToolRegistry.ChoiceKind.PREVIEW?
                     (next.form.expectedCount>1?"请核对待播顺序，拖动右侧把手可调整。":"请核对待播位置。")+"确认前不会更改队列。":
                     next.form.title+"。请在输入框上方选择，尚未执行这项操作。");
             if(listener!=null&&ownsChoice(next.form))listener.onChoice(next.form);
@@ -379,9 +382,9 @@ public final class AgentRuntime {
         if(CATALOG_QUERY.matcher(goal).matches())return AgentTask.LOOKUP;
         String q=java.text.Normalizer.normalize(goal,java.text.Normalizer.Form.NFKC)
                 .replaceAll("\\s+","").replaceFirst("^(?:请|麻烦)?(?:帮我)?","").replaceFirst("[!。]$","");
-        if(q.matches("(?:查看|看看|显示|列出|读取)?(?:当前|我的)?(?:播放队列|播放列表|待播队列)(?:里)?(?:有什么|有哪些歌)?[?]?"))return AgentTask.QUEUE;
+        if(AgentTask.upcomingQuestion(q)||q.matches("(?:查看|看看|显示|列出|读取)?(?:当前|我的)?(?:播放队列|播放列表|待播队列)(?:里)?(?:有什么|有哪些歌)?[?]?"))return AgentTask.QUEUE;
         if(q.matches("(?:查看|看看|显示|列出|读取)(?:我的|本地)?歌单|我的歌单有哪些[?]?"))return "list_playlists";
-        if(q.matches("查看播放状态|(?:现在|正在)(?:在)?(?:播放|放|听)(?:的)?(?:是)?什么歌[?]?"))return "get_now_playing";
+        if(AgentTask.currentQuestion(q)||q.matches("查看播放状态|(?:现在|正在)(?:在)?(?:播放|放|听)(?:的)?(?:是)?什么歌[?]?"))return "get_now_playing";
         if(q.matches("暂停(?:播放)?|继续播放|恢复播放|下一首|上一首|下一曲|上一曲"))return "playback_control";
         if(q.matches("取消(?:睡眠)?定时|关闭定时器|(?:设置|设定)?(?:[1-9][0-9]{0,2}|[一二两三四五六七八九十百]{1,6})(?:分钟|小时)后(?:暂停|停止播放)"))return AgentTask.TIMER;
         return "";
@@ -509,6 +512,15 @@ public final class AgentRuntime {
                     });
                 }
             }
+            AgentSemanticPlan semantic=null;
+            if(previous==null&&!task.awaiting&&!task.state.optBoolean("plan_stopped")&&task.required.isEmpty()
+                    &&!task.goal.contains("《")&&!AgentEvidence.challengesAction(input)&&AgentSemanticPlan.musicRequest(input)
+                    &&!(supportsNamedQueueClassifier(provider)&&musicQuestion(AgentEvidence.intentText(input))))
+                semantic=new AgentSemanticPlan(null);
+            if(previous==null&&displayed!=null&&!provider.apiKey().trim().isEmpty()&&!task.state.optBoolean("plan_stopped")){
+                AgentSemanticPlan current=new AgentSemanticPlan(displayed);
+                if(current.followUp(task)||semantic!=null)semantic=current;
+            }
             if(task.selection==null||task.selection.queuedDiscovery!=null){displayed=null;lastFavoriteKeys=null;}
             if(!task.queuePositionCheck)lastPlacement=null;
             tools.beginMusicTurn(input);
@@ -563,6 +575,14 @@ public final class AgentRuntime {
                 memoryTurn(task,listener);return;
             }
             if(previous!=null&&task.complete()){end(task,listener,nativeAnswer(task));return;}
+            if(semantic!=null){
+                requireKey(provider);
+                JSONArray proposal=new JSONArray().put(new JSONObject()).put(new JSONObject().put("role","user").put("content",input));
+                frame=new ModelFrame(proposal);
+                frame.semantic=semantic;
+                frame.requestBase=client.requests();
+                runModel(task,listener,provider,frame);return;
+            }
             if(task.selection!=null){
                 selectionTurn(task,listener,provider,previous!=null);return;
             }
@@ -776,16 +796,16 @@ public final class AgentRuntime {
                     if(!task.complete()&&recoverBound(task,listener,f))return;
                     end(task,listener,nativeAnswer(task));return;
                 }
-                JSONArray defs=task.definitions(tools.openAiDefinitions());
+                JSONArray defs=f.semantic==null?task.definitions(tools.openAiDefinitions()):f.semantic.definitions();
                 f.turn.put(0,new JSONObject().put("role","system").put("content",
-                        task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
+                        f.semantic!=null?f.semantic.instruction(task.goal):task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
                 // Freeze the capability snapshot *before* sending. A prior read in
                 // this same response cannot retroactively advertise a write tool.
                 f.offer(f.summarize?new JSONArray():defs);
                 client.allowRetry(!f.summarize && task.receipts.isEmpty() && !task.hasUncertain()
                         && f.networkRetries==0 && f.repairs==0);
                 JSONObject reply;
-                try{reply=firstMessage(f.summarize||defs.length()==0?requestFinal(f.turn,provider):requestWithTools(f.turn,provider,defs));}
+                try{reply=firstMessage(f.summarize||defs.length()==0?requestFinal(f.turn,provider):requestWithTools(f.turn,provider,defs,f.semantic!=null&&f.semantic.size>0&&AgentSemanticPlan.complex(task.goal)));}
                 catch(AgentEvidence.Truncated cut){
                     checkActive();
                     if(task.complete()&&!task.hasWrites()){
@@ -811,6 +831,9 @@ public final class AgentRuntime {
                 checkActive();
                 String content=reply.isNull("content")?"":reply.optString("content","").trim();
                 JSONArray calls=reply.optJSONArray("tool_calls");
+                if(f.semantic!=null&&(calls!=null&&calls.length()>0||!task.required.isEmpty())){
+                    acceptSemantic(task,listener,provider,f,calls);return;
+                }
                 if(calls==null||calls.length()==0){
                     if(task.draft!=null){
                         // A stop/promise is never a write. Resolve only the
@@ -921,6 +944,39 @@ public final class AgentRuntime {
 
     /** A silent or stalled provider is not evidence. Only deterministic
      * continuations already bounded by the original task may proceed here. */
+    private void acceptSemantic(AgentTask original,Listener listener,AgentConfigStore.Provider provider,
+                                ModelFrame frame,JSONArray calls)throws Exception{
+        checkActive();
+        if(!workingProvider.matches(config.snapshot()))throw new IllegalStateException("模型配置已变化，未执行。");
+        AgentSemanticPlan.Plan plan=null;
+        if(calls!=null&&calls.length()==1){
+            validateCallEnvelope(calls);
+            JSONObject fn=calls.getJSONObject(0).getJSONObject("function");
+            JSONObject schema=frame.offered.get(AgentSemanticPlan.NAME);
+            if(AgentSemanticPlan.NAME.equals(fn.optString("name"))&&schema!=null){
+                JSONObject args=new JSONObject(fn.getString("arguments"));
+                if(AgentToolRegistry.validateArguments(schema,args)==null)plan=frame.semantic.bind(original.goal,args);
+            }
+        }
+        if(plan==null){
+            original.awaiting=true;
+            original.state.put("resumable",false);
+            end(original,listener,"没能核对要操作的歌曲或动作，请说明具体序号和目标。未作更改。");return;
+        }
+        AgentTask next=plan.task();
+        next.state.put("choice_reply",original.goal);
+        if(next.hasWrites()){
+            next.state.put("semantic_preview",plan.detail());
+            JSONArray choices=new JSONArray().put(new JSONObject().put("label",plan.caption()));
+            offerChoice(new PendingChoice(next,"确认"+plan.caption(),false,choices,null,null,null,workingGeneration),listener);
+            return;
+        }
+        tools.beginMusicTurn(next.goal);
+        localState.checkpoint(next.state);progress(next,listener);
+        if(next.selection!=null)selectionTurn(next,listener,provider,false);
+        else if(!directTurn(next,listener))end(next,listener,"暂时没有匹配的读取工具。");
+    }
+
     private boolean recoverBound(AgentTask task,Listener listener,ModelFrame f)throws Exception{
         if(task.hasUncertain()||task.awaiting||task.state.optBoolean("choice_pending"))return false;
         if(task.recommendation!=null&&!task.recommendation.attempted()&&f.total+2<=MAX_TOTAL_TOOL_CALLS){
@@ -1501,9 +1557,12 @@ public final class AgentRuntime {
     }
 
     private JSONObject requestWithTools(JSONArray messages, AgentConfigStore.Provider provider, JSONArray definitions) throws Exception {
+        return requestWithTools(messages,provider,definitions,false);
+    }
+    private JSONObject requestWithTools(JSONArray messages, AgentConfigStore.Provider provider, JSONArray definitions,boolean explicitSelection) throws Exception {
         JSONObject payload = basePayload(messages, provider)
                 .put("tools", definitions)
-                .put("tool_choice", "auto")
+                .put("tool_choice", explicitSelection?AgentSemanticPlan.toolChoice(provider.baseUrl(),AgentSemanticPlan.NAME):"auto")
                 .put("max_tokens", 1800);
         return client.complete(provider, payload, AGENT_READ_MS);
     }

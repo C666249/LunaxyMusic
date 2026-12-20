@@ -148,8 +148,18 @@ public final class V162QueueInstrumentation extends Instrumentation {
             check(ids(main.agentFavorites()).equals("y"),"favorite matches the displayed second track");
             ask("查看播放队列");done();
             check("done".equals(task().optString("phase")),"queue read");
+            for(String prompt:List.of("看看后头排了啥","后面还会放什么歌？","接下来排了哪些歌","后面排着什么")){
+                ask(prompt);done();
+                check("done".equals(task().optString("phase"))&&task().toString().contains("核对播放队列")
+                    &&task().toString().contains(prompt.substring(0,4)),"queue paraphrase "+prompt);
+                queue("axyzuvbcde");
+            }
             ask("现在播放的是什么歌");done();
             check("done".equals(task().optString("phase")),"current song read");
+            for(String prompt:List.of("现在听的是哪首歌","这会儿唱的是哪一曲","此刻放的是啥歌","耳机里这会儿响的是啥")){
+                ask(prompt);done();
+                check("done".equals(task().optString("phase"))&&task().toString().contains("读取播放状态")&&task().toString().contains(prompt.substring(0,4)),"paraphrase "+prompt);
+            }
             ask("查看我的歌单");done();
             check("done".equals(task().optString("phase"))&&main.agentPlaylists().isEmpty(),"playlist read, no creation");
             ask("设置十五分钟后暂停");done();

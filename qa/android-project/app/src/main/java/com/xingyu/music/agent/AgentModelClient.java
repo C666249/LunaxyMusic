@@ -43,6 +43,14 @@ final class AgentModelClient {
         AgentNativeWire.Profile profile=AgentNativeWire.profile(provider.deepSeek(),endpoint.getHost());
         if (provider.deepSeek()) payload.put("thinking",new JSONObject().put("type","disabled"));
         boolean nativeCalls=payload.has("tools");
+        String proposal="";
+        if(profile==AgentNativeWire.Profile.AGNES&&nativeCalls&&payload.getJSONArray("tools").length()==1){
+            String name=payload.getJSONArray("tools").getJSONObject(0).getJSONObject("function").optString("name");
+            if("propose_music_intent".equals(name)||"propose_playlist_pick".equals(name)){
+                proposal=name;
+                payload.put("parallel_tool_calls",false).put("max_tokens",320);
+            }
+        }
         boolean stream=nativeCalls && (preferred!=null ? preferred : provider.deepSeek());
         long start=System.nanoTime();
         long deadline=start+Math.min(remaining,90_000_000_000L);
@@ -76,6 +84,19 @@ final class AgentModelClient {
                         String raw;
                         try(InputStream input=connection.getInputStream()){raw=readBounded(input,deadline);}
                         try {
+                            // Non-executing, first-turn proposals only. Some Agnes
+                            // completions repeat the same function until length.
+                            // Restart once as JSON without replaying any fragment.
+                            if(attempt==0&&requests==1&&!sse&&!proposal.isEmpty()&&payload.getJSONArray("messages").length()==2
+                                    &&AgentNativeWire.repeatedProposal(raw,proposal)){
+                                payload=new JSONObject(payload.toString());
+                                JSONObject system=payload.getJSONArray("messages").getJSONObject(0);
+                                system.put("content",system.getString("content")+
+                                        "\n上次返回了重复调用，已全部作废。请只输出一个函数调用，按参数定义完整填写一次，随后结束。");
+                                payload.put("tool_choice","auto").put("temperature",0);
+                                stream=false;
+                                continue;
+                            }
                             JSONObject result=AgentNativeWire.decode(raw,sse,profile,nativeCalls);
                             check(deadline);
                             if(nativeCalls)preferred=stream;
