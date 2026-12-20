@@ -41,6 +41,7 @@ jobs:
           python3 tests/V152AgentPullTest.py
           python3 tests/android/playback_gate.py --self-test
   emulator:
+    environment: lunaxy171-qa-50578221813
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -115,7 +116,7 @@ jobs:
           [[ "${ready:-0}" == 1 ]] || { adb devices -l; tail -120 emulator.log; exit 1; }
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard || true
-          if [[ -z "$AGNES_API_KEY" ]]; then echo "::notice::No provider secret, live test unavailable"; fi
+          if [[ -z "$AGNES_API_KEY" ]]; then echo "::error::No provider secret"; exit 1; fi
           set +e
           timeout 780 env LUNAXY_162_AGENT=1 LUNAXY_163_AGENT=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
           result=$?

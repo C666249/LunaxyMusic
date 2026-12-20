@@ -45,6 +45,10 @@ public final class AgentReplay153 implements AgentRuntime.Listener {
         for(String q:new String[]{"我当前的播放列表里有啥","播放队列","现在播放列表里都有啥歌"}){
             turn(q,calls(read,call("play_music",new JSONObject().put("query","X"))),text("模型写了不同的顺序"));
             check(outcome.equals("completed")&&answer.contains("18. **曲目18**")&&env.playbackChanges==0,"read "+q+outcome+answer);
+            if("播放队列".equals(q)){
+                check(AgentModelClient.requests.isEmpty()&&trace.equals(List.of("get_play_queue")),"direct read only");
+                continue;
+            }
             check(!AgentModelClient.requests.get(0).getJSONArray("tools").toString().contains("play_music"),"play exposed "+q);
         }
         int n=0;

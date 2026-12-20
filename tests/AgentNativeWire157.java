@@ -87,12 +87,13 @@ final class AgentNativeWire157 implements AgentRuntime.Listener {
         reset();
         json(envelope(message(timer("timer-A")),null));
         http(400);
-        turn("设置30分钟后暂停");
+        turn(TIMER_GOAL);
         expect(env.timer==0&&tools.isEmpty()&&!"completed".equals(status),
             "missing finish_reason reached actual tool: "+tools+" "+status+" timer="+env.timer);
         System.out.println("PASS 157 missing finish_reason blocks native dispatch");
     }
-    static final String TIMER_GOAL="设置30分钟后暂停";
+    // Use a paraphrase outside the deterministic timer grammar to exercise the provider boundary.
+    static final String TIMER_GOAL="请帮我定在30分钟后暂停";
     static final String DONE="data: [DONE]\n\n";
     static JSONObject text(String s){return new JSONObject().put("role","assistant").put("content",s);}
     static String event(JSONObject delta,String finish) {
