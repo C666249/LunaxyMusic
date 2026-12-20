@@ -82,6 +82,16 @@ final class AgentSelection {
     }
 
     static AgentSelection parse(String input,Display prior){
+        AgentQueuePlacement.NamedMove named=AgentQueuePlacement.namedMove(input);
+        if(named!=null){
+            if(named.timerMinutes()==-2)return ask("请明确一个停播倒计时（1–720 分钟），未更改队列或定时。");
+            if(named.source().equals(named.anchor()))return ask("不能把歌曲移到它自己前后，未更改队列或定时。");
+            AgentSelection pick=new AgentSelection(Operation.PLACE,Source.RESULTS,0,1,null,"");
+            pick.byTitle=true;pick.existingOnly=true;
+            pick.titles.add(named.source());
+            pick.withTimer=named.timerMinutes()>0;
+            return pick;
+        }
         String s=java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
         // Only split off a complete, positive timer clause. Other mixed requests stay on
         // the normal planner path instead of being truncated to just their first action.

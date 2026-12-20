@@ -89,7 +89,63 @@ public final class AgentQueuePlacement {
         int sum=0,digit=0;for(char c:s.toCharArray()){int d="零一二三四五六七八九".indexOf(c);if(d>=0)digit=d;else{int unit=c=='十'?10:c=='百'?100:1000;sum+=(digit==0?1:digit)*unit;digit=0;}}return sum+digit;
     }
     private static Intent gap(String dir,String title,String prefix){return new Intent(dir.startsWith("后")||dir.equals("之后")?Kind.NAMED_AFTER:Kind.NAMED_BEFORE,0,title,prefix);}
+    // Narrow native move grammar: two literal title slots, one explicit direction,
+    // and at most one dependent sleep-timer clause. Slots still require a unique
+    // occurrence in the live queue; recognized malformed timers fail closed.
+    private static final String NAMED_TITLE="(《[^《》]{1,100}》|[\\p{L}\\p{N}·・_-]{1,40}?)";
+    private static final java.util.regex.Pattern NAMED_MOVE=java.util.regex.Pattern.compile(
+            "^(?:请|麻烦)?(?:帮我)?(?:把|将)?"+NAMED_TITLE
+            +"(?:放回|移回|移到|移动到|挪回|挪到|调回|调整到)"+NAMED_TITLE
+            +"(?:的)?(前面|前边|之前|后面|后边|之后)(?:吧)?"
+            +"(?:[,。;]?(?:别|不要|不用)(?:切歌|切到(?:那|这)首(?:歌)?|播放(?:那|这)首(?:歌)?))?"
+            +"([,。;]?(?:(?:弄完|做完|完成)(?:后)?(?:再|然后)|然后|接着|再).{1,120})?[。!]?$");
+    private static final java.util.regex.Pattern NAMED_MOVE_TIMER=java.util.regex.Pattern.compile(
+            "^[,。;]?(?:(?:弄完|做完|完成)(?:后)?(?:再|然后)|然后|接着|再)"
+            +"(?:把|将)(?:停播倒计时|停止播放倒计时|睡眠定时|暂停定时)(?:改成|改为|调到|设为|设置为)"
+            +NUM+"分钟(?:吧)?[。!]?$");
+    record NamedMove(String source,String anchor,Kind direction,int timerMinutes) { }
+    static NamedMove namedMove(String raw) {
+        java.util.regex.Matcher m=NAMED_MOVE.matcher(norm(raw)
+                .replace('「','《').replace('」','》').replace('“','《').replace('”','》'));
+        if(!m.matches())return null;
+        String source=literalMoveTitle(m.group(1)),anchor=literalMoveTitle(m.group(2));
+        if(source.isEmpty()||anchor.isEmpty())return null;
+        int minutes=-1; // no timer tail
+        if(m.group(4)!=null){
+            java.util.regex.Matcher timer=NAMED_MOVE_TIMER.matcher(m.group(4));
+            minutes=-2; // an ordered tail exists, but may not authorize a valid timer
+            if(timer.matches())try{
+                int n=ordinal(timer.group(1));
+                if(n>=1&&n<=720)minutes=n;
+            }catch(IllegalArgumentException ignored){ }
+        }
+        return new NamedMove(source,anchor,gap(m.group(3),anchor,"").kind,minutes);
+    }
+    private static String literalMoveTitle(String slot){
+        if(slot.startsWith("《"))return slot.substring(1,slot.length()-1);
+        // A negative, tentative or conjunctive clause isn't an unquoted title.
+        if(slot.matches(".*(?:别|不要|不许|不想|不用|禁止|如果|假如|为什么|怎么|如何|是否|能否|只是|先不|分钟|小时|然后|并且|同时|例如|举例).*"))
+            return "";
+        return slot;
+    }
+    static int uniqueNamedOccurrence(java.util.List<String> titles,String wanted) {
+        int found=-1;
+        for(int i=0;i<titles.size();i++)if(sameTitle(titles.get(i),wanted)){
+            if(found>=0)throw new IllegalArgumentException("当前队列中《"+wanted+"》不唯一，请明确版本或序号，未更改队列");
+            found=i;
+        }
+        if(found<0)throw new IllegalArgumentException("当前队列未找到《"+wanted+"》，未更改队列");
+        return found;
+    }
     static Intent interpret(String raw,java.util.List<String> queueTitles){
+        NamedMove exact=namedMove(raw);
+        if(exact!=null){
+            if(exact.timerMinutes()==-2)throw new IllegalArgumentException("停播倒计时不明确，未更改队列或定时");
+            int source=uniqueNamedOccurrence(queueTitles,exact.source());
+            int anchor=uniqueNamedOccurrence(queueTitles,exact.anchor());
+            if(source==anchor)throw new IllegalArgumentException("不能把歌曲排到它自己前后");
+            return new Intent(exact.direction(),0,exact.anchor(),"");
+        }
         String text=norm(raw);
         java.util.List<Intent> found=new java.util.ArrayList<>();
         java.util.regex.Matcher quoted=QUOTED.matcher(text);

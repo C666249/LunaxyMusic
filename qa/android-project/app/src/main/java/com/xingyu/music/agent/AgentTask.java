@@ -387,6 +387,11 @@ final class AgentTask {
         if(name.equals("open_external_browser")&&!goal.contains(args.optString("target")))return "打开目标与原请求不一致";
         return "";
     }
+    void bindUpcomingRead()throws Exception{
+        need(QUEUE_VIEW);enable(QUEUE);
+        state.put("semantic_read","upcoming_queue");
+    }
+
     JSONArray definitions(JSONArray all)throws Exception{
         JSONArray out=new JSONArray();
         for(int i=0;i<all.length();i++){
@@ -410,7 +415,8 @@ final class AgentTask {
         return "你是 Lunaxy 的意图解析器。仅解释本轮真实用户消息，绝不执行。普通聊天直接回答，不能声称已执行、正在操作或承诺稍后完成。"
                 +"若询问自己的音乐喜好，返回 {\"kind\":\"intent\",\"action\":\"preferences\"}。"
                 +"若要求将具体歌曲安排在当前曲目往后第 N 首，返回 {\"kind\":\"intent\",\"action\":\"queue_insert\",\"title\":\"原文歌名\",\"upcoming\":3}，数字来自原文。"
-                +"只返回单个 JSON，不给出歌曲 ID、工具调用或任何权限。拒绝、假设、查询或多项操作不能转换成这一写入。";
+                +"意图 JSON 只返回单个对象，不给出歌曲 ID 或任何权限。拒绝、假设、查询或多项操作不能转换成这一写入。"
+                +"不要调用工具。";
     }
     AgentTask interpretation(String content)throws Exception{
         if(!required.isEmpty()||content==null||content.length()>1600||!content.trim().startsWith("{"))return null;

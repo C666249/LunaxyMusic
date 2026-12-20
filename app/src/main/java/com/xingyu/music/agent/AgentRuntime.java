@@ -571,6 +571,7 @@ public final class AgentRuntime {
             }
             if(previous==null&&directTurn(task,listener))return;
             requireKey(provider);
+            if(previous==null&&requiredUpcomingRoute(task,listener,provider))return;
             if(task.needsPlanner()){
                 if(listener!=null)listener.onStatus("正在规划任务步骤");
                 JSONArray plan=new JSONArray().put(new JSONObject().put("role","system").put("content",task.planPrompt()))
@@ -660,6 +661,106 @@ public final class AgentRuntime {
         }catch(AgentEvidence.Truncated again){
             throw new IllegalStateException("精简重试后回复仍被截断，已停止，没有执行任何操作。");
         }
+    }
+
+    private static final String CLASSIFY_UPCOMING="classify_upcoming_queue_read";
+
+    private static boolean musicQuestion(String q){
+        return q.length()<=300&&q.matches("(?s).*[歌曲].*")&&q.matches("(?s).*[?？].*");
+    }
+    private static boolean supportsNamedQueueClassifier(AgentConfigStore.Provider provider){
+        return "agnes-3.0-flash".equals(provider.model())
+                &&"https://apihub.agnes-ai.com/v1".equals(provider.baseUrl());
+    }
+    private boolean requiredUpcomingRoute(AgentTask task,Listener listener,AgentConfigStore.Provider provider)throws Exception{
+        String goal=AgentEvidence.intentText(task.goal);
+        if(!supportsNamedQueueClassifier(provider)||!task.required.isEmpty()||!musicQuestion(goal)
+                ||AgentEvidence.blocked(goal)||AgentEvidence.challengesAction(goal)||!AgentEvidence.required(goal).isEmpty()
+                ||task.definitions(tools.openAiDefinitions()).length()!=0)return false;
+        task.state.put("semantic_route","requested");
+        localState.checkpoint(task.state);
+        JSONObject props=new JSONObject()
+                .put("route",new JSONObject().put("type","string").put("enum",new JSONArray().put("upcoming_queue").put("none"))
+                        .put("description","upcoming_queue：问设备上已经排好的后续歌曲；其他情况一律 none。"))
+                .put("question",new JSONObject().put("type","string")
+                        .put("description","upcoming_queue 时逐字引用本轮问句（含问号）；none 时为空字符串。"));
+        JSONObject classifier=new JSONObject().put("type","function").put("function",new JSONObject()
+                .put("name",CLASSIFY_UPCOMING).put("description","只分类，不读数据，不控制播放器。")
+                .put("parameters",new JSONObject().put("type","object").put("additionalProperties",false)
+                        .put("properties",props).put("required",new JSONArray().put("route").put("question"))));
+        JSONArray input=new JSONArray()
+                .put(new JSONObject().put("role","system").put("content","只分类用户本轮请求，不回答它。"
+                        +"询问本机已经排着哪些歌要在当前曲目后播放，即使同时说保持原样，也选 upcoming_queue。"
+                        +"普通音乐知识、推荐、历史、当前歌曲、假设、否定读取或更改播放的请求均选 none。"
+                        +"仅调用 classify_upcoming_queue_read；不要生成文本。"))
+                .put(new JSONObject().put("role","user").put("content",task.goal));
+        JSONObject payload=basePayload(input,provider).put("tools",new JSONArray().put(classifier))
+                .put("tool_choice",new JSONObject().put("type","function")
+                        .put("function",new JSONObject().put("name",CLASSIFY_UPCOMING)))
+                .put("temperature",0.0).put("max_tokens",256);
+        client.allowRetry(false);
+        JSONObject result;
+        try{result=firstMessage(client.complete(provider,payload,FINAL_READ_MS));}
+        catch(InterruptedException cancelled){throw cancelled;}
+        catch(Exception error){
+            checkActive();
+            return unclassifiedUpcoming(task,listener,"unavailable");
+        }
+        checkActive();
+        if(!workingProvider.matches(config.snapshot()))throw new IllegalStateException("模型配置已变化，已停止查询");
+        JSONArray calls=result.optJSONArray("tool_calls");
+        if(calls==null||calls.length()==0)return unclassifiedUpcoming(task,listener,"missing_call");
+        if(calls.length()!=1)return unclassifiedUpcoming(task,listener,"invalid_call");
+        JSONObject args;
+        try{
+            validateCallEnvelope(calls);
+            JSONObject fn=calls.getJSONObject(0).getJSONObject("function");
+            if(!CLASSIFY_UPCOMING.equals(fn.getString("name")))return unclassifiedUpcoming(task,listener,"invalid_call");
+            org.json.JSONTokener parser=new org.json.JSONTokener(fn.getString("arguments"));
+            args=(JSONObject)parser.nextValue();
+            if(parser.nextClean()!=0)throw new IllegalArgumentException();
+        }catch(Exception invalid){return unclassifiedUpcoming(task,listener,"invalid_call");}
+        if(args.length()!=2||!(args.opt("route") instanceof String route)||!(args.opt("question") instanceof String q))
+            return unclassifiedUpcoming(task,listener,"invalid_call");
+        if("none".equals(route)&&q.isEmpty()){
+            task.state.put("semantic_route","none");
+            return false;
+        }
+        if(!"upcoming_queue".equals(route)||!musicQuestion(q)||!task.goal.contains(q))
+            return unclassifiedUpcoming(task,listener,"invalid_call");
+        task.state.put("semantic_route","upcoming_queue");
+        task.bindUpcomingRead();
+        // The proposal never sees the device's queue: verify and render it locally.
+        JSONObject read=dispatch(task,AgentTask.QUEUE,"{}",listener,false);
+        task.displayed=null; // Upcoming ordinals are not the absolute queue ordinals.
+        end(task,listener,task.complete()?renderUpcoming(read):nativeAnswer(task));return true;
+    }
+    private boolean unclassifiedUpcoming(AgentTask task,Listener listener,String reason)throws Exception{
+        task.state.put("semantic_route",reason);
+        task.markReadFailure();
+        end(task,listener,"没能确认你是否要查看待播队列。如果是，可以说「查看待播队列」。没有读取或更改队列。");
+        return true;
+    }
+    private static String renderUpcoming(JSONObject read)throws Exception{
+        JSONObject player=read.getJSONObject("playback");
+        JSONArray rows=read.getJSONArray("queue");
+        int size=Math.max(rows.length(),player.optInt("queue_size",rows.length()));
+        int cursor=player.optInt("queue_index",-1);
+        if(!player.optBoolean("connected",false))return "播放器尚未连接，无法确认当前待播顺序。";
+        if(size==0)return "待播队列是空的。没有更改播放顺序。";
+        if(cursor<0||cursor>=size||player.optInt("play_mode",0)!=0)
+            return "已读取队列，但当前播放位置或模式不能确定接下来的播放顺序。没有更改队列。";
+        int count=size-cursor-1;
+        if(count==0)return "当前曲目后没有排队的歌曲。没有更改播放顺序。";
+        StringBuilder answer=new StringBuilder("接下来待播（"+count+" 首）");
+        for(int i=cursor+1;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            answer.append("\n").append(i-cursor).append(". **").append(row.optString("title"))
+                    .append("** — ").append(row.optString("artist"));
+        }
+        int shown=Math.max(0,rows.length()-cursor-1);
+        if(shown<count)answer.append("\n当前快照只涵盖这段队列（显示 ").append(shown).append(" 首）。");
+        return answer.toString();
     }
 
     /** Resume exactly where a model tool call paused. Counters span all panels and
@@ -1296,6 +1397,15 @@ public final class AgentRuntime {
                     result=tools.readDraftPlaylist(args.getString("playlist"),task.draft.boundName());
                 }else result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
+                if(AgentTask.QUEUE.equals(name)&&"upcoming_queue".equals(task.state.optString("semantic_read"))
+                        &&result.optBoolean("success",false)){
+                    JSONObject player=result.getJSONObject("playback");
+                    JSONArray rows=result.getJSONArray("queue");
+                    int size=player.optInt("queue_size",rows.length()),cursor=player.optInt("queue_index",-1);
+                    if(!player.optBoolean("connected",false)||size<0||size>0&&(cursor<0||cursor>=size||player.optInt("play_mode",0)!=0))
+                        result=new JSONObject().put("success",false).put("verified",false)
+                                .put("error","播放器当前无法确认接下来的播放顺序。没有更改队列。");
+                }
                 if(task.queuePositionCheck&&AgentTask.QUEUE.equals(name)&&result.optBoolean("success"))
                     result=tools.checkPlacement(result,lastPlacement.ref(),lastPlacement.actual());
                 if(("add_to_queue".equals(name)||"edit_play_queue".equals(name))

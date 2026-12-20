@@ -1246,6 +1246,8 @@ public final class AgentToolRegistry {
             if(cursor<0||cursor>=before.size())throw new IllegalArgumentException("无法核实正在播放的歌曲");
             if("remove".equals(action))p.remove(args.optInt("index",-1));
             else if("move".equals(action)){
+                if(AgentQueuePlacement.namedMove(musicGoal)!=null)
+                    throw new IllegalArgumentException("指定曲名前后位置需要由当前队列核对，不能直接使用数字索引");
                 int from=args.optInt("from",-1),to=args.optInt("to",-1);
                 AgentQueuePlacement.Intent goal=AgentQueuePlacement.interpret(musicGoal,titles(before));
                 if(goal.kind==AgentQueuePlacement.Kind.UPCOMING){
@@ -1299,6 +1301,14 @@ public final class AgentToolRegistry {
                 &&want.kind==AgentQueuePlacement.Kind.UNSPECIFIED)
             throw new IllegalArgumentException("插入位置冲突，请只指定一种位置");
         if(!musicGoal.isEmpty())checkQueueRead(before);
+        AgentQueuePlacement.NamedMove named=AgentQueuePlacement.namedMove(musicGoal);
+        if(named!=null){
+            int requested=AgentQueuePlacement.uniqueNamedOccurrence(titles(before),named.source());
+            if(smart||selected.size()!=1||!sameRecording(before.get(requested),selected.get(0)))
+                throw new IllegalArgumentException("来源曲目与当前队列中指定的歌曲不符，未更改队列");
+            if(!cursorMatches(playback,before)||cursor!=lastReadCursor)
+                throw new IllegalArgumentException("无法核对当前播放位置，未更改队列");
+        }
         int sourceNumber=AgentQueuePlacement.sourceNumber(musicGoal);
         if(sourceNumber>0&&(sourceNumber>before.size()||selected.size()!=1||!before.get(sourceNumber-1).key().equals(selected.get(0).key())))
             throw new IllegalArgumentException("来源曲目与用户指定的队列序号不一致，未修改");
@@ -1384,6 +1394,13 @@ public final class AgentToolRegistry {
         // Independent postconditions for the user's actual coordinate and the entire batch.
         if(upcoming>0&&first-p.active!=upcoming||finalNumber>0&&first+1!=finalNumber)throw new IllegalArgumentException("目标位置核对失败，未改动队列");
         for(int i=0;i<selected.size();i++)if(first+i>=p.after.size()||!p.after.get(first+i).key().equals(selected.get(i).key()))throw new IllegalArgumentException("批量歌曲顺序不符，未改动队列");
+        if(named!=null){
+            int anchor=AgentQueuePlacement.uniqueNamedOccurrence(titles(p.after),named.anchor());
+            int distance=named.direction()==AgentQueuePlacement.Kind.NAMED_BEFORE?-1:1;
+            if(first-anchor!=distance||p.after.size()!=before.size()
+                    ||!sameRecording(before.get(cursor),p.after.get(p.active)))
+                throw new IllegalArgumentException("未核对到指定前后顺序或原播放歌曲，未改动队列");
+        }
         p.receipt.put("position",upcoming>0?"upcoming":slot==-2?"end":"index")
             .put("insert_index",first).put("first_track_number",first+1).put("last_track_number",first+selected.size())
             .put("current_track_number",p.active+1).put("added_count",p.after.size()-p.before.size())

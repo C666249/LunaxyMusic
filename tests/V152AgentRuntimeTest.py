@@ -9,9 +9,9 @@ with tempfile.TemporaryDirectory() as wd:
     sources.extend([AGENT/'AgentRuntime.java', AGENT/'AgentTask.java', AGENT/'AgentGoalLoop.java', AGENT/'AgentPlaylistDraft.java', AGENT/'AgentSelection.java', ROOT/'tests/FakeMusicEnv.java', ROOT/'tests/AgentQueuePreview162.java', ROOT/'tests/AgentReplay152.java', ROOT/'tests/AgentReplay153.java',ROOT/'tests/AgentChoiceReplay154.java', ROOT/'tests/AgentChoiceReplay155.java', ROOT/'tests/AgentReplay156.java', ROOT/'tests/AgentPlanner156.java'])
     put(d,'com/xingyu/music/agent/AgentConfigStore.java','''package com.xingyu.music.agent;
 class AgentConfigStore {
-  record Provider(String apiKey,String model,String name){String baseUrl(){return "mock://local";}}
-  static String testKey="mock";
-  Provider snapshot(){return new Provider(testKey,"test","stub");}
+  record Provider(String apiKey,String model,String name){String baseUrl(){return testBaseUrl;}}
+  static String testKey="mock",testBaseUrl="mock://local",testModel="test";
+  Provider snapshot(){return new Provider(testKey,testModel,"stub");}
 }''')
     put(d,'com/xingyu/music/agent/AgentModelClient.java','''package com.xingyu.music.agent;
 import org.json.*;import java.util.*;

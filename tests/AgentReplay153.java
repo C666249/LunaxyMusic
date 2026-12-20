@@ -116,8 +116,50 @@ public final class AgentReplay153 implements AgentRuntime.Listener {
         check(outcome.equals("completed")&&env.favoriteWrites==count,"reconcile "+outcome+answer);
         System.out.println("PASS V153 typed provider selection, wrong refs rejected, missing readback unverified, restart reconciles favorites without retry");
     }
+    private void semanticQueueRead()throws Exception{
+        restart();
+        int reads=env.queueReads,writes=env.writes,plays=env.playbackChanges;
+        String question="接下来排着哪些歌？";
+        String goal="我先保持原样。"+question+"列出来就好，别动顺序。";
+        check(new AgentTask(goal).required.isEmpty(),"test must reach unclassified semantic route");
+        JSONObject args=new JSONObject().put("route","upcoming_queue").put("question",question);
+        JSONObject proposal=call("classify_upcoming_queue_read",args);
+        AgentConfigStore.testBaseUrl="https://apihub.agnes-ai.com/v1";
+        AgentConfigStore.testModel="agnes-3.0-flash";
+        try{
+        List<com.xingyu.music.model.Song> order=List.copyOf(env.queue);
+        turn(goal,calls(proposal));
+        JSONArray offered=AgentModelClient.requests.get(0).getJSONArray("tools");
+        check(offered.length()==1&&offered.toString().contains("classify_upcoming_queue_read")
+                &&"classify_upcoming_queue_read".equals(AgentModelClient.requests.get(0).getJSONObject("tool_choice")
+                        .getJSONObject("function").getString("name"))
+                &&AgentModelClient.requests.get(0).getJSONArray("messages").length()==2
+                &&!offered.toString().contains("edit_play_queue")&&AgentModelClient.requests.size()==1,
+                "semantic route must expose exactly one proposal; do not serialize queue back to model");
+        check("completed".equals(outcome)&&trace.equals(List.of("get_play_queue"))
+                &&answer.contains("1. **B**")&&!answer.contains("**A**")
+                &&env.queueReads==reads+1&&env.queue.equals(order)&&env.writes==writes&&env.playbackChanges==plays,
+                "semantic queue query was ungrounded, wrong, or changed the player: "+answer);
+        reads=env.queueReads;
+        turn(goal,calls(proposal,call("edit_play_queue",new JSONObject().put("action","move").put("from",1).put("to",2))));
+        check("failed".equals(outcome)&&trace.isEmpty()&&env.queueReads==reads&&env.queue.equals(order),"mixed proposal batch");
+        turn(goal,calls(call("classify_upcoming_queue_read",new JSONObject().put("route","upcoming_queue").put("question","还有别的歌吗？"))));
+        check("failed".equals(outcome)&&trace.isEmpty()&&env.queueReads==reads,"fabricated quote");
+        JSONObject none=call("classify_upcoming_queue_read",new JSONObject().put("route","none").put("question",""));
+        turn("什么歌属于蓝调？",calls(none),text("《Hoochie Coochie Man》常被视为经典蓝调。"));
+        check("answered".equals(outcome)&&trace.isEmpty()&&env.queueReads==reads&&AgentModelClient.requests.size()==2
+                &&!AgentModelClient.requests.get(1).has("tools"),"negative classifier incorrectly read the queue or blocked ordinary chat");
+        turn(goal,text("这里是我想象中的待播队列。"));
+        check("failed".equals(outcome)&&trace.isEmpty()&&env.queueReads==reads&&AgentModelClient.requests.size()==1,
+                "missing required call accepted prose or retried");
+        turn(goal,new JSONObject().put("timeout",true));
+        check("failed".equals(outcome)&&trace.isEmpty()&&env.queueReads==reads&&AgentModelClient.requests.size()==1,
+                "classifier transport timeout was not bounded");
+        }finally{AgentConfigStore.testBaseUrl="mock://local";AgentConfigStore.testModel="test";}
+        System.out.println("PASS semantic upcoming read: exact phone paraphrase, native upcoming-only rows, no mutator scope, no queue rows returned to model");
+    }
     public static void main(String[] args)throws Exception{
         AgentReplay153 t=new AgentReplay153();t.restart();
-        try{t.queues();t.favorites();t.named();}finally{t.runtime.shutdown();}
+        try{t.semanticQueueRead();t.queues();t.favorites();t.named();}finally{t.runtime.shutdown();}
     }
 }
