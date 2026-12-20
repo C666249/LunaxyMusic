@@ -6,6 +6,8 @@ permissions:
   contents: read
 jobs:
   emulator:
+    if: github.repository == 'C666249/LunaxyMusic' && github.ref == 'refs/heads/qa/v171-agent-device'
+    environment: lunaxy-dot-live-qa-v171
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -93,8 +95,8 @@ jobs:
           set -e
           test "$result" -eq 0
           if [[ -z "$LUNAXY_AGNES_QA_KEY" ]]; then
-            echo "Live Agnes skipped: no temporary test credential configured."
-            exit 0
+            echo "::error::Temporary Agnes credential is not configured for this protected test environment."
+            exit 1
           fi
           # Never print a live logcat or capture the temporary key in command arguments.
           adb -s emulator-5554 uninstall com.xingyu.music >/dev/null || true
