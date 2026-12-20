@@ -1,0 +1,341 @@
+diff --git a/app/src/main/java/com/xingyu/music/agent/AgentRuntime.java b/app/src/main/java/com/xingyu/music/agent/AgentRuntime.java
+index 6e8501e..2ef041b 100644
+--- a/app/src/main/java/com/xingyu/music/agent/AgentRuntime.java
++++ b/app/src/main/java/com/xingyu/music/agent/AgentRuntime.java
+@@ -662,6 +662,75 @@ public final class AgentRuntime {
+         }
+     }
+ 
++    private static final String PROPOSE_UPCOMING="propose_upcoming_queue_read";
++
++    // This is an interpretation tool, not a player capability. Only an unbound
++    // question about music is eligible. The model chooses the meaning, while
++    // the app validates that its evidence came from the current utterance.
++    private static boolean mayProposeUpcoming(AgentTask task,JSONArray defs){
++        String goal=AgentEvidence.intentText(task.goal);
++        return task.required.isEmpty()&&defs.length()==0&&!AgentEvidence.blocked(goal)
++                &&!AgentEvidence.challengesAction(goal)&&AgentEvidence.required(goal).isEmpty()
++                &&musicQuestion(goal);
++    }
++    private static boolean musicQuestion(String q){
++        return q.length()<=300&&q.matches("(?s).*[歌曲].*")&&q.matches("(?s).*[?？].*");
++    }
++    private static JSONObject upcomingProposal()throws Exception{
++        JSONObject quote=new JSONObject().put("type","string")
++                .put("description","逐字引用本轮用户询问接下来会播放哪些已排队歌曲的完整问句，包含问号。");
++        return new JSONObject().put("type","function").put("function",new JSONObject()
++                .put("name",PROPOSE_UPCOMING)
++                .put("description","只有用户询问本机当前已经排好的接下来要播哪些歌曲时才调用。只提议查询，不提供播放、重排或推荐权限。不要用于知识问答、推荐或假设。")
++                .put("parameters",new JSONObject().put("type","object").put("additionalProperties",false)
++                        .put("properties",new JSONObject().put("question",quote))
++                        .put("required",new JSONArray().put("question"))));
++    }
++    private void proposedUpcoming(AgentTask task,Listener listener,ModelFrame frame,JSONArray calls)throws Exception{
++        validateCallEnvelope(calls);
++        JSONObject fn=calls.getJSONObject(0).getJSONObject("function");
++        JSONObject args;
++        try{
++            org.json.JSONTokener parser=new org.json.JSONTokener(fn.optString("arguments",""));
++            args=(JSONObject)parser.nextValue();
++            if(parser.nextClean()!=0)args=new JSONObject();
++        }catch(Exception invalid){args=new JSONObject();}
++        Object quote=args.opt("question");
++        if(calls.length()!=1||!frame.offered.containsKey(PROPOSE_UPCOMING)||!PROPOSE_UPCOMING.equals(fn.getString("name"))
++                ||args.length()!=1||!(quote instanceof String q)||!musicQuestion(q)||!task.goal.contains(q)){
++            task.markReadFailure();
++            end(task,listener,"没有收到可核对的待播查询指令，未读取或修改播放队列。");return;
++        }
++        checkActive();
++        if(!workingProvider.matches(config.snapshot()))throw new IllegalStateException("模型配置已变化，已停止查询");
++        task.bindUpcomingRead();
++        // End locally rather than sending the native queue back to the provider.
++        JSONObject result=dispatch(task,AgentTask.QUEUE,"{}",listener,false);
++        task.displayed=null; // Upcoming ordinals are not the absolute queue ordinals.
++        end(task,listener,task.complete()?renderUpcoming(result):nativeAnswer(task));
++    }
++    private static String renderUpcoming(JSONObject read)throws Exception{
++        JSONObject player=read.getJSONObject("playback");
++        JSONArray rows=read.getJSONArray("queue");
++        int size=Math.max(rows.length(),player.optInt("queue_size",rows.length()));
++        int cursor=player.optInt("queue_index",-1);
++        if(!player.optBoolean("connected",false))return "播放器尚未连接，无法确认当前待播顺序。";
++        if(size==0)return "待播队列是空的。没有更改播放顺序。";
++        if(cursor<0||cursor>=size||player.optInt("play_mode",0)!=0)
++            return "已读取队列，但当前播放位置或模式不能确定接下来的播放顺序。没有更改队列。";
++        int count=size-cursor-1;
++        if(count==0)return "当前曲目后没有排队的歌曲。没有更改播放顺序。";
++        StringBuilder answer=new StringBuilder("接下来待播（"+count+" 首）");
++        for(int i=cursor+1;i<rows.length();i++){
++            JSONObject row=rows.getJSONObject(i);
++            answer.append("\n").append(i-cursor).append(". **").append(row.optString("title"))
++                    .append("** — ").append(row.optString("artist"));
++        }
++        int shown=Math.max(0,rows.length()-cursor-1);
++        if(shown<count)answer.append("\n当前快照只涵盖这段队列（显示 ").append(shown).append(" 首）。");
++        return answer.toString();
++    }
++
+     /** Resume exactly where a model tool call paused. Counters span all panels and
+      * rounds. An answered call gets exactly one message with its provider id. */
+     private void runModel(AgentTask task,Listener listener,AgentConfigStore.Provider provider,ModelFrame f)throws Exception{
+@@ -673,8 +742,12 @@ public final class AgentRuntime {
+                 f.summarize=f.round==MAX_TOOL_ROUNDS||!task.required.isEmpty()&&task.complete();
+                 if(task.hasWrites()&&(task.complete()||f.summarize)){end(task,listener,nativeAnswer(task));return;}
+                 JSONArray defs=task.definitions(tools.openAiDefinitions());
+-                f.turn.put(0,new JSONObject().put("role","system").put("content",
+-                        task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
++                boolean proposeUpcoming=!f.summarize&&mayProposeUpcoming(task,defs);
++                if(proposeUpcoming)defs.put(upcomingProposal());
++                String prompt=task.required.isEmpty()?task.interpretPrompt(proposeUpcoming):systemPrompt()+"\n"+task.brief();
++                if(proposeUpcoming)prompt+=" 例外：只有查询本机已经排好的后续歌曲须用原生 propose_upcoming_queue_read。"
++                        +"引用这条问句本身（含问号），不要凭空列歌曲。该提议只供本机验证，不会改变播放。";
++                f.turn.put(0,new JSONObject().put("role","system").put("content",prompt));
+                 // Freeze the capability snapshot *before* sending. A prior read in
+                 // this same response cannot retroactively advertise a write tool.
+                 f.offer(f.summarize?new JSONArray():defs);
+@@ -754,6 +827,7 @@ public final class AgentRuntime {
+                     }
+                     end(task,listener,readable);return;
+                 }
++                if(proposeUpcoming&&!f.shortRetry){proposedUpcoming(task,listener,f,calls);return;}
+                 validateCallEnvelope(calls);
+                 if(f.shortRetry&&(calls.length()!=1||!f.offered.containsKey(
+                         calls.getJSONObject(0).getJSONObject("function").getString("name"))))
+@@ -1286,6 +1360,15 @@ public final class AgentRuntime {
+                     result=tools.readDraftPlaylist(args.getString("playlist"),task.draft.boundName());
+                 }else result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
+                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
++                if(AgentTask.QUEUE.equals(name)&&"upcoming_queue".equals(task.state.optString("semantic_read"))
++                        &&result.optBoolean("success",false)){
++                    JSONObject player=result.getJSONObject("playback");
++                    JSONArray rows=result.getJSONArray("queue");
++                    int size=player.optInt("queue_size",rows.length()),cursor=player.optInt("queue_index",-1);
++                    if(!player.optBoolean("connected",false)||size<0||size>0&&(cursor<0||cursor>=size||player.optInt("play_mode",0)!=0))
++                        result=new JSONObject().put("success",false).put("verified",false)
++                                .put("error","播放器当前无法确认接下来的播放顺序。没有更改队列。");
++                }
+                 if(task.queuePositionCheck&&AgentTask.QUEUE.equals(name)&&result.optBoolean("success"))
+                     result=tools.checkPlacement(result,lastPlacement.ref(),lastPlacement.actual());
+                 if(("add_to_queue".equals(name)||"edit_play_queue".equals(name))
+diff --git a/app/src/main/java/com/xingyu/music/agent/AgentTask.java b/app/src/main/java/com/xingyu/music/agent/AgentTask.java
+index b25ab23..1d219e7 100644
+--- a/app/src/main/java/com/xingyu/music/agent/AgentTask.java
++++ b/app/src/main/java/com/xingyu/music/agent/AgentTask.java
+@@ -387,6 +387,11 @@ final class AgentTask {
+         if(name.equals("open_external_browser")&&!goal.contains(args.optString("target")))return "打开目标与原请求不一致";
+         return "";
+     }
++    void bindUpcomingRead()throws Exception{
++        need(QUEUE_VIEW);enable(QUEUE);
++        state.put("semantic_read","upcoming_queue");
++    }
++
+     JSONArray definitions(JSONArray all)throws Exception{
+         JSONArray out=new JSONArray();
+         for(int i=0;i<all.length();i++){
+@@ -406,11 +411,12 @@ final class AgentTask {
+     /** No-tool turns may ask the model to parse human language, never to
+      * authorize a write. The proposal must echo the actual object and amount
+      * from this turn; all native references are resolved only after consent. */
+-    String interpretPrompt(){
++    String interpretPrompt(boolean upcomingProposal){
+         return "你是 Lunaxy 的意图解析器。仅解释本轮真实用户消息，绝不执行。普通聊天直接回答，不能声称已执行、正在操作或承诺稍后完成。"
+                 +"若询问自己的音乐喜好，返回 {\"kind\":\"intent\",\"action\":\"preferences\"}。"
+                 +"若要求将具体歌曲安排在当前曲目往后第 N 首，返回 {\"kind\":\"intent\",\"action\":\"queue_insert\",\"title\":\"原文歌名\",\"upcoming\":3}，数字来自原文。"
+-                +"只返回单个 JSON，不给出歌曲 ID、工具调用或任何权限。拒绝、假设、查询或多项操作不能转换成这一写入。";
++                +"意图 JSON 只返回单个对象，不给出歌曲 ID 或任何权限。拒绝、假设、查询或多项操作不能转换成这一写入。"
++                +(upcomingProposal?"":"不要调用工具。");
+     }
+     AgentTask interpretation(String content)throws Exception{
+         if(!required.isEmpty()||content==null||content.length()>1600||!content.trim().startsWith("{"))return null;
+diff --git a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentRuntime.java b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentRuntime.java
+index 6e8501e..2ef041b 100644
+--- a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentRuntime.java
++++ b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentRuntime.java
+@@ -662,6 +662,75 @@ public final class AgentRuntime {
+         }
+     }
+ 
++    private static final String PROPOSE_UPCOMING="propose_upcoming_queue_read";
++
++    // This is an interpretation tool, not a player capability. Only an unbound
++    // question about music is eligible. The model chooses the meaning, while
++    // the app validates that its evidence came from the current utterance.
++    private static boolean mayProposeUpcoming(AgentTask task,JSONArray defs){
++        String goal=AgentEvidence.intentText(task.goal);
++        return task.required.isEmpty()&&defs.length()==0&&!AgentEvidence.blocked(goal)
++                &&!AgentEvidence.challengesAction(goal)&&AgentEvidence.required(goal).isEmpty()
++                &&musicQuestion(goal);
++    }
++    private static boolean musicQuestion(String q){
++        return q.length()<=300&&q.matches("(?s).*[歌曲].*")&&q.matches("(?s).*[?？].*");
++    }
++    private static JSONObject upcomingProposal()throws Exception{
++        JSONObject quote=new JSONObject().put("type","string")
++                .put("description","逐字引用本轮用户询问接下来会播放哪些已排队歌曲的完整问句，包含问号。");
++        return new JSONObject().put("type","function").put("function",new JSONObject()
++                .put("name",PROPOSE_UPCOMING)
++                .put("description","只有用户询问本机当前已经排好的接下来要播哪些歌曲时才调用。只提议查询，不提供播放、重排或推荐权限。不要用于知识问答、推荐或假设。")
++                .put("parameters",new JSONObject().put("type","object").put("additionalProperties",false)
++                        .put("properties",new JSONObject().put("question",quote))
++                        .put("required",new JSONArray().put("question"))));
++    }
++    private void proposedUpcoming(AgentTask task,Listener listener,ModelFrame frame,JSONArray calls)throws Exception{
++        validateCallEnvelope(calls);
++        JSONObject fn=calls.getJSONObject(0).getJSONObject("function");
++        JSONObject args;
++        try{
++            org.json.JSONTokener parser=new org.json.JSONTokener(fn.optString("arguments",""));
++            args=(JSONObject)parser.nextValue();
++            if(parser.nextClean()!=0)args=new JSONObject();
++        }catch(Exception invalid){args=new JSONObject();}
++        Object quote=args.opt("question");
++        if(calls.length()!=1||!frame.offered.containsKey(PROPOSE_UPCOMING)||!PROPOSE_UPCOMING.equals(fn.getString("name"))
++                ||args.length()!=1||!(quote instanceof String q)||!musicQuestion(q)||!task.goal.contains(q)){
++            task.markReadFailure();
++            end(task,listener,"没有收到可核对的待播查询指令，未读取或修改播放队列。");return;
++        }
++        checkActive();
++        if(!workingProvider.matches(config.snapshot()))throw new IllegalStateException("模型配置已变化，已停止查询");
++        task.bindUpcomingRead();
++        // End locally rather than sending the native queue back to the provider.
++        JSONObject result=dispatch(task,AgentTask.QUEUE,"{}",listener,false);
++        task.displayed=null; // Upcoming ordinals are not the absolute queue ordinals.
++        end(task,listener,task.complete()?renderUpcoming(result):nativeAnswer(task));
++    }
++    private static String renderUpcoming(JSONObject read)throws Exception{
++        JSONObject player=read.getJSONObject("playback");
++        JSONArray rows=read.getJSONArray("queue");
++        int size=Math.max(rows.length(),player.optInt("queue_size",rows.length()));
++        int cursor=player.optInt("queue_index",-1);
++        if(!player.optBoolean("connected",false))return "播放器尚未连接，无法确认当前待播顺序。";
++        if(size==0)return "待播队列是空的。没有更改播放顺序。";
++        if(cursor<0||cursor>=size||player.optInt("play_mode",0)!=0)
++            return "已读取队列，但当前播放位置或模式不能确定接下来的播放顺序。没有更改队列。";
++        int count=size-cursor-1;
++        if(count==0)return "当前曲目后没有排队的歌曲。没有更改播放顺序。";
++        StringBuilder answer=new StringBuilder("接下来待播（"+count+" 首）");
++        for(int i=cursor+1;i<rows.length();i++){
++            JSONObject row=rows.getJSONObject(i);
++            answer.append("\n").append(i-cursor).append(". **").append(row.optString("title"))
++                    .append("** — ").append(row.optString("artist"));
++        }
++        int shown=Math.max(0,rows.length()-cursor-1);
++        if(shown<count)answer.append("\n当前快照只涵盖这段队列（显示 ").append(shown).append(" 首）。");
++        return answer.toString();
++    }
++
+     /** Resume exactly where a model tool call paused. Counters span all panels and
+      * rounds. An answered call gets exactly one message with its provider id. */
+     private void runModel(AgentTask task,Listener listener,AgentConfigStore.Provider provider,ModelFrame f)throws Exception{
+@@ -673,8 +742,12 @@ public final class AgentRuntime {
+                 f.summarize=f.round==MAX_TOOL_ROUNDS||!task.required.isEmpty()&&task.complete();
+                 if(task.hasWrites()&&(task.complete()||f.summarize)){end(task,listener,nativeAnswer(task));return;}
+                 JSONArray defs=task.definitions(tools.openAiDefinitions());
+-                f.turn.put(0,new JSONObject().put("role","system").put("content",
+-                        task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
++                boolean proposeUpcoming=!f.summarize&&mayProposeUpcoming(task,defs);
++                if(proposeUpcoming)defs.put(upcomingProposal());
++                String prompt=task.required.isEmpty()?task.interpretPrompt(proposeUpcoming):systemPrompt()+"\n"+task.brief();
++                if(proposeUpcoming)prompt+=" 例外：只有查询本机已经排好的后续歌曲须用原生 propose_upcoming_queue_read。"
++                        +"引用这条问句本身（含问号），不要凭空列歌曲。该提议只供本机验证，不会改变播放。";
++                f.turn.put(0,new JSONObject().put("role","system").put("content",prompt));
+                 // Freeze the capability snapshot *before* sending. A prior read in
+                 // this same response cannot retroactively advertise a write tool.
+                 f.offer(f.summarize?new JSONArray():defs);
+@@ -754,6 +827,7 @@ public final class AgentRuntime {
+                     }
+                     end(task,listener,readable);return;
+                 }
++                if(proposeUpcoming&&!f.shortRetry){proposedUpcoming(task,listener,f,calls);return;}
+                 validateCallEnvelope(calls);
+                 if(f.shortRetry&&(calls.length()!=1||!f.offered.containsKey(
+                         calls.getJSONObject(0).getJSONObject("function").getString("name"))))
+@@ -1286,6 +1360,15 @@ public final class AgentRuntime {
+                     result=tools.readDraftPlaylist(args.getString("playlist"),task.draft.boundName());
+                 }else result=anchor?target.commitAnchor(row):new JSONObject(tools.execute(name,args));
+                 if(!mutation&&result.optBoolean("success",false)&&!result.has("verified"))result.put("verified",true);
++                if(AgentTask.QUEUE.equals(name)&&"upcoming_queue".equals(task.state.optString("semantic_read"))
++                        &&result.optBoolean("success",false)){
++                    JSONObject player=result.getJSONObject("playback");
++                    JSONArray rows=result.getJSONArray("queue");
++                    int size=player.optInt("queue_size",rows.length()),cursor=player.optInt("queue_index",-1);
++                    if(!player.optBoolean("connected",false)||size<0||size>0&&(cursor<0||cursor>=size||player.optInt("play_mode",0)!=0))
++                        result=new JSONObject().put("success",false).put("verified",false)
++                                .put("error","播放器当前无法确认接下来的播放顺序。没有更改队列。");
++                }
+                 if(task.queuePositionCheck&&AgentTask.QUEUE.equals(name)&&result.optBoolean("success"))
+                     result=tools.checkPlacement(result,lastPlacement.ref(),lastPlacement.actual());
+                 if(("add_to_queue".equals(name)||"edit_play_queue".equals(name))
+diff --git a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentTask.java b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentTask.java
+index b25ab23..1d219e7 100644
+--- a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentTask.java
++++ b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentTask.java
+@@ -387,6 +387,11 @@ final class AgentTask {
+         if(name.equals("open_external_browser")&&!goal.contains(args.optString("target")))return "打开目标与原请求不一致";
+         return "";
+     }
++    void bindUpcomingRead()throws Exception{
++        need(QUEUE_VIEW);enable(QUEUE);
++        state.put("semantic_read","upcoming_queue");
++    }
++
+     JSONArray definitions(JSONArray all)throws Exception{
+         JSONArray out=new JSONArray();
+         for(int i=0;i<all.length();i++){
+@@ -406,11 +411,12 @@ final class AgentTask {
+     /** No-tool turns may ask the model to parse human language, never to
+      * authorize a write. The proposal must echo the actual object and amount
+      * from this turn; all native references are resolved only after consent. */
+-    String interpretPrompt(){
++    String interpretPrompt(boolean upcomingProposal){
+         return "你是 Lunaxy 的意图解析器。仅解释本轮真实用户消息，绝不执行。普通聊天直接回答，不能声称已执行、正在操作或承诺稍后完成。"
+                 +"若询问自己的音乐喜好，返回 {\"kind\":\"intent\",\"action\":\"preferences\"}。"
+                 +"若要求将具体歌曲安排在当前曲目往后第 N 首，返回 {\"kind\":\"intent\",\"action\":\"queue_insert\",\"title\":\"原文歌名\",\"upcoming\":3}，数字来自原文。"
+-                +"只返回单个 JSON，不给出歌曲 ID、工具调用或任何权限。拒绝、假设、查询或多项操作不能转换成这一写入。";
++                +"意图 JSON 只返回单个对象，不给出歌曲 ID 或任何权限。拒绝、假设、查询或多项操作不能转换成这一写入。"
++                +(upcomingProposal?"":"不要调用工具。");
+     }
+     AgentTask interpretation(String content)throws Exception{
+         if(!required.isEmpty()||content==null||content.length()>1600||!content.trim().startsWith("{"))return null;
+diff --git a/tests/AgentReplay153.java b/tests/AgentReplay153.java
+index ecc3e33..6cac0de 100644
+--- a/tests/AgentReplay153.java
++++ b/tests/AgentReplay153.java
+@@ -116,8 +116,35 @@ public final class AgentReplay153 implements AgentRuntime.Listener {
+         check(outcome.equals("completed")&&env.favoriteWrites==count,"reconcile "+outcome+answer);
+         System.out.println("PASS V153 typed provider selection, wrong refs rejected, missing readback unverified, restart reconciles favorites without retry");
+     }
++    private void semanticQueueRead()throws Exception{
++        restart();
++        int reads=env.queueReads,writes=env.writes,plays=env.playbackChanges;
++        String question="接下来排着哪些歌？";
++        String goal="我先保持原样。"+question+"列出来就好，别动顺序。";
++        check(new AgentTask(goal).required.isEmpty(),"test must reach unclassified semantic route");
++        JSONObject args=new JSONObject().put("question",question);
++        JSONObject proposal=call("propose_upcoming_queue_read",args);
++        List<com.xingyu.music.model.Song> order=List.copyOf(env.queue);
++        turn(goal,calls(proposal));
++        JSONArray offered=AgentModelClient.requests.get(0).getJSONArray("tools");
++        check(offered.length()==1&&offered.toString().contains("propose_upcoming_queue_read")
++                &&!offered.toString().contains("edit_play_queue")&&AgentModelClient.requests.size()==1,
++                "semantic route must expose exactly one proposal; do not serialize queue back to model");
++        check("completed".equals(outcome)&&trace.equals(List.of("get_play_queue"))
++                &&answer.contains("1. **B**")&&!answer.contains("**A**")
++                &&env.queueReads==reads+1&&env.queue.equals(order)&&env.writes==writes&&env.playbackChanges==plays,
++                "semantic queue query was ungrounded, wrong, or changed the player: "+answer);
++        reads=env.queueReads;
++        turn(goal,calls(proposal,call("edit_play_queue",new JSONObject().put("action","move").put("from",1).put("to",2))));
++        check("failed".equals(outcome)&&trace.isEmpty()&&env.queueReads==reads&&env.queue.equals(order),"mixed proposal batch");
++        turn(goal,calls(call("propose_upcoming_queue_read",new JSONObject().put("question","还有别的歌吗？"))));
++        check("failed".equals(outcome)&&trace.isEmpty()&&env.queueReads==reads,"fabricated quote");
++        turn("什么歌属于蓝调？",text("《Hoochie Coochie Man》常被视为经典蓝调。"));
++        check("answered".equals(outcome)&&trace.isEmpty()&&env.queueReads==reads,"ordinary music question read private queue");
++        System.out.println("PASS semantic upcoming read: exact phone paraphrase, native upcoming-only rows, no mutator scope, no queue rows returned to model");
++    }
+     public static void main(String[] args)throws Exception{
+         AgentReplay153 t=new AgentReplay153();t.restart();
+-        try{t.queues();t.favorites();t.named();}finally{t.runtime.shutdown();}
++        try{t.semanticQueueRead();t.queues();t.favorites();t.named();}finally{t.runtime.shutdown();}
+     }
+ }

@@ -1,4 +1,4 @@
-name: Lunaxy V171 Android Agent candidate
+name: Lunaxy exact assembled Android Agent live verification
 on:
   push:
     branches: [qa/v171-agent-device]
@@ -12,6 +12,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ded603088427b18aa9e409d302a82c35cfc94ff3
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: .qa-harness
+          persist-credentials: false
+      - name: Apply semantic grounding and exact test harness only
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = ded603088427b18aa9e409d302a82c35cfc94ff3
+          git apply --index --3way .qa-harness/qa/patches/v171-semantic-read.patch
+          git diff --cached --check
+          cp .qa-harness/tests/android/AgnesLiveInstrumentation.java tests/android/
+          cp .qa-harness/tests/android/run-v154-acceptance.sh tests/android/
+          git diff --cached --stat
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,6 +45,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/netease-link"
           javac -encoding UTF-8 -d "$RUNNER_TEMP/netease-link" app/src/main/java/com/xingyu/music/data/NeteasePlaylistLink.java tests/NeteasePlaylistLinkTest.java
           java -cp "$RUNNER_TEMP/netease-link" com.xingyu.music.data.NeteasePlaylistLinkTest
+      - name: Check the exact semantic and timeout branches together
+        run: python3 tests/V152AgentRuntimeTest.py
       - name: Compile and provision an isolated Android 16 AVD
         run: |
           set -euo pipefail
