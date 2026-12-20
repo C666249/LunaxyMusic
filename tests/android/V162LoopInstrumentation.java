@@ -141,9 +141,9 @@ public final class V162LoopInstrumentation extends Instrumentation {
                 check("done".equals(task().optString("phase")),"semantic done");
                 for(String spec:List.of("刚才那组里奇数位的曲子排在这首后面|135","刚才那些从后往前排在当前这首之后|54321","刚才那组里的第四首和第二首，按我说的顺序排到队尾|42")){
                     String[] test=spec.split("[|]");
-                    List<Song> before=main.agentQueueSnapshot();
+                    List<Song> queueBefore=main.agentQueueSnapshot();
                     ask(test[0]);waitForPicker();
-                    for(int i=0;i<before.size();i++)check(before.get(i).key().equals(main.agentQueueSnapshot().get(i).key()),"inert "+i);
+                    for(int i=0;i<queueBefore.size();i++)check(queueBefore.get(i).key().equals(main.agentQueueSnapshot().get(i).key()),"inert "+i);
                     ui(()->{
                         ListView v=(ListView)find((View)read(panel,"choicePanel"),w->w instanceof ListView);
                         check(v!=null&&v.getCount()==1&&v.performItemClick(v.getChildAt(0),0,v.getItemIdAtPosition(0)),"approve");

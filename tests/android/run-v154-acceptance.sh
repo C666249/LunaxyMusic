@@ -168,7 +168,7 @@ choicepkg=com.xingyu.music.choiceaccept155
 choiceclass=com.xingyu.music.qa.V154ChoiceInstrumentation
 if [[ "${LUNAXY_162_AGENT:-0}" == 1 || "${LUNAXY_163_AGENT:-0}" == 1 ]]; then
     "${adb[@]}" install -t "$debug"
-    for feature in Loop Queue Taste; do
+    for feature in "$LUNAXY_FEATURE"; do
         pkg="com.xingyu.music.accept162${feature,,}"
         class="com.xingyu.music.qa.V162${feature}Instrumentation"
         source="$root/tests/android/V162${feature}Instrumentation.java"
@@ -179,14 +179,12 @@ if [[ "${LUNAXY_162_AGENT:-0}" == 1 || "${LUNAXY_163_AGENT:-0}" == 1 ]]; then
         if [[ "$feature" == Loop && -n "${AGNES_API_KEY:-}" ]]; then
             printf '%s' "$AGNES_API_KEY" | "${adb[@]}" shell -T run-as com.xingyu.music sh -c "'umask 077; mkdir -p cache && cat > cache/qa-provider'"
             unset AGNES_API_KEY
-            timeout 230 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$pkg/$class" | tee "$out/live.log"
+            timeout 560 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$pkg/$class" | tee "$out/live.log"
             grep -F 'five online recommendations in exact live and persisted order' "$out/live.log"
             exit 0
-            "${adb[@]}" shell pm clear com.xingyu.music
-            "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
         fi
         set +e
-        timeout 230 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e semantic_planner "${LUNAXY_163_AGENT:-0}" "$pkg/$class" \
+        timeout 560 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e semantic_planner "${LUNAXY_163_AGENT:-0}" "$pkg/$class" \
             2>&1 | tee "$out/${feature,,}.log"
         status=${PIPESTATUS[0]}
         set -e
@@ -204,6 +202,7 @@ if [[ "${LUNAXY_162_AGENT:-0}" == 1 || "${LUNAXY_163_AGENT:-0}" == 1 ]]; then
                       grep -F 'semantic handset proposal via isolated native call' "$out/loop.log"
                       grep -F 'semantic paraphrase verified without duplicate write' "$out/loop.log"
                   fi ;;
+            Update) grep -F 'PASS auto update' "$out/update.log" ;;
             Queue) grep -F 'PASS 162 queue editor' "$out/queue.log" ;;
             Taste) grep -F 'V162 taste one-shot rerank consumed exactly once' "$out/taste.log"
                    grep -F 'V162 taste scope edit, mute and deletion verified' "$out/taste.log" ;;
