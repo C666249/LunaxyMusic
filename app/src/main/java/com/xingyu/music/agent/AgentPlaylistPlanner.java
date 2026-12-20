@@ -222,7 +222,7 @@ final class AgentPlaylistPlanner {
                 .put(new JSONObject().put("role","user").put("content",goal));
         JSONObject schema=schema();
         JSONObject request=new JSONObject().put("model",provider.model()).put("messages",messages)
-                .put("tools",new JSONArray().put(tool(schema))).put("tool_choice","auto")
+                .put("tools",new JSONArray().put(tool(schema))).put("tool_choice",AgentSemanticPlan.toolChoice(provider.baseUrl(),TOOL))
                 .put("temperature",0).put("max_tokens",320);
         client.allowRetry(false);
         String lastId="";

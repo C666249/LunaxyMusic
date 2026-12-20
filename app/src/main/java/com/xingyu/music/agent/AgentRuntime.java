@@ -514,7 +514,7 @@ public final class AgentRuntime {
             }
             AgentSemanticPlan semantic=null;
             if(previous==null&&!task.awaiting&&!task.state.optBoolean("plan_stopped")&&task.required.isEmpty()
-                    &&!task.goal.contains("《")&&!AgentEvidence.challengesAction(input))
+                    &&!task.goal.contains("《")&&!AgentEvidence.challengesAction(input)&&AgentSemanticPlan.musicRequest(input))
                 semantic=new AgentSemanticPlan(null);
             if(previous==null&&displayed!=null&&!provider.apiKey().trim().isEmpty()&&!task.state.optBoolean("plan_stopped")){
                 AgentSemanticPlan current=new AgentSemanticPlan(displayed);
@@ -700,7 +700,7 @@ public final class AgentRuntime {
                 client.allowRetry(!f.summarize && task.receipts.isEmpty() && !task.hasUncertain()
                         && f.networkRetries==0 && f.repairs==0);
                 JSONObject reply;
-                try{reply=firstMessage(f.summarize||defs.length()==0?requestFinal(f.turn,provider):requestWithTools(f.turn,provider,defs));}
+                try{reply=firstMessage(f.summarize||defs.length()==0?requestFinal(f.turn,provider):requestWithTools(f.turn,provider,defs,f.semantic!=null&&f.semantic.size>0&&AgentSemanticPlan.complex(task.goal)));}
                 catch(AgentEvidence.Truncated cut){
                     checkActive();
                     if(task.complete()&&!task.hasWrites()){
@@ -1436,9 +1436,12 @@ public final class AgentRuntime {
     }
 
     private JSONObject requestWithTools(JSONArray messages, AgentConfigStore.Provider provider, JSONArray definitions) throws Exception {
+        return requestWithTools(messages,provider,definitions,false);
+    }
+    private JSONObject requestWithTools(JSONArray messages, AgentConfigStore.Provider provider, JSONArray definitions,boolean explicitSelection) throws Exception {
         JSONObject payload = basePayload(messages, provider)
                 .put("tools", definitions)
-                .put("tool_choice", "auto")
+                .put("tool_choice", explicitSelection?AgentSemanticPlan.toolChoice(provider.baseUrl(),AgentSemanticPlan.NAME):"auto")
                 .put("max_tokens", 1800);
         return client.complete(provider, payload, AGENT_READ_MS);
     }

@@ -20,6 +20,17 @@ final class AgentSemanticPlan {
         source=prior!=null&&prior.source==AgentSelection.Source.RESULTS&&prior.fresh()?prior:null;
         size=source==null?0:source.rows.length();
     }
+    static Object toolChoice(String url,String name)throws Exception{
+        if(!"https://apihub.agnes-ai.com/v1".equalsIgnoreCase(url.replaceFirst("/+$","")))return "auto";
+        return new JSONObject().put("type","function").put("function",new JSONObject().put("name",name));
+    }
+    static boolean musicRequest(String text){
+        // Keep normal conversation and preference reflection on the history-aware
+        // text path. Unbound questions can see a proposal schema, never the registry.
+        return !AgentEvidence.blocked(text)&&text.length()<=300&&
+                AgentEvidence.any(text,"耳机","音响","正响","在唱","响着","后头","后面排","排着","队伍","待播","接下来","排了",
+                    "自建","单子","红心","喜欢的歌","收藏夹","搜一","找一","找找","搜下","曲名","歌名","哪首","哪一曲");
+    }
     static boolean complex(String text){
         return AgentEvidence.any(text,"倒数","最后一","最后两","掐头","去尾","剩下的","从后","奇数","偶数","隔一首","反过来","逆序")
                 ||text.matches("(?s).*第.{1,5}首.{0,12}第.{1,5}首.*");
@@ -37,7 +48,7 @@ final class AgentSemanticPlan {
                 "。普通聊天直接回答；拒绝、假设、冲突、缺少对象或有多步无法表达时请澄清，禁止声称已执行。"+
                 "读取当前歌曲 now；队列 queue；我的歌单 playlists；查看红心 favorites；搜索 search（query 必须直接摘录原话）。"+
                 (size==0?"没有已展示的候选，不可猜序号。":
-                "上轮已显示 "+size+" 首歌，序号从 1 到 "+size+"。只在明确指代这组结果时填 positions，逐项列出原序号并保持用户指定的顺序。"+
+                "倒数第 N 对应总数减 N 加一。点红心或收进红心就是 favorite。上轮已显示 "+size+" 首歌，序号从 1 到 "+size+"。只在明确指代这组结果时填 positions，逐项列出原序号并保持用户指定的顺序。"+
                 "排到当前曲目后 queue_next；放到末尾 queue_end；红心 favorite；立即播放一首 play；加入本地歌单 playlist_pick。"+
                 "先排除用户不要的歌曲，倒数按总数换算。不能把读操作当成写入。")+
                 "无关字段省略，不要生成歌曲标识、确认或执行结果。";

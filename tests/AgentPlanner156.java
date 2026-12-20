@@ -170,6 +170,11 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
     void semantic()throws Exception{
         String goal="刚刚那一组掐头去尾，等这首结束就按原顺序听剩下的";
         String name="propose_music_intent";
+        check(((JSONObject)AgentSemanticPlan.toolChoice("https://apihub.agnes-ai.com/v1",name))
+                .getJSONObject("function").getString("name").equals(name)
+                &&"auto".equals(AgentSemanticPlan.toolChoice("https://example.invalid/v1",name)),"provider choice");
+        turn("介绍一下节奏与布鲁斯",text("R&B"));
+        check(!AgentModelClient.requests.get(0).has("tools")&&"answered".equals(status),"chat leaked tools");
         JSONObject proposal=new JSONObject().put("action","queue_next").put("positions",new JSONArray("[2,3,4]"));
         turn("给我5首R&B");turn(goal,call(name,proposal));
         check(choice!=null&&env.writes==0&&choice.title.contains("接下来播放"),"unconfirmed proposal");
