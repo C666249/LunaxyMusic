@@ -2700,6 +2700,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         final android.app.Dialog dialog = new android.app.Dialog(this);
         LinearLayout panel = modalCard("训练离线个人唤醒", "将录入 3 次“" + agentConfig.wakeWord()
                 + "”。录音仅用于本机匹配；失败不会覆盖已有模板。");
+        panel.setBackground(Ui.functionalGlass(24f, this));
         TextView progress = Ui.text(this, "准备麦克风…", 16f, Ui.TEXT, true);
         progress.setGravity(Gravity.CENTER_VERTICAL);
         panel.addView(progress, heightWithTop(62, 16));
@@ -2709,7 +2710,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         TextView close = modalButton("取消训练", false);
         panel.addView(close, heightWithTop(48, 20));
         close.setOnClickListener(v -> dialog.dismiss());
-        applyPanelGlass(panel, null);
         dialog.setContentView(panel);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -2795,6 +2795,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         final boolean wake = agentConfig != null && agentConfig.wakeEnabled();
         final boolean[] deepSeek = {agentConfig.usesDeepSeek()};
         LinearLayout card = modalCard("Lunaxy Agent", "模型、工具和语音");
+        card.setBackgroundColor(Color.TRANSPARENT);
 
         // V119: model setup help only. Keep this separate from all Agent/Tool Calling
         // state so dismissing the guide preserves the unsaved fields in this sheet.
@@ -2908,7 +2909,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 @Override public void onAssistant(String text) { main.post(() -> toast(provider + " 连接成功")); }
                 @Override public void onError(String message) { main.post(() -> {
                     String tlsAdvice = com.xingyu.music.agent.AgentTlsDiagnostics.userMessage(new Exception(message));
-                    if (tlsAdvice != null) showGlassMessage(provider + " 安全连接失败", tlsAdvice, "知道了", null, null, null);
+                    if (tlsAdvice != null) showGlassMessage(provider + " 安全连接失败", tlsAdvice, "知道了", null, null, null, true, true);
                     else toast("连接失败 · " + message);
                 }); }
             });
@@ -2969,7 +2970,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         wakeWord.setGravity(Gravity.CENTER_VERTICAL); wakeWord.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         wakeWord.setOnClickListener(v -> {
             dismissModalNow();
-            showGlassInput("Agent 唤醒词", "例如：露娜希", false, "保存", value -> {
+            showMistInput(true, "Agent 唤醒词", "例如：露娜希", false, "保存", value -> {
                 if (value == null || value.trim().length() < 2 || value.trim().length() > 24) {
                     toast("唤醒词请输入 2–24 个字符");
                     main.postDelayed(this::showAgentSettings, 200L);
@@ -3015,6 +3016,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         privacy.setLineSpacing(0f, 1.16f); card.addView(privacy, marginTop(12));
         TextView done = modalButton("完成", false); done.setOnClickListener(v -> hideModal()); card.addView(done, heightWithTop(52, 10));
         ScrollView settingsScroll = new ScrollView(this);
+        // Capture only the visible viewport rather than the full scrollable settings height.
+        applyAgentMistGlass(settingsScroll, modalOverlay);
+        settingsScroll.setClipToOutline(true);
         settingsScroll.setFillViewport(false);
         settingsScroll.setVerticalScrollBarEnabled(true);
         settingsScroll.addView(card, new ScrollView.LayoutParams(-1, -2));
@@ -3034,7 +3038,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         final android.app.Dialog guide = new android.app.Dialog(this);
         LinearLayout glass = Ui.column(this);
         glass.setPadding(Ui.dp(this, 22), Ui.dp(this, 21), Ui.dp(this, 22), Ui.dp(this, 20));
-        applyPanelGlass(glass, null);
+        glass.setBackground(Ui.functionalGlass(24f, this));
         glass.setElevation(Ui.dp(this, 18));
 
         LinearLayout titleRow = Ui.row(this);
@@ -3189,6 +3193,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void hideModal() {
+        playlistImportProgress = null;
         stopRingtonePreview();
         stopLocalMusicPreview(true);
         downloadCenterOpen = false;
@@ -3207,6 +3212,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void dismissModalNow() {
+        playlistImportProgress = null;
         stopLocalMusicPreview(true);
         downloadCenterOpen = false;
         downloadCenterGeneration++;
@@ -3343,28 +3349,33 @@ public final class MainActivity extends Activity implements PlaybackService.List
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.setAlpha(1f);
         modalOverlay.bringToFront();
-        applyPanelGlass(card, modalOverlay);
+        applyPageMistGlass(card, modalOverlay);
         FrameLayout.LayoutParams bounds = Ui.frame(-1, -2, Gravity.CENTER);
         Ui.margins(bounds, 22, 0, 22, 0, this);
         modalOverlay.addView(card, bounds);
     }
 
-    // Sample only sibling layers, never the foreground or a parent containing this card.
     private void applyPanelGlass(View card, View dim) {
-        if (Build.VERSION.SDK_INT >= 33 && pageHost instanceof com.xingyu.music.ui.LabBackdropFrame) {
-            card.setBackground(new LabLiquidGlassDrawable(card, 24f, stars, privateRadioDiscoveryBackdrop,
-                    (com.xingyu.music.ui.LabBackdropFrame) pageHost,
-                    playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame
-                            ? (com.xingyu.music.ui.LabBackdropFrame) playerOverlay : null,
-                    dim, LabLiquidGlassDrawable.presetValues(2)));
-        } else {
-            card.setBackground(Ui.transientGlass(24f, this));
-        }
+        applyPageMistGlass(card, dim);
     }
 
     private void prepareModalGlass(View card) {
         setQueuePlayerCapture(playerOverlay != null && playerOverlay.isShown());
-        applyPanelGlass(card, modalOverlay);
+        // A modal can already own the Agent transcript backdrop rather than the Library backdrop.
+        if (!(card.getBackground() instanceof LabLiquidGlassDrawable)) applyPanelGlass(card, modalOverlay);
+    }
+
+    private void applyPageMistGlass(View card, View dim) {
+        card.setBackground(LabLiquidGlassDrawable.lightMistPanel(card, stars, privateRadioDiscoveryBackdrop,
+                pageHost instanceof com.xingyu.music.ui.LabBackdropFrame
+                        ? (com.xingyu.music.ui.LabBackdropFrame) pageHost : null,
+                playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame
+                        ? (com.xingyu.music.ui.LabBackdropFrame) playerOverlay : null, dim));
+    }
+
+    private void applyAgentMistGlass(View card, View dim) {
+        if (agentPanel != null && agentPanel.isShown()) agentPanel.applyMistGlass(card, dim);
+        else applyPageMistGlass(card, dim);
     }
 
     public void dismissLabUpdatePanel(View card) {
@@ -3414,7 +3425,16 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void showGlassMessage(String title, String message, String primaryLabel, SimpleAction primary,
                                   String secondaryLabel, SimpleAction secondary) {
+        showGlassMessage(title, message, primaryLabel, primary, secondaryLabel, secondary, false, false);
+    }
+
+    private void showGlassMessage(String title, String message, String primaryLabel, SimpleAction primary,
+                                  String secondaryLabel, SimpleAction secondary, boolean mist, boolean agent) {
         LinearLayout card = modalCard(title, "");
+        if (mist) {
+            if (agent) applyAgentMistGlass(card, modalOverlay);
+            else applyPageMistGlass(card, modalOverlay);
+        }
         TextView msg = Ui.text(this, message == null ? "" : message, 12.5f, Ui.TEXT_2, false);
         msg.setLineSpacing(0, 1.28f);
         ScrollView scroll = new ScrollView(this); scroll.setVerticalScrollBarEnabled(false); scroll.addView(msg);
@@ -3436,14 +3456,23 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void showGlassInput(String title, String hint, boolean multiline, String primaryLabel, InputAction action) {
-        showGlassInput(title, hint, multiline, primaryLabel, action, null);
+        showGlassInput(title, hint, multiline, primaryLabel, action, null, false, false);
     }
 
-    private void showGlassInput(String title, String hint, boolean multiline, String primaryLabel, InputAction action, ViewAction onInputReady) {
-        LinearLayout card = modalCard(title, "输入后会保存在本机，不经过 Lunaxy Music 服务器");
+    private void showMistInput(boolean agent, String title, String hint, boolean multiline, String primaryLabel, InputAction action, ViewAction onInputReady) {
+        showGlassInput(title, hint, multiline, primaryLabel, action, onInputReady, true, agent);
+    }
+
+    private void showGlassInput(String title, String hint, boolean multiline, String primaryLabel, InputAction action,
+                                ViewAction onInputReady, boolean mist, boolean agent) {
+        LinearLayout card = modalCard(title, mist && !agent ? "联网读取歌单，确认后才保存到本机" : "输入后会保存在本机，不经过 Lunaxy Music 服务器");
+        if (mist) {
+            if (agent) applyAgentMistGlass(card, modalOverlay);
+            else applyPageMistGlass(card, modalOverlay);
+        }
         EditText input = new EditText(this);
         input.setTypeface(Typeface.DEFAULT);
-        input.setHint(hint); input.setHintTextColor(Color.rgb(105,105,123)); input.setTextColor(Ui.TEXT);
+        input.setHint(hint); input.setHintTextColor(mist ? Ui.DIM : Color.rgb(105,105,123)); input.setTextColor(Ui.TEXT);
         input.setTextSize(13.5f); input.setBackground(Ui.glass(176,17,24,this));
         input.setPadding(Ui.dp(this,14),Ui.dp(this,12),Ui.dp(this,14),Ui.dp(this,12));
         input.setSingleLine(!multiline); if (multiline) input.setMinLines(3);
@@ -3572,7 +3601,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void showGlassOptions(String title, String subtitle, String[] items, OptionAction action, boolean listeningModeSelector) {
+        showGlassOptions(title, subtitle, items, action, listeningModeSelector, false);
+    }
+
+    private void showGlassOptions(String title, String subtitle, String[] items, OptionAction action,
+                                  boolean listeningModeSelector, boolean mist) {
         LinearLayout card=modalCard(title,subtitle);
+        if (mist) applyPageMistGlass(card, modalOverlay);
         if (listeningModeSelector) {
             // Only the full-player MORE sheet owns this tiny, independent toggle.
             card.removeViewAt(0);
@@ -11537,11 +11572,18 @@ public final class MainActivity extends Activity implements PlaybackService.List
         showGlassOptions("导入歌单", "选择导入方式", new String[]{"音乐平台分享链接", "Lunaxy 歌单文件"}, which -> {
             if (which == 0) showPlatformImportDialog();
             else openLunaxyPlaylistFile();
-        });
+        }, false, true);
     }
 
-    private void showPlatformImportDialog() {
-        showGlassInput("导入平台歌单", "粘贴网易云短链或网易云 / QQ / 酷我 / 酷狗分享链接", true, "开始导入", this::importPlaylist, input -> {
+    private void showPlatformImportDialog() { showPlatformImportDialog(""); }
+
+    private void showPlatformImportDialog(String previousInput) {
+        showGlassInput("导入平台歌单", "粘贴网易云短链或网易云 / QQ / 酷我 / 酷狗歌单链接", true, "读取歌单", this::importPlaylist, input -> {
+            if (!input.isAttachedToWindow()) return;
+            if (!previousInput.isEmpty() && input instanceof EditText field && field.length() == 0) {
+                field.setText(previousInput);
+                field.setSelection(field.length());
+            }
             if (!contextCoachDone(COACH_IMPORT_PLAYLIST) && !deferredContextCoachThisSession.contains(COACH_IMPORT_PLAYLIST) && contextCoachOverlay == null) {
                 input.clearFocus();
                 try {
@@ -11551,8 +11593,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
             maybeShowContextCoach(COACH_IMPORT_PLAYLIST, input,
                     "复制分享链接就能导入",
-                    "网易云支持 163cn.tv 短链，也可以粘贴网易云、QQ、酷我或酷狗的完整歌单链接。每次只导入一个歌单。");
-        });
+                    "支持网易云（含 163cn.tv 短链接）、QQ、酷我和酷狗的分享链接。识别歌单后可以预览并选择歌曲，确认才会保存。");
+        }, true, false);
     }
 
     private void showPlaylistManager() {
@@ -11663,18 +11705,22 @@ public final class MainActivity extends Activity implements PlaybackService.List
         // QQ/WY link must fail as itself rather than being "rescued" into somebody else's playlist.
         String platform = playlistImportPlatform(text);
         if (platform.isEmpty()) {
-            toast(text.matches(".*\\d{5,}.*")
-                    ? "仅凭歌单 ID 无法可靠判断平台，请重新复制完整分享链接"
-                    : "无法确认歌单平台，请重新复制完整的网易云 / QQ / 酷我 / 酷狗分享链接");
+            showGlassMessage("无法识别歌单", text.matches(".*\\d{5,}.*")
+                    ? "仅凭歌单 ID 无法判断平台，请复制该歌单的分享链接。"
+                    : "请粘贴网易云、QQ、酷我或酷狗的歌单分享链接。",
+                    "重新输入", () -> showPlatformImportDialog(text), "关闭", null, true, false);
             return;
         }
         if ("ambiguous".equals(platform)) {
-            toast("检测到多个音乐平台链接，请只保留一个完整歌单分享链接后重试");
+            showGlassMessage("检测到多个平台链接", "请只保留一个歌单分享链接后重试。",
+                    "重新输入", () -> showPlatformImportDialog(text), "关闭", null, true, false);
             return;
         }
 
-        showBusy(true);
-        busyLabel.setText("wy".equals(platform) && text.contains("163cn.tv") ? "正在展开网易云短链" : "正在读取歌单");
+        String platformLabel = playlistPlatformLabel(platform);
+        TextView progress = showPlaylistImportProgress(
+                "wy".equals(platform) && text.toLowerCase(Locale.ROOT).contains("163cn.tv")
+                        ? "正在识别网易云分享链接…" : "正在读取" + platformLabel + "歌单…");
         io.submit(() -> {
             ImportedPlaylist p = null;
             Exception last = null;
@@ -11685,7 +11731,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 else if ("wy".equals(platform)) {
                     String id = neteasePlaylistId(text);
                     if (id == null) throw new Exception("无法识别网易云歌单 ID，请重新复制完整分享链接");
-                    main.post(() -> busyLabel.setText("正在读取歌单曲目"));
+                    main.post(() -> {
+                        if (playlistImportProgress == progress) progress.setText("正在读取网易云歌单…");
+                    });
                     p = netease.playlist(id);
                 }
                 if (p != null && !platform.equals(p.source)) {
@@ -11696,21 +11744,158 @@ public final class MainActivity extends Activity implements PlaybackService.List
             ImportedPlaylist result = p;
             Exception error = last;
             main.post(() -> {
-                showBusy(false);
-                if (result != null) {
-                    playlists = store.savePlaylist(result);
-                    // Metadata enrichment remains a slow side-car and never becomes a playback route.
-                    prefetchExactVariants(result.songs);
-                    toast("已导入《" + result.name + "》 · " + result.songs.size() + " 首");
-                    tab = 2;
-                    refreshNav();
-                    renderTab();
-                } else {
-                    String reason = error == null ? "链接不完整或当前格式暂无法解析" : safeMessage(error);
-                    toast(playlistPlatformLabel(platform) + "导入失败：" + reason + "。请重新复制该平台的完整分享链接");
-                }
+                if (!finishPlaylistImportRead(progress)) return;
+                if (result != null) showPlaylistImportPreview(result, true);
+                else showGlassMessage(platformLabel + "导入失败",
+                        error == null ? "链接不完整或当前格式暂无法解析。" : safeMessage(error),
+                        "重新输入", () -> showPlatformImportDialog(text), "关闭", null, true, false);
             });
         });
+    }
+
+    // A canceled or replaced sheet never reappears when an in-flight read completes.
+    // This token belongs to UI only; playlist sources still use the existing parsers.
+    private TextView playlistImportProgress;
+
+    private TextView showPlaylistImportProgress(String stage) {
+        LinearLayout card = modalCard("读取歌单", "此时还不会保存任何歌曲");
+        applyPageMistGlass(card, modalOverlay);
+        TextView label = Ui.text(this, stage, 13.5f, Ui.TEXT, true);
+        label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        card.addView(label, marginTop(14));
+        android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setIndeterminateTintList(ColorStateList.valueOf(Ui.CYAN));
+        bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        card.addView(bar, heightWithTop(10, 10));
+        TextView cancel = modalButton("取消", false);
+        cancel.setOnClickListener(v -> hideModal());
+        card.addView(cancel, heightWithTop(46, 14));
+        presentModal(card);
+        playlistImportProgress = label;
+        return label;
+    }
+
+    private boolean finishPlaylistImportRead(TextView progress) {
+        if (isFinishing() || isDestroyed() || playlistImportProgress != progress
+                || !progress.isAttachedToWindow()) return false;
+        dismissModalNow();
+        return true;
+    }
+
+    private void showPlaylistImportPreview(ImportedPlaylist result, boolean platformImport) {
+        com.xingyu.music.ui.PlaylistImportSelection selection = new com.xingyu.music.ui.PlaylistImportSelection(result);
+        int size = selection.size();
+        boolean replacing = playlists.stream().anyMatch(p -> result.id.equals(p.id));
+        LinearLayout card = modalCard("预览歌单",
+                "《" + result.name + "》 · " + size + " 首"
+                        + (replacing ? "\n确认后会替换本机的同一来源的歌单。" : ""));
+        applyPageMistGlass(card, modalOverlay);
+
+        // Default to all tracks, preserving the original import order and behavior.
+        // Store exclusions, so selecting all is constant-time even for a large playlist.
+        TextView confirm = modalButton("确认导入", true);
+        TextView count = Ui.text(this, "", 12f, Ui.TEXT_2, true);
+        count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
+        final android.widget.BaseAdapter rows = new android.widget.BaseAdapter() {
+            @Override public int getCount() { return size; }
+            @Override public Song getItem(int index) { return selection.songAt(index); }
+            @Override public long getItemId(int index) { return index; }
+            @Override public View getView(int index, View recycled, android.view.ViewGroup parent) {
+                android.widget.CheckedTextView row = (android.widget.CheckedTextView) recycled;
+                if (row == null) {
+                    row = new android.widget.CheckedTextView(MainActivity.this);
+                    row.setMinHeight(Ui.dp(MainActivity.this, 48));
+                    row.setPadding(Ui.dp(MainActivity.this, 12), 0, Ui.dp(MainActivity.this, 10), 0);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setMaxLines(2);
+                    row.setEllipsize(TextUtils.TruncateAt.END);
+                    row.setTextColor(Ui.TEXT);
+                    row.setTextSize(13f);
+                    android.graphics.drawable.StateListDrawable checks = new android.graphics.drawable.StateListDrawable();
+                    checks.addState(new int[]{android.R.attr.state_checked},
+                            getDrawable(android.R.drawable.checkbox_on_background));
+                    checks.addState(new int[]{}, getDrawable(android.R.drawable.checkbox_off_background));
+                    row.setCheckMarkDrawable(checks);
+                    row.setCheckMarkTintList(ColorStateList.valueOf(Ui.CYAN));
+                }
+                Song song = getItem(index);
+                row.setText(song.artist.isEmpty() ? song.title : song.title + "  ·  " + song.artist);
+                row.setChecked(selection.isSelected(index));
+                // The list owns taps and keyboard navigation, not individual row focus.
+                row.setFocusable(false);
+                return row;
+            }
+        };
+        android.widget.ListView list = new android.widget.ListView(this);
+        list.setAdapter(rows);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setContentDescription("选择要导入的歌曲");
+        list.setBackground(Ui.contentSurface(16, this));
+        Runnable sync = () -> {
+            int selected = selection.selectedCount();
+            count.setText("已选 " + selected + " / " + size);
+            confirm.setEnabled(selection.canConfirm());
+            confirm.setAlpha(confirm.isEnabled() ? 1f : .52f);
+        };
+        list.setOnItemClickListener((parent, view, index, id) -> {
+            selection.toggle(index);
+            ((android.widget.CheckedTextView) view).setChecked(selection.isSelected(index));
+            sync.run();
+        });
+
+        LinearLayout summary = Ui.row(this);
+        summary.setGravity(Gravity.CENTER_VERTICAL);
+        summary.addView(count, new LinearLayout.LayoutParams(0, -1, 1f));
+        count.setGravity(Gravity.CENTER_VERTICAL);
+        if (size > 0) {
+            TextView toggleAll = modalButton("全选 / 清空", false);
+            summary.addView(toggleAll, Ui.lp(Ui.dp(this, 104), Ui.dp(this, 46)));
+            toggleAll.setOnClickListener(v -> {
+                selection.toggleAll();
+                rows.notifyDataSetChanged();
+                sync.run();
+            });
+        }
+        card.addView(summary, heightWithTop(46, 8));
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        listLp.topMargin = Ui.dp(this, 8);
+        card.addView(list, listLp);
+        if (size == 0) list.setVisibility(View.INVISIBLE);
+
+        LinearLayout actions = Ui.row(this);
+        actions.setGravity(Gravity.END);
+        TextView cancel = modalButton("取消", false);
+        cancel.setOnClickListener(v -> hideModal());
+        actions.addView(cancel, Ui.lp(Ui.dp(this, 90), Ui.dp(this, 46)));
+        Space gap = new Space(this); actions.addView(gap, Ui.lp(Ui.dp(this, 8), 1));
+        actions.addView(confirm, Ui.lp(Ui.dp(this, 116), Ui.dp(this, 46)));
+        card.addView(actions, heightWithTop(46, 10));
+        confirm.setOnClickListener(v -> {
+            if (!confirm.isEnabled() || !card.isAttachedToWindow()) return;
+            ImportedPlaylist chosen = selection.confirmedPlaylist();
+            dismissModalNow();
+            try {
+                playlists = store.savePlaylist(chosen);
+            } catch (RuntimeException e) {
+                showGlassMessage("未能保存歌单", safeMessage(e), "返回预览",
+                        () -> showPlaylistImportPreview(result, platformImport), "关闭", null, true, false);
+                return;
+            }
+            if (platformImport) {
+                // Enrichment still follows the existing path and does not become a playback route.
+                prefetchExactVariants(chosen.songs);
+                tab = 2;
+                refreshNav();
+            }
+            renderTab();
+            showGlassMessage("歌单已导入", "《" + chosen.name + "》 · " + chosen.songs.size() + " 首",
+                    "完成", null, null, null, true, false);
+        });
+        sync.run();
+        presentFractionModal(card, .76f);
     }
 
     private String playlistImportPlatform(String raw) {
@@ -15389,7 +15574,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
             startActivityForResult(i, REQ_IMPORT_LUNAXY_PLAYLIST);
-        } catch (Exception e) { toast("无法打开文件选择器"); }
+        } catch (Exception e) {
+            showGlassMessage("无法打开文件选择器", safeMessage(e),
+                    "返回", this::showImportDialog, null, null, true, false);
+        }
     }
 
     private void writePlaylistBundle(Uri uri, ImportedPlaylist playlist) {
@@ -15413,7 +15601,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void readPlaylistBundle(Uri uri) {
         if (uri == null) return;
-        showBusy(true);
+        TextView progress = showPlaylistImportProgress("正在读取 Lunaxy 歌单文件…");
         io.submit(() -> {
             ImportedPlaylist decoded = null; String error = "";
             try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -15428,11 +15616,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
             } catch (Exception e) { error = compactError(e); }
             ImportedPlaylist result = decoded; String finalError = error;
             main.post(() -> {
-                showBusy(false);
-                if (result == null) { toast("导入失败：" + (finalError.isEmpty() ? "无法识别歌单文件" : finalError)); return; }
-                playlists = store.savePlaylist(result);
-                renderTab();
-                toast("已导入《" + result.name + "》 · " + result.songs.size() + " 首");
+                if (!finishPlaylistImportRead(progress)) return;
+                if (result == null) {
+                    showGlassMessage("歌单文件导入失败", finalError.isEmpty() ? "无法识别歌单文件" : finalError,
+                            "重新选择", this::openLunaxyPlaylistFile, "关闭", null, true, false);
+                    return;
+                }
+                showPlaylistImportPreview(result, false);
             });
         });
     }

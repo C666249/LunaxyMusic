@@ -90,6 +90,16 @@ public final class LabLiquidGlassDrawable extends Drawable {
         return v;
     }
 
+    /** The fixed light-mist panel material shared with Check for Updates. */
+    public static Drawable lightMistPanel(View owner, StarfieldView stars, View radioWall,
+                                          LabBackdropFrame page, LabBackdropFrame player, View dim) {
+        if (Build.VERSION.SDK_INT < 33)
+            return Ui.transientGlass(24f, owner.getContext());
+        if (Ui.isReducedTransparency())
+            return Ui.functionalGlass(24f, owner.getContext());
+        return new LabLiquidGlassDrawable(owner, 24f, stars, radioWall, page, player, dim, presetValues(2));
+    }
+
     // Pixel coordinates in a padded local render node. The straight sides have nonzero
     // normals too, unlike the unmodified PC shader; stars refract along the entire rim.
     private static final String AGSL = """

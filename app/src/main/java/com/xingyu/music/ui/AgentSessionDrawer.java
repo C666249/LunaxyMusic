@@ -48,10 +48,12 @@ public final class AgentSessionDrawer extends FrameLayout {
     private boolean busy;
     private List<AgentConversationStore.Conversation> conversations = new ArrayList<>();
 
-    private final java.util.function.Consumer<View> surface;
-    public AgentSessionDrawer(Context c, java.util.function.Consumer<View> surface) {
+    interface PanelMaterial { void apply(View panel, View dim); }
+    private final PanelMaterial panelMaterial;
+
+    AgentSessionDrawer(Context c, PanelMaterial panelMaterial) {
         super(c);
-        this.surface=surface;
+        this.panelMaterial = panelMaterial;
         setClickable(false);
         setVisibility(GONE);
 
@@ -62,18 +64,17 @@ public final class AgentSessionDrawer extends FrameLayout {
         addView(scrim, new FrameLayout.LayoutParams(-1, -1));
 
         drawer = new FrameLayout(c);
-        surface.accept(drawer);
+        panelMaterial.apply(drawer, scrim);
         drawer.setElevation(dp(24));
         drawer.setClipToOutline(true);
         addView(drawer, new FrameLayout.LayoutParams(dp(328), -1, Gravity.LEFT));
-        drawer.addView(new AgentDrawerAuroraView(c), new FrameLayout.LayoutParams(-1, -1));
 
         LinearLayout full = new LinearLayout(c);
         full.setOrientation(LinearLayout.VERTICAL);
         full.setPadding(dp(22), dp(22), dp(18), dp(16));
         drawer.addView(full, new FrameLayout.LayoutParams(-1, -1));
 
-        TextView overline = text("LUNAXY   /   LIBRARY", 10.2f, Color.rgb(173, 205, 235), true);
+        TextView overline = text("LUNAXY   /   LIBRARY", 10.2f, Ui.TEXT_2, true);
         overline.setLetterSpacing(.23f);
         full.addView(overline, rowHeight(24));
 
@@ -81,15 +82,15 @@ public final class AgentSessionDrawer extends FrameLayout {
         searchSurface.setGravity(Gravity.CENTER_VERTICAL);
         searchSurface.setOrientation(LinearLayout.HORIZONTAL);
         searchSurface.setPadding(0, 0, 0, 0);
-        searchSurface.setBackground(fogSurface(false));
-        IconView glass = new IconView(c, IconView.Type.SEARCH, Color.rgb(166, 186, 210));
+        searchSurface.setBackground(Ui.contentSurface(16f, c));
+        IconView glass = new IconView(c, IconView.Type.SEARCH, Ui.DIM);
         LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(23), dp(23));
         iconParams.leftMargin = dp(13);
         searchSurface.addView(glass, iconParams);
         search = new EditText(c);
         search.setSingleLine(true);
-        search.setTextColor(Color.WHITE);
-        search.setHintTextColor(Color.rgb(136, 154, 176));
+        search.setTextColor(Ui.TEXT);
+        search.setHintTextColor(Ui.DIM);
         search.setTextSize(13.2f);
         search.setHint("搜索历史对话");
         search.setPadding(dp(7), 0, dp(11), 0);
@@ -121,7 +122,7 @@ public final class AgentSessionDrawer extends FrameLayout {
         scroller.addView(list, new ScrollView.LayoutParams(-1, -2));
         full.addView(scroller, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        footer = text("", 10.5f, Color.rgb(153, 167, 186), false);
+        footer = text("", 10.5f, Ui.TEXT_2, false);
         footer.setGravity(Gravity.CENTER_VERTICAL);
 
         plusFab = text("＋", 22f, Color.WHITE, true);
@@ -293,17 +294,17 @@ public final class AgentSessionDrawer extends FrameLayout {
             Ui.applyRipple(row, Color.argb(24, 164, 220, 255));
 
             View marker = new View(getContext());
-            marker.setBackground(Ui.round(selected ? Color.rgb(156, 222, 255) : Color.argb(0, 0, 0, 0), 2.5f, getContext()));
+            marker.setBackground(Ui.round(selected ? Ui.CYAN : Color.TRANSPARENT, 2.5f, getContext()));
             LinearLayout.LayoutParams markerParams = new LinearLayout.LayoutParams(dp(3), dp(18));
             markerParams.rightMargin = dp(10);
             row.addView(marker, markerParams);
 
-            TextView name = text(titleText, 14.0f, selected ? Color.WHITE : Color.rgb(217, 225, 239), true);
+            TextView name = text(titleText, 14.0f, selected ? Ui.TEXT : Ui.TEXT_2, true);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(name, new LinearLayout.LayoutParams(0, dp(28), 1f));
 
-            TextView option = text("⋯", 21f, Color.rgb(157, 173, 190), true);
+            TextView option = text("⋯", 21f, Ui.TEXT_2, true);
             option.setGravity(Gravity.CENTER);
             option.setContentDescription("会话操作");
             row.addView(option, new LinearLayout.LayoutParams(dp(34), dp(28)));
@@ -328,7 +329,7 @@ public final class AgentSessionDrawer extends FrameLayout {
             displayed++;
         }
         if (displayed == 0) {
-            TextView empty = text("没有匹配的对话", 12.8f, Color.rgb(199, 213, 228), true);
+            TextView empty = text("没有匹配的对话", 12.8f, Ui.TEXT_2, true);
             empty.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(34));
             lp.topMargin = dp(10);
@@ -336,18 +337,8 @@ public final class AgentSessionDrawer extends FrameLayout {
         }
     }
 
-    private GradientDrawable fogSurface(boolean stronger) {
-        GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                stronger
-                        ? new int[]{Color.argb(232, 20, 29, 50), Color.argb(220, 17, 24, 46), Color.argb(212, 49, 31, 84)}
-                        : new int[]{Color.argb(198, 17, 29, 52), Color.argb(184, 14, 24, 45), Color.argb(174, 48, 31, 82)});
-        gd.setCornerRadius(dp(stronger ? 22 : 16));
-        gd.setStroke(dp(1), Color.argb(stronger ? 44 : 30, 202, 223, 255));
-        return gd;
-    }
-
     private TextView actionText(String value, boolean destructive) {
-        TextView tv = text(value, 14.8f, destructive ? Color.rgb(255, 176, 176) : Color.WHITE, true);
+        TextView tv = text(value, 14.8f, destructive ? Ui.RED : Ui.TEXT, true);
         tv.setPadding(dp(18), dp(14), dp(18), dp(14));
         tv.setGravity(Gravity.CENTER_VERTICAL);
         Ui.applyRipple(tv, Color.argb(44, 196, 223, 255));
@@ -373,7 +364,7 @@ public final class AgentSessionDrawer extends FrameLayout {
         dismissOverlay();
         LinearLayout card = new LinearLayout(getContext());
         card.setOrientation(LinearLayout.VERTICAL);
-        surface.accept(card);
+        panelMaterial.apply(card, overlay.getChildAt(0));
         card.setPadding(0, dp(8), 0, dp(8));
         TextView rename = actionText("重命名", false);
         TextView delete = actionText("删除对话", true);
@@ -405,10 +396,10 @@ public final class AgentSessionDrawer extends FrameLayout {
         LinearLayout shell = new LinearLayout(getContext());
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setPadding(dp(18), dp(18), dp(18), dp(12));
-        surface.accept(shell);
-        TextView title = text("重命名对话", 18f, Color.WHITE, true);
+        panelMaterial.apply(shell, overlay.getChildAt(0));
+        TextView title = text("重命名对话", 18f, Ui.TEXT, true);
         shell.addView(title, new LinearLayout.LayoutParams(-1, -2));
-        TextView hint = text("修改名称后会立即保存到本机。", 11.2f, Color.rgb(171, 184, 207), false);
+        TextView hint = text("修改名称后会立即保存到本机。", 11.2f, Ui.TEXT_2, false);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
         hintLp.topMargin = dp(6);
         shell.addView(hint, hintLp);
@@ -417,11 +408,11 @@ public final class AgentSessionDrawer extends FrameLayout {
         field.setSingleLine(true);
         field.setText(c.title == null || c.title.trim().isEmpty() ? "新对话" : c.title.trim());
         field.setSelection(field.length());
-        field.setTextColor(Color.WHITE);
-        field.setHintTextColor(Color.rgb(137, 154, 177));
+        field.setTextColor(Ui.TEXT);
+        field.setHintTextColor(Ui.DIM);
         field.setTextSize(14.5f);
         field.setPadding(dp(14), dp(12), dp(14), dp(12));
-        field.setBackground(fogSurface(false));
+        field.setBackground(Ui.contentSurface(16f, getContext()));
         LinearLayout.LayoutParams fieldLp = new LinearLayout.LayoutParams(-1, -2);
         fieldLp.topMargin = dp(14);
         shell.addView(field, fieldLp);
@@ -435,12 +426,12 @@ public final class AgentSessionDrawer extends FrameLayout {
         LinearLayout buttons = new LinearLayout(getContext());
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
-        TextView cancel = text("取消", 15f, Color.rgb(188, 169, 247), true);
+        TextView cancel = text("取消", 15f, Ui.TEXT_2, true);
         cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(dp(12), dp(13), dp(12), dp(13));
         Ui.applyRipple(cancel, Color.argb(44, 196, 223, 255));
         cancel.setOnClickListener(v -> dismissOverlay());
-        TextView save = text("保存", 15f, Color.rgb(200, 184, 255), true);
+        TextView save = text("保存", 15f, Ui.CYAN, true);
         save.setGravity(Gravity.CENTER);
         save.setPadding(dp(12), dp(13), dp(12), dp(13));
         Ui.applyRipple(save, Color.argb(44, 196, 223, 255));
@@ -465,10 +456,10 @@ public final class AgentSessionDrawer extends FrameLayout {
         LinearLayout shell = new LinearLayout(getContext());
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setPadding(dp(18), dp(18), dp(18), dp(12));
-        surface.accept(shell);
-        TextView title = text("删除这段对话？", 18f, Color.WHITE, true);
+        panelMaterial.apply(shell, overlay.getChildAt(0));
+        TextView title = text("删除这段对话？", 18f, Ui.TEXT, true);
         shell.addView(title, new LinearLayout.LayoutParams(-1, -2));
-        TextView note = text("聊天内容只会从这台设备移除，其他会话不受影响。", 11.2f, Color.rgb(171, 184, 207), false);
+        TextView note = text("聊天内容只会从这台设备移除，其他会话不受影响。", 11.2f, Ui.TEXT_2, false);
         LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(-1, -2);
         noteLp.topMargin = dp(8);
         shell.addView(note, noteLp);
@@ -480,7 +471,7 @@ public final class AgentSessionDrawer extends FrameLayout {
         LinearLayout buttons = new LinearLayout(getContext());
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
-        TextView cancel = text("取消", 15f, Color.rgb(188, 169, 247), true);
+        TextView cancel = text("取消", 15f, Ui.TEXT_2, true);
         cancel.setGravity(Gravity.CENTER);
         cancel.setPadding(dp(12), dp(13), dp(12), dp(13));
         Ui.applyRipple(cancel, Color.argb(44, 196, 223, 255));

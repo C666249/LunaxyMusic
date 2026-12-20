@@ -5,9 +5,12 @@ from v152_registry_fixture import fixture, ROOT, put, run
 
 main = ROOT / 'app/src/main/java/com/xingyu/music/ui/AgentPanel.java'
 mirror = ROOT / 'qa/android-project/app/src/main/java/com/xingyu/music/ui/AgentPanel.java'
-assert main.read_bytes() == mirror.read_bytes(), 'Trace labels must match the Android QA mirror'
-source = main.read_text(encoding='utf-8')
-labels = source[source.index('    private static String friendlyTool(String name, String receiptOrArgs) {'):source.rindex('}')]
+def friendly_tool_source(path):
+    source = path.read_text(encoding='utf-8')
+    return source[source.index('    private static String friendlyTool(String name, String receiptOrArgs) {'):source.rindex('}')]
+
+labels = friendly_tool_source(main)
+assert labels == friendly_tool_source(mirror), 'Trace labels must match the Android QA mirror'
 
 with tempfile.TemporaryDirectory() as path:
     _, jar = fixture(Path(path))

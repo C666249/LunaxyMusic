@@ -72,7 +72,7 @@ public final class AgentTraceCard extends LinearLayout {
         detailWrap = Ui.column(context);
         detailWrap.setClipChildren(true);
         detailWrap.setPadding(Ui.dp(context, 12), Ui.dp(context, 9), Ui.dp(context, 12), Ui.dp(context, 10));
-        detailWrap.setBackground(Ui.contentSurface(18, context));
+        detailWrap.setBackground(Ui.functionalGlass(24f, context));
 
         detailRowsHost = Ui.column(context);
         detailWrap.addView(detailRowsHost, Ui.lp(-1, -2));

@@ -33,7 +33,7 @@ final class AgentReceiptPanel extends LinearLayout {
         this.receipt = receipt;
         setOrientation(VERTICAL);
         setPadding(Ui.dp(c, 12), 0, Ui.dp(c, 12), Ui.dp(c, 10));
-        setBackground(Ui.tintedGlass(Ui.CYAN, 16, c));
+        setBackground(Ui.functionalGlass(24f, c));
 
         heading = Ui.row(c);
         heading.setGravity(Gravity.CENTER_VERTICAL);

@@ -3,7 +3,6 @@ package com.xingyu.music.ui;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Rect;
-import android.os.Build;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -38,7 +37,7 @@ final class AgentFeedbackCard extends LinearLayout {
         super(c);this.offer=offer;this.store=store;
         int inset=Ui.dp(c,12);
         setOrientation(VERTICAL);setPadding(inset,0,inset,Ui.dp(c,8));
-
+        setBackground(Ui.functionalGlass(24f,c));
         LinearLayout header=Ui.row(c);
         header.addView(new IconView(c,IconView.Type.TUNE,Ui.PURPLE),Ui.lp(Ui.dp(c,18),Ui.dp(c,18)));
         header.addView(Ui.text(c,offer.filtered()?"  已按偏好筛选":"  调整推荐",13,Ui.TEXT,true),slot());
@@ -137,9 +136,7 @@ final class AgentFeedbackCard extends LinearLayout {
             int inset=Ui.dp(c,14);
             setPadding(inset,inset,inset,bottom+inset);
             box=Ui.column(c);box.setClickable(true);box.setPadding(inset,Ui.dp(c,4),inset,inset);
-            box.setBackground(Build.VERSION.SDK_INT>=33&&!Ui.isReducedTransparency()
-                    ?new LabLiquidGlassDrawable(box,24f,stars,null,transcript,null,null,LabLiquidGlassDrawable.presetValues(2))
-                    :Ui.transientGlass(24,c));
+            box.setBackground(LabLiquidGlassDrawable.lightMistPanel(box, stars, null, transcript, null, this));
             LinearLayout head=Ui.row(c);
             head.addView(Ui.text(c,"推荐偏好",16,Ui.TEXT,true),slot());
             TextView done=action(c,"完成",Ui.CYAN);done.setOnClickListener(v->close());

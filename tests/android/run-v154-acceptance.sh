@@ -50,6 +50,22 @@ XML
     "$bt/zipalign" -f 4 "$dir/raw.apk" "$dir/aligned.apk"
     "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$dir/test.apk" "$dir/aligned.apk"
 }
+if [[ "${LUNAXY_MIST_IMPORT:-0}" == 1 ]]; then
+    pkg=com.xingyu.music.mistimportqa
+    class=com.xingyu.music.qa.PlaylistImportMistInstrumentation
+    build_runner "$pkg" "$class" "$root/tests/android/PlaylistImportMistInstrumentation.java"
+    "${adb[@]}" install --no-incremental -t "$debug"
+    "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
+    "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+    timeout 150 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$pkg/$class" 2>&1 | tee "$out/mist-import.log"
+    grep -F 'mist_import=SHARED_UPDATER_PRESET_AND_REAL_FILE_PREVIEW_CANCEL_FAILURE_SELECTION_PERSISTENCE' "$out/mist-import.log"
+    grep -F 'INSTRUMENTATION_CODE: -1' "$out/mist-import.log"
+    for shot in mist-import-preview.png mist-import-outcome.png; do
+        "${adb[@]}" exec-out run-as com.xingyu.music cat "files/$shot" > "$out/$shot"
+        test -s "$out/$shot"
+    done
+    exit 0
+fi
 if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
     pkg=com.xingyu.music.miniresolverqa
     class=com.xingyu.music.qa.MiniResolverStatusInstrumentation

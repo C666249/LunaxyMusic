@@ -143,11 +143,7 @@ public final class AgentPanel extends FrameLayout {
             clearChoice();send.send(indices,label);
         });
         choicePanel=handle[0];subtitle.setText("等待选择 · 请点选下方选项");
-        // The same locally-owned 24dp/preset-2 optical layer as presentLabUpdatePanel;
-        // sample this screen's stars and sibling transcript only, never controls or the lens itself.
-        if(android.os.Build.VERSION.SDK_INT>=33)choicePanel.setBackground(new LabLiquidGlassDrawable(choicePanel,24f,
-                agentStars,null,transcript,null,null,LabLiquidGlassDrawable.presetValues(2)));
-        else choicePanel.setBackground(Ui.transientGlass(24f,getContext()));
+        applyMistGlass(choicePanel, null);
         bottomDock.addView(choicePanel,0,Ui.lp(-1,-2));
         choicePanel.enter(continuity);
         choicePanel.announceForAccessibility(form.title);
@@ -345,7 +341,7 @@ public final class AgentPanel extends FrameLayout {
             updateLatestJumpVisibility();
         });
 
-        conversationDrawer = new AgentSessionDrawer(context,v->frost(v,true));
+        conversationDrawer = new AgentSessionDrawer(context, this::applyMistGlass);
         conversationDrawer.setCallbacks(new AgentSessionDrawer.Callbacks() {
             @Override public void onNew() { if (callbacks != null) callbacks.onNewConversation(); }
             @Override public void onSelect(String id) { if (callbacks != null) callbacks.onSelectConversation(id); }
@@ -355,6 +351,11 @@ public final class AgentPanel extends FrameLayout {
         addView(conversationDrawer, Ui.frame(-1, -1, Gravity.FILL));
 
         getViewTreeObserver().addOnGlobalLayoutListener(keyboardListener);
+    }
+
+    /** Only for surfaces outside the transcript; capturing an ancestor would recurse. */
+    public void applyMistGlass(View panel, View dim) {
+        panel.setBackground(LabLiquidGlassDrawable.lightMistPanel(panel, agentStars, null, transcript, null, dim));
     }
 
     public void setCallbacks(Callbacks callbacks) { this.callbacks = callbacks; }
@@ -826,11 +827,9 @@ public final class AgentPanel extends FrameLayout {
 
 
     private void frost(View owner, boolean overlay) {
-        // Inline cards are inside the recorded transcript. Only overlays can sample it.
-        if (android.os.Build.VERSION.SDK_INT >= 33)
-            owner.setBackground(new LabLiquidGlassDrawable(owner,24f,agentStars,null,
-                    overlay ? transcript : null,null,null,LabLiquidGlassDrawable.presetValues(2)));
-        else owner.setBackground(Ui.transientGlass(24f,getContext()));
+        // Inline cards cannot sample the transcript that contains them.
+        if (overlay) applyMistGlass(owner, null);
+        else owner.setBackground(LabLiquidGlassDrawable.lightMistPanel(owner, agentStars, null, null, null, null));
     }
 
     private void dismissMessageActions() {
@@ -854,9 +853,9 @@ public final class AgentPanel extends FrameLayout {
 
         LinearLayout menu = Ui.column(getContext());
         menu.setPadding(Ui.dp(getContext(), 7), Ui.dp(getContext(), 8), Ui.dp(getContext(), 7), Ui.dp(getContext(), 8));
-        frost(menu,true);
+        applyMistGlass(menu, dim);
         menu.setElevation(Ui.dp(getContext(), 16));
-        TextView caption = Ui.text(getContext(), "消息操作", 10.8f, Color.rgb(161, 185, 220), true);
+        TextView caption = Ui.text(getContext(), "消息操作", 10.8f, Ui.TEXT_2, true);
         caption.setPadding(Ui.dp(getContext(), 12), Ui.dp(getContext(), 5), 0, Ui.dp(getContext(), 7));
         menu.addView(caption, Ui.lp(-1, -2));
 
@@ -923,16 +922,17 @@ public final class AgentPanel extends FrameLayout {
         LinearLayout card = Ui.column(getContext());
         // Compact, editorial permission chip. Keep the same single-use authorization callback.
         card.setPadding(Ui.dp(getContext(), 12), Ui.dp(getContext(), 10), Ui.dp(getContext(), 12), Ui.dp(getContext(), 10));
-        frost(card,true);
-        TextView headline = Ui.text(getContext(), title == null ? "需要一次确认" : title, 12.8f, Color.WHITE, true);
+        // Inline permission UI is itself part of the transcript. Sample stars only.
+        card.setBackground(LabLiquidGlassDrawable.lightMistPanel(card, agentStars, null, null, null, null));
+        TextView headline = Ui.text(getContext(), title == null ? "需要一次确认" : title, 12.8f, Ui.TEXT, true);
         card.addView(headline, Ui.lp(-1, -2));
-        TextView body = Ui.text(getContext(), description == null ? "这一步会改动本地歌单或队列。" : description, 10.5f, Color.rgb(176, 192, 217), false);
+        TextView body = Ui.text(getContext(), description == null ? "这一步会改动本地歌单或队列。" : description, 10.5f, Ui.TEXT_2, false);
         body.setLineSpacing(Ui.dp(getContext(), 1), 1f);
         LinearLayout.LayoutParams bodyLp = Ui.lp(-1, -2); bodyLp.topMargin = Ui.dp(getContext(), 3);
         card.addView(body, bodyLp);
 
         LinearLayout actions = Ui.row(getContext()); actions.setGravity(Gravity.CENTER_VERTICAL);
-        TextView cancel = Ui.text(getContext(), "取消", 11.2f, Color.rgb(173, 190, 211), true);
+        TextView cancel = Ui.text(getContext(), "取消", 11.2f, Ui.TEXT_2, true);
         cancel.setGravity(Gravity.CENTER);
         Ui.applyRipple(cancel, Color.argb(30, 154, 182, 221));
         actions.addView(cancel, new LinearLayout.LayoutParams(0, Ui.dp(getContext(), 36), 1f));
