@@ -48,8 +48,10 @@ public final class AgentSessionDrawer extends FrameLayout {
     private boolean busy;
     private List<AgentConversationStore.Conversation> conversations = new ArrayList<>();
 
-    public AgentSessionDrawer(Context c) {
+    private final java.util.function.Consumer<View> surface;
+    public AgentSessionDrawer(Context c, java.util.function.Consumer<View> surface) {
         super(c);
+        this.surface=surface;
         setClickable(false);
         setVisibility(GONE);
 
@@ -60,12 +62,7 @@ public final class AgentSessionDrawer extends FrameLayout {
         addView(scrim, new FrameLayout.LayoutParams(-1, -1));
 
         drawer = new FrameLayout(c);
-        GradientDrawable backdrop = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(20, 31, 50), Color.rgb(9, 18, 33), Color.rgb(60, 34, 91)});
-        float corner = dp(30);
-        backdrop.setCornerRadii(new float[]{0, 0, corner, corner, corner, corner, 0, 0});
-        backdrop.setStroke(dp(1), Color.argb(28, 196, 222, 255));
-        drawer.setBackground(backdrop);
+        surface.accept(drawer);
         drawer.setElevation(dp(24));
         drawer.setClipToOutline(true);
         addView(drawer, new FrameLayout.LayoutParams(dp(328), -1, Gravity.LEFT));
@@ -376,7 +373,7 @@ public final class AgentSessionDrawer extends FrameLayout {
         dismissOverlay();
         LinearLayout card = new LinearLayout(getContext());
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(fogSurface(true));
+        surface.accept(card);
         card.setPadding(0, dp(8), 0, dp(8));
         TextView rename = actionText("重命名", false);
         TextView delete = actionText("删除对话", true);
@@ -408,7 +405,7 @@ public final class AgentSessionDrawer extends FrameLayout {
         LinearLayout shell = new LinearLayout(getContext());
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setPadding(dp(18), dp(18), dp(18), dp(12));
-        shell.setBackground(fogSurface(true));
+        surface.accept(shell);
         TextView title = text("重命名对话", 18f, Color.WHITE, true);
         shell.addView(title, new LinearLayout.LayoutParams(-1, -2));
         TextView hint = text("修改名称后会立即保存到本机。", 11.2f, Color.rgb(171, 184, 207), false);
@@ -468,7 +465,7 @@ public final class AgentSessionDrawer extends FrameLayout {
         LinearLayout shell = new LinearLayout(getContext());
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setPadding(dp(18), dp(18), dp(18), dp(12));
-        shell.setBackground(fogSurface(true));
+        surface.accept(shell);
         TextView title = text("删除这段对话？", 18f, Color.WHITE, true);
         shell.addView(title, new LinearLayout.LayoutParams(-1, -2));
         TextView note = text("聊天内容只会从这台设备移除，其他会话不受影响。", 11.2f, Color.rgb(171, 184, 207), false);

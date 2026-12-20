@@ -345,7 +345,7 @@ public final class AgentPanel extends FrameLayout {
             updateLatestJumpVisibility();
         });
 
-        conversationDrawer = new AgentSessionDrawer(context);
+        conversationDrawer = new AgentSessionDrawer(context,v->frost(v,true));
         conversationDrawer.setCallbacks(new AgentSessionDrawer.Callbacks() {
             @Override public void onNew() { if (callbacks != null) callbacks.onNewConversation(); }
             @Override public void onSelect(String id) { if (callbacks != null) callbacks.onSelectConversation(id); }
@@ -553,6 +553,7 @@ public final class AgentPanel extends FrameLayout {
         activeTraceDetail.setLength(0);
         activeTraceDetail.append("• 已收到请求");
         activeTrace = new AgentTraceCard(getContext(), "处理过程", "正在理解请求", activeTraceDetail.toString(), AgentTraceCard.State.RUNNING);
+        frost(activeTrace.detailSurface(),false);
         LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
         lp.topMargin = Ui.dp(getContext(), 3);
         lp.leftMargin = Ui.dp(getContext(), 4);

@@ -35,6 +35,7 @@ public final class AgentTraceCard extends LinearLayout {
 
     private final LatticeLoaderView lattice;
     private final LinearLayout detailWrap;
+    LinearLayout detailSurface() { return detailWrap; }
     private final LinearLayout detailRowsHost;
     // Real tool events remain visible while collapsed; each can independently disclose args/results.
     private final LinearLayout timelineHost;

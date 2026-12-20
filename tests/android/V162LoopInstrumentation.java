@@ -62,6 +62,9 @@ public final class V162LoopInstrumentation extends Instrumentation {
             Context context=getTargetContext();
             context.getSharedPreferences("lunaxy_onboarding",Context.MODE_PRIVATE).edit()
                     .putBoolean("first_run_guide_v1_done",true).commit();
+            com.xingyu.music.data.PlaybackSessionStore session=new com.xingyu.music.data.PlaybackSessionStore(context);
+            if(new java.io.File(context.getCacheDir(),"qa-provider").isFile())
+                check(session.save(List.of(track("base"),track("tail")),0,500,123000,true),"paused seed");
             ActivityMonitor monitor=addMonitor(MainActivity.class.getName(),null,false);
             context.startActivity(new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             main=(MainActivity)waitForMonitorWithTimeout(monitor,60000);
@@ -79,6 +82,53 @@ public final class V162LoopInstrumentation extends Instrumentation {
             String originalId=list().id;
             JSONObject before=main.agentPlaybackState();
             check(before.getLong("sleep_timer_remaining_ms")==0L,"no previous timer");
+            java.io.File credential=new java.io.File(context.getCacheDir(),"qa-provider");
+            if(credential.isFile()){
+                String testKey;
+                try(java.io.FileInputStream input=new java.io.FileInputStream(credential)){
+                    byte[] buf=new byte[512];
+                    testKey=new String(buf,0,input.read(buf),java.nio.charset.StandardCharsets.UTF_8).trim();
+                }finally{credential.delete();}
+                AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
+                check(config.saveProvider(false,"https://apihub.agnes-ai.com/v1","agnes-3.0-flash",testKey),"official provider configured");
+                installRuntime();
+                ask(PHONE);
+                try{waitForPicker();}catch(AssertionError timeout){
+                    throw new AssertionError("Agnes failed at "+task().optJSONObject("planner")+" phase="+task().optString("phase"));
+                }
+                check("validated".equals(task().getJSONObject("planner").getString("state"))&&
+                      task().getJSONObject("playlist_plan_v1").getInt("minutes")==30&&adds==0&&timers==0,
+                      "Agnes native structured call before any write");
+                select(2);select(0);select(1);confirm();waitDone();
+                check("done".equals(task().optString("phase"))&&samePlaylist(originalId)&&timerIs(30)&&adds==1&&timers==1,
+                      "Agnes selection and timer readback");
+                Bundle proof=new Bundle();proof.putString("stream","PASS live Agnes native call, playlist order and timer\n");sendStatus(1,proof);
+                runtime.shutdown();
+                ui(()->{
+                    AgentRuntime real=new AgentRuntime(main,config,new AgentToolRegistry(main,main));
+                    Field f=MainActivity.class.getDeclaredField("agentRuntime");f.setAccessible(true);f.set(main,real);
+                    return null;
+                });
+                ask("给我 5 首 R&B");waitDone();
+                List<String> expected=new java.util.ArrayList<>();
+                Object real=read(main,"agentRuntime");
+                Object list=read(real,"displayed");
+                if(list==null)throw new AssertionError("No online recommendations: "+task().optString("phase"));
+                JSONArray rows=(JSONArray)read(list,"rows");
+                for(int i=0;i<rows.length();i++)expected.add(rows.getJSONObject(i).getString("key"));
+                check(expected.size()==5,"five online recommendations");
+                ask("把这五首加入接下来播放的歌单");waitDone();
+                List<Song> queue=main.agentQueueSnapshot();
+                check(queue.size()==7&&"done".equals(task().optString("phase")),"online count");
+                for(int i=0;i<5;i++){
+                    check(expected.get(i).equals(queue.get(i+1).key())&&expected.get(i).equals(session.load().queue.get(i+1).key()),"online order "+i);
+                }
+                check(queue.get(0).key().equals(track("base").key())&&queue.get(6).key().equals(track("tail").key())&&
+                     !main.agentPlaybackState().optBoolean("playing")&&samePlaylist(originalId),"no unintended changes");
+                result.putString("stream","PASS live Agnes native call, playlist order and timer; five online recommendations in exact live and persisted order");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if(semantic)injectProposalHttps();
             installRuntime();
             disconnected=true;

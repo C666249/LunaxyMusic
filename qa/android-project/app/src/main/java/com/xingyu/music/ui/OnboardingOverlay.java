@@ -35,6 +35,7 @@ public final class OnboardingOverlay extends FrameLayout {
     private final RectF targetRect = new RectF();
     private final RectF expandedTargetRect = new RectF();
     private final LinearLayout card;
+    public LinearLayout tipSurface() { return card; }
     private final TextView stepView;
     private final TextView titleView;
     private final TextView bodyView;

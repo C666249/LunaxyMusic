@@ -2709,6 +2709,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         TextView close = modalButton("取消训练", false);
         panel.addView(close, heightWithTop(48, 20));
         close.setOnClickListener(v -> dialog.dismiss());
+        applyPanelGlass(panel, null);
         dialog.setContentView(panel);
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -3033,7 +3034,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         final android.app.Dialog guide = new android.app.Dialog(this);
         LinearLayout glass = Ui.column(this);
         glass.setPadding(Ui.dp(this, 22), Ui.dp(this, 21), Ui.dp(this, 22), Ui.dp(this, 20));
-        glass.setBackground(Ui.transientGlass(27, this));
+        applyPanelGlass(glass, null);
         glass.setElevation(Ui.dp(this, 18));
 
         LinearLayout titleRow = Ui.row(this);
@@ -5608,6 +5609,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (target == null || appRoot == null || isFinishing()) return;
         if (onboardingOverlay == null) {
             onboardingOverlay = new OnboardingOverlay(this);
+            applyPanelGlass(onboardingOverlay.tipSurface(), null);
             appRoot.addView(onboardingOverlay, Ui.frame(-1, -1, Gravity.FILL));
         }
         final boolean last = onboardingStep == 4;
