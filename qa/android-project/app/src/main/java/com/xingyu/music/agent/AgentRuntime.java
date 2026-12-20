@@ -382,7 +382,7 @@ public final class AgentRuntime {
         if(CATALOG_QUERY.matcher(goal).matches())return AgentTask.LOOKUP;
         String q=java.text.Normalizer.normalize(goal,java.text.Normalizer.Form.NFKC)
                 .replaceAll("\\s+","").replaceFirst("^(?:请|麻烦)?(?:帮我)?","").replaceFirst("[!。]$","");
-        if(q.matches("(?:查看|看看|显示|列出|读取)?(?:当前|我的)?(?:播放队列|播放列表|待播队列)(?:里)?(?:有什么|有哪些歌)?[?]?"))return AgentTask.QUEUE;
+        if(AgentTask.upcomingQuestion(q)||q.matches("(?:查看|看看|显示|列出|读取)?(?:当前|我的)?(?:播放队列|播放列表|待播队列)(?:里)?(?:有什么|有哪些歌)?[?]?"))return AgentTask.QUEUE;
         if(q.matches("(?:查看|看看|显示|列出|读取)(?:我的|本地)?歌单|我的歌单有哪些[?]?"))return "list_playlists";
         if(AgentTask.currentQuestion(q)||q.matches("查看播放状态|(?:现在|正在)(?:在)?(?:播放|放|听)(?:的)?(?:是)?什么歌[?]?"))return "get_now_playing";
         if(q.matches("暂停(?:播放)?|继续播放|恢复播放|下一首|上一首|下一曲|上一曲"))return "playback_control";

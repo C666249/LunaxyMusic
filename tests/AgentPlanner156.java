@@ -201,6 +201,9 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
             turn(q);check(trace.equals(List.of("get_now_playing"))&&AgentModelClient.requests.isEmpty()&&"completed".equals(status),"native current "+q);
         }
         check(!AgentTask.currentQuestion("现在播放列表里都有啥歌"),"queue scope");
+        for(String q:List.of("看看后头排了啥","后面还会放什么歌？","接下来排了哪些歌","后面排着什么")){
+            turn(q);check(trace.equals(List.of("get_play_queue"))&&AgentModelClient.requests.isEmpty()&&"completed".equals(status),"queue question "+q);
+        }
         System.out.println("PASS 171 grounded semantics: cancel, invalid action/id/index, list order, favorite, now");
     }
     interface Replay{void run(AgentPlanner156 t)throws Exception;}

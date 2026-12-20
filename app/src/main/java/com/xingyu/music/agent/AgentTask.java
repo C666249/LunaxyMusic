@@ -154,6 +154,11 @@ final class AgentTask {
         for(String dep:dependencies)if(!key.equals(dep)&&required.contains(dep))deps.put(dep);
         edges.put(key,deps);
     }
+    static boolean upcomingQuestion(String text){
+        String q=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        return q.matches("(?:请|麻烦)?(?:帮我)?(?:看看|看下|看一下|查查|查一下)?(?:后头|后面|接下来|待会儿?)"
+                +"(?:还)?(?:会|要|将)?(?:排了|排着|有|播|放|播放)(?:些)?(?:啥|什么|哪些|哪几首)(?:歌|曲子)?[呢啊]?[?。!]?");
+    }
     static boolean currentQuestion(String text){
         String q=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
         return q.matches("(?:请问|请|麻烦|帮我)?(?:耳机里|音响里)?(?:这会儿?|此刻|现在|这时候|正在)"
@@ -194,7 +199,7 @@ final class AgentTask {
         if(any(text,"历史操作","最近操作","操作历史","操作记录","上次操作","最近的操作")){
             need(ACTIVITY);enable("get_recent_actions");
         }
-        if(writes.contains("queue") || any(text,"播放队列","待播队列","接下来的歌","播放列表","待播位置","队列里")
+        if(upcomingQuestion(text)||writes.contains("queue") || any(text,"播放队列","待播队列","接下来的歌","播放列表","待播位置","队列里")
                 ||writes.contains("playlist")&&text.contains("队列")){
             need(QUEUE_VIEW);enable(QUEUE);
             if(writes.contains("queue")){
