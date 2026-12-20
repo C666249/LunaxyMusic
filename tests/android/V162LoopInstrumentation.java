@@ -139,6 +139,32 @@ public final class V162LoopInstrumentation extends Instrumentation {
                 confirm();waitDone();
                 for(int i=0;i<3;i++)check(session.load().queue.get(i+1).key().equals(expected.get(i+1)),"middle rows "+i);
                 check("done".equals(task().optString("phase")),"semantic done");
+                for(String spec:List.of("刚才那组里奇数位的曲子排在这首后面|135","刚才那些从后往前排在当前这首之后|54321","刚才那组里的第四首和第二首，按我说的顺序排到队尾|42")){
+                    String[] test=spec.split("[|]");
+                    List<Song> before=main.agentQueueSnapshot();
+                    ask(test[0]);waitForPicker();
+                    for(int i=0;i<before.size();i++)check(before.get(i).key().equals(main.agentQueueSnapshot().get(i).key()),"inert "+i);
+                    ui(()->{
+                        ListView v=(ListView)find((View)read(panel,"choicePanel"),w->w instanceof ListView);
+                        check(v!=null&&v.getCount()==1&&v.performItemClick(v.getChildAt(0),0,v.getItemIdAtPosition(0)),"approve");
+                        return null;
+                    });
+                    confirm();waitDone();
+                    int start=test[0].endsWith("队尾")?7-test[1].length():1;
+                    check("done".equals(task().optString("phase"))&&main.agentQueueSnapshot().size()==7,"unique queue");
+                    for(int i=0;i<test[1].length();i++){
+                        String key=expected.get(test[1].charAt(i)-'1');
+                        check(key.equals(session.load().queue.get(start+i).key())&&key.equals(main.agentQueueSnapshot().get(start+i).key()),"exact position "+test[0]);
+                    }
+                    proof.putString("stream","PASS "+test[0]+" "+test[1]+"\n");sendStatus(1,proof);
+                }
+                for(String spec:List.of("这会儿唱的是哪一曲|读取播放状态","我攒过哪些自建的单子|查询歌单","看看后头排了啥|核对播放队列")){
+                    String[] test=spec.split("[|]");
+                    ask(test[0]);waitDone();
+                    check("done".equals(task().optString("phase"))&&task().toString().contains(test[1]),"right read "+test[0]);
+                    proof.putString("stream","PASS "+test[0]+" "+test[1]+"\n");sendStatus(1,proof);
+                }
+                check(!main.agentPlaybackState().optBoolean("playing")&&samePlaylist(originalId)&&main.agentQueueSnapshot().size()==7,"unrelated state unchanged");
                 result.putString("stream","PASS live Agnes native call, playlist order and timer; five online recommendations in exact live and persisted order; free-form subset validated after confirmation");
                 finish(Activity.RESULT_OK,result);
                 return;
@@ -200,7 +226,7 @@ public final class V162LoopInstrumentation extends Instrumentation {
         }catch(Throwable problem){
             result.putString("failure",android.util.Log.getStackTraceString(problem));
             result.putString("checks",report.toString());
-            try{result.putString("task",task().toString());}catch(Exception ignored){}
+            
             finish(Activity.RESULT_CANCELED,result);
         }
     }

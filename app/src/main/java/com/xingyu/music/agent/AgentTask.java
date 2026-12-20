@@ -154,6 +154,11 @@ final class AgentTask {
         for(String dep:dependencies)if(!key.equals(dep)&&required.contains(dep))deps.put(dep);
         edges.put(key,deps);
     }
+    static boolean currentQuestion(String text){
+        String q=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        return q.matches("(?:请问|请|麻烦|帮我)?(?:耳机里|音响里)?(?:这会儿?|此刻|现在|这时候|正在)"
+                +"(?:正?在)?(?:播放|唱|放|听|响)(?:着)?(?:的)?(?:是)?(?:什么歌|啥歌|啥|哪一?首歌?|哪一?曲|什么歌名)[呢呀啊]?[?。!]?");
+    }
     private void derive(String text)throws Exception {
         Set<String> writes=AgentEvidence.required(text);
         hasExplicitFollowUp=any(text,"上一条","刚才","那几首","这几首","上面几首","刚推荐","上面那","它们","这首","那首","上面第","上一首推荐");
@@ -221,10 +226,7 @@ final class AgentTask {
         if(writes.contains("control")){need("control");enable("playback_control","get_now_playing");}
         if(writes.contains("timer")){need("timer");enable(TIMER);}
         if(writes.contains("mode")){need("mode");enable("set_listening_mode");}
-        boolean currentQuestion=writes.isEmpty()&&!related&&!behavior&&!text.contains("《")
-                &&any(text,"这会儿","这会","此刻","现在","这时候","正在","耳机里","音响里")
-                &&any(text,"什么歌","啥歌","哪首","哪一首","哪一曲","哪曲","歌名","曲名","唱的是","放的是","听的是","响的是");
-        if((currentQuestion||any(text.replace("播放列表","").replace("播放队列",""),"在播放","在放","现在听","播放状态","播到哪","正在听","当前歌曲","当前曲目","现在放","现在播"))&&!writes.contains("play")){
+        if(((required.isEmpty()&&currentQuestion(text))||any(text.replace("播放列表","").replace("播放队列",""),"在播放","在放","现在听","播放状态","播到哪","正在听","当前歌曲","当前曲目","现在放","现在播"))&&!writes.contains("play")){
             need(CURRENT);enable("get_now_playing");
         }
         if(any(text,"联网","网上","网页","榜单","新闻","网站","链接","浏览器")){

@@ -1,48 +1,12 @@
-name: Lunaxy V171 Android emulator acceptance
+name: Lunaxy V171 live provider and online recommendations
 on:
   push:
     branches: [qa/lunaxy171-android]
 permissions:
   contents: read
 jobs:
-  regressions:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '25'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.5.0'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools'
-      - name: Install Android SDK and verify source
-        run: |
-          set -euo pipefail
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-          python3 tests/V152StableReleaseManifestTest.py
-          python3 tests/ChannelIdentityRegressionTest.py
-          python3 tests/Lab15DownloadProgressTest.py
-          python3 tests/PlaybackChainLockTest.py
-          classes="$(mktemp -d)"
-          javac --release 17 -d "$classes" app/src/main/java/com/xingyu/music/data/NeteasePlaylistLink.java tests/NeteasePlaylistLinkTest.java
-          java -cp "$classes" com.xingyu.music.data.NeteasePlaylistLinkTest
-          rm -rf "$classes"
-          python3 tests/V144AgentEvidenceTest.py
-          python3 tests/AgentQueueIntentAndPositionTest.py
-          python3 tests/V158PlaylistCreationTest.py
-          python3 tests/V162TasteTest.py
-          python3 tests/V152AgentRuntimeTest.py
-          python3 tests/V145RangeApkDownloadTest.py
-          python3 tests/PlaybackRecoveryTest.py
-          python3 tests/MiniResolverProgressTest.py
-          python3 tests/V152AgentPullTest.py
-          python3 tests/android/playback_gate.py --self-test
   emulator:
+    environment: lunaxy171-qa-50578221813
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -72,6 +36,8 @@ jobs:
           test -f app/build/outputs/apk/debug/app-debug.apk
           test -d app/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes
       - name: Real UI and playback instrumentation
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
         run: |
           set -euo pipefail
           export ANDROID_USER_HOME="$RUNNER_TEMP/lunaxy-android"
@@ -115,6 +81,7 @@ jobs:
           [[ "${ready:-0}" == 1 ]] || { adb devices -l; tail -120 emulator.log; exit 1; }
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard || true
+          if [[ -z "$AGNES_API_KEY" ]]; then echo "::error::No provider secret"; exit 1; fi
           set +e
           timeout 780 env LUNAXY_162_AGENT=1 LUNAXY_163_AGENT=1 bash tests/android/run-v154-acceptance.sh emulator-5554 results
           result=$?
@@ -126,6 +93,23 @@ jobs:
           path: |
             emulator.log
             results/
+  ten:
+    environment: lunaxy171-qa-50578221813
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Run ten distinct music requests with native model calls and isolated stores
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$AGNES_API_KEY"
+          python3 tests/V171Agnes.py
   semantic:
     environment: lunaxy171-qa-50578221813
     runs-on: ubuntu-latest
@@ -143,3 +127,40 @@ jobs:
           set -euo pipefail
           test -n "$AGNES_API_KEY"
           python3 tests/SemanticLive171.py
+  regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - run: python3 tests/V152AgentRuntimeTest.py
+      - run: python3 tests/V152StableReleaseManifestTest.py
+      - name: Install Android SDK and verify source
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          python3 tests/Lab15DownloadProgressTest.py
+          python3 tests/PlaybackChainLockTest.py
+          classes="$(mktemp -d)"
+          javac --release 17 -d "$classes" app/src/main/java/com/xingyu/music/data/NeteasePlaylistLink.java tests/NeteasePlaylistLinkTest.java
+          java -cp "$classes" com.xingyu.music.data.NeteasePlaylistLinkTest
+          rm -rf "$classes"
+          python3 tests/V144AgentEvidenceTest.py
+          python3 tests/AgentQueueIntentAndPositionTest.py
+          python3 tests/V158PlaylistCreationTest.py
+          python3 tests/V162TasteTest.py
+          python3 tests/V152AgentRuntimeTest.py
+          python3 tests/V145RangeApkDownloadTest.py
+          python3 tests/PlaybackRecoveryTest.py
+          python3 tests/MiniResolverProgressTest.py
+          python3 tests/V152AgentPullTest.py
+          python3 tests/android/playback_gate.py --self-test

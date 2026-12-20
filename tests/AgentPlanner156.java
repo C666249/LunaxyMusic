@@ -192,6 +192,10 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         pick(0);check(env.favorites.size()==1&&titles.substring(3,4).equals(ids(env.favorites)),"wrong favorite");
         turn("耳机里这会儿响的是啥",call(name,new JSONObject().put("action","now")));
         check("completed".equals(status)&&trace.equals(List.of("get_now_playing")),"semantic read");
+        for(String q:List.of("此刻放的是啥歌","这会儿唱的是哪一曲","现在听的是哪首歌","音响里现在响的是什么歌？")){
+            turn(q);check(trace.equals(List.of("get_now_playing"))&&AgentModelClient.requests.isEmpty()&&"completed".equals(status),"native current "+q);
+        }
+        check(!AgentTask.currentQuestion("现在播放列表里都有啥歌"),"queue scope");
         System.out.println("PASS 171 grounded semantics: cancel, invalid action/id/index, list order, favorite, now");
     }
     interface Replay{void run(AgentPlanner156 t)throws Exception;}
