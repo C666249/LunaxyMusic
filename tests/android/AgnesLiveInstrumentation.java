@@ -162,8 +162,20 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
         catch (AssertionError | Exception problem) {
             checksFailed++;
             failures.append(label).append('=').append(problem.getClass().getSimpleName());
-            try { failures.append('/').append(task().optString("phase")); }
-            catch (Exception ignored) {}
+            try {
+                JSONObject current=task();
+                failures.append('/').append(current.optString("phase"));
+                String route=current.optString("semantic_route");
+                if (route.matches("[a-z_]{1,26}")) failures.append("/route=").append(route);
+                var receipts=current.optJSONArray("receipts");
+                if(receipts!=null)for(int i=0;i<receipts.length()&&i<8;i++){
+                    JSONObject item=receipts.optJSONObject(i);
+                    if(item==null)continue;
+                    String name=item.optString("name"),state=item.optString("state");
+                    if(name.matches("[a-z_]{1,48}")&&state.matches("[a-z_]{1,20}"))
+                        failures.append('/').append(name).append(':').append(state);
+                }
+            } catch (Exception ignored) {}
             failures.append("; ");
         }
     }
