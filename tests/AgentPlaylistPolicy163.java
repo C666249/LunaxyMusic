@@ -114,6 +114,15 @@ final class AgentPlaylistPolicy163 {
                 "我从爵士选两首放进歌单《夜晚 R&B》，30分钟后暂停，再帮我点赞")){
             reset();t.turn(bad);stopped(t,0,"unsupported or inverted role "+bad);
         }
+        for(String verb:List.of("圈","勾","选定","挑出")){
+            String request="摇滚来一批吧；我要从里面"+verb+"三首，塞进歌单「夜晚 R&B」。过二十分钟暂停。";
+            reset();reply("plan",new JSONObject().put("selection","我选3首").put("minutes",20));t.turn(request);
+            JSONArray options=bodies.get(0).getJSONArray("tools").getJSONObject(0).getJSONObject("function")
+                    .getJSONObject("parameters").getJSONObject("properties").getJSONObject("selection").getJSONArray("enum");
+            t.check(options.length()==1&&"我选3首".equals(options.getString(0))
+                    &&t.form!=null&&t.form.expectedCount==3&&t.form.labels.size()==5,"pick quota became pool "+verb);
+            t.choose((int[])null);zero(t,"misread pick changed state");
+        }
         String read="歌单《夜晚 R&B》有没有好听的爵士，介绍几首里面收录的歌曲";
         t.check(AgentPlaylistPlanner.inspect(new AgentTask(read))==null,"read-only playlist lookup hijacked");
         for(boolean cancel:List.of(true,false)){
