@@ -158,6 +158,15 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         check(AgentModelClient.requests.size()==2&&trace.isEmpty()&&!"completed".equals(status)&&env.writes==3,"no progress budget");
         System.out.println("PASS 156 deterministic missing-step recovery, provider timeout before mutation, remaining timer only, bounded unbound requests");
     }
+    String visible()throws Exception{
+        var field=AgentRuntime.class.getDeclaredField("displayed");field.setAccessible(true);
+        var rows=((AgentSelection.Display)field.get(rt)).rows;
+        String result="";
+        for(int i=0;i<rows.length();i++)result+=rows.getJSONObject(i).getString("title");
+        check(result.length()==5,"expected five fixture titles: "+result);
+        return result;
+    }
+    static String ids(List<Song> songs){return String.join("",songs.stream().map(s->s.sourceId).toList());}
     void semantic()throws Exception{
         String goal="刚刚那一组掐头去尾，等这首结束就按原顺序听剩下的";
         String name="propose_music_intent";
@@ -174,13 +183,13 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
             turn("给我5首R&B");turn(goal,call(name,wrong));
             check(choice==null&&env.writes==0&&env.playlistWrites==0,"escaped invalid scope");
         }
-        turn("给我5首R&B");turn(goal,call(name,proposal));pick(0);
-        check(env.writes==1&&env.queue.get(1).sourceId.equals("Y")&&env.queue.get(3).sourceId.equals("W")
-                &&"completed".equals(status),"proposal exact order");
-        turn("给我5首R&B");turn("给倒数第二首点个红心",call(name,new JSONObject().put("action","favorite")
+        turn("给我5首R&B");String titles=visible();turn(goal,call(name,proposal));pick(0);
+        check(env.writes==1&&ids(env.queue).equals("A"+titles.substring(1,4)+"BCDE")
+                &&"completed".equals(status),"proposal exact order "+titles+" got "+ids(env.queue));
+        turn("给我5首R&B");titles=visible();turn("给倒数第二首点个红心",call(name,new JSONObject().put("action","favorite")
                 .put("positions",new JSONArray("[4]"))));
         check(choice!=null&&env.favoriteWrites==0,"reverse ordinal became forward write");
-        pick(0);check(env.favorites.size()==1&&"W".equals(env.favorites.get(0).sourceId),"wrong favorite");
+        pick(0);check(env.favorites.size()==1&&titles.substring(3,4).equals(ids(env.favorites)),"wrong favorite");
         turn("耳机里这会儿响的是啥",call(name,new JSONObject().put("action","now")));
         check("completed".equals(status)&&trace.equals(List.of("get_now_playing")),"semantic read");
         System.out.println("PASS 171 grounded semantics: cancel, invalid action/id/index, list order, favorite, now");
