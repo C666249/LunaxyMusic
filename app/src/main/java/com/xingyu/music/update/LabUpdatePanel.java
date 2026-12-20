@@ -37,6 +37,22 @@ final class LabUpdatePanel {
         card.addView(message, text);
     }
 
+    void addReleaseNotes(String notes) {
+        TextView label=Ui.text(host,"本次更新",14f,Ui.TEXT,true);
+        LinearLayout.LayoutParams top=Ui.lp(-1,-2);
+        top.topMargin=Ui.dp(host,16);
+        card.addView(label,top);
+        TextView body=Ui.text(host,notes,14f,Ui.TEXT_2,false);
+        body.setLineSpacing(Ui.dp(host,4),1f);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(host);
+        scroll.addView(body,new android.widget.ScrollView.LayoutParams(-1,-2));
+        // Shrink the scrollable area first, keeping both actions reachable.
+        LinearLayout.LayoutParams region=Ui.lp(-1,-2);
+        region.weight=1f;
+        region.topMargin=Ui.dp(host,6);
+        card.addView(scroll,region);
+    }
+
     void addProgress(boolean indeterminate) {
         progress = new ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(indeterminate);

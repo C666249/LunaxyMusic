@@ -150,6 +150,10 @@ public final class V162QueueInstrumentation extends Instrumentation {
             check("done".equals(task().optString("phase")),"queue read");
             ask("现在播放的是什么歌");done();
             check("done".equals(task().optString("phase")),"current song read");
+            for(String prompt:List.of("现在听的是哪首歌","这会儿唱的是哪一曲","此刻放的是啥歌","耳机里这会儿响的是啥")){
+                ask(prompt);done();
+                check("done".equals(task().optString("phase"))&&main.agentQueueSnapshot().size()>0,"paraphrase "+prompt);
+            }
             ask("查看我的歌单");done();
             check("done".equals(task().optString("phase"))&&main.agentPlaylists().isEmpty(),"playlist read, no creation");
             ask("设置十五分钟后暂停");done();

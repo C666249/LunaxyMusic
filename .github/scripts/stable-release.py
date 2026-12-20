@@ -46,4 +46,14 @@ manifest = dict(
     certificateSha256=pin, sha256=digest, sizeBytes=size,
     apkUrl=f"https://github.com/{repo}/releases/download/{slug}-stable-{code}/{apk.name}",
 )
+# Only the public, user-facing section belongs in the update sheet.
+if slug == "lunaxy":
+    notes = Path(f"RELEASE_NOTES_V{name.split('-')[0]}.md")
+    if notes.is_file():
+        body = notes.read_text(encoding="utf-8")
+        section = re.search(r"^## 本次更新[ \t]*\n(.*?)(?=^#{1,2} |\Z)", body, re.M | re.S)
+        if section:
+            lines = [line[2:].strip() for line in section[1].splitlines() if line.startswith("- ") and line[2:].strip()]
+            if lines:
+                manifest["releaseNotes"] = "\n".join("• " + line for line in lines[:8])[:1000]
 (out / "stable-update.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
