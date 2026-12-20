@@ -168,6 +168,12 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
     }
     static String ids(List<Song> songs){return String.join("",songs.stream().map(s->s.sourceId).toList());}
     void semantic()throws Exception{
+        for(String item:List.of("刚才的奇数位|[1,3,5]","那组里偶数位|[2,4,6]","刚刚那组从后往前|[6,5,4,3,2,1]",
+                "刚才第一首和第三首|[1,3]","倒数第二首|[5]","掐头去尾|[2,3,4,5]","第四首和第二首|[4,2]",
+                "第一个和最后一个|[1,6]","倒数第八首|[]","第2首和第二首|[]")){
+            String[] spec=item.split("[|]");
+            check(spec[1].equals(String.valueOf(AgentSemanticPlan.coordinates(spec[0],6))),"local coordinates "+item);
+        }
         String goal="刚刚那一组掐头去尾，等这首结束就按原顺序听剩下的";
         String name="propose_music_intent";
         check(((JSONObject)AgentSemanticPlan.toolChoice("https://apihub.agnes-ai.com/v1",name))
@@ -188,11 +194,14 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
             turn("给我5首R&B");turn(goal,call(name,wrong));
             check(choice==null&&env.writes==0&&env.playlistWrites==0,"escaped invalid scope");
         }
-        turn("给我5首R&B");String titles=visible();turn(goal,call(name,proposal));pick(0);
+        turn("给我5首R&B");String titles=visible();
+        turn(goal,call(name,new JSONObject().put("action","queue_end").put("positions",new JSONArray("[1,2,3]"))));
+        check(choice!=null&&choice.title.contains("接下来播放")&&env.writes==0,"native order beats plausible wrong plan");
+        pick(0);
         check(env.writes>0&&Collections.frequency(trace,"add_to_queue")==1&&ids(env.queue).equals("A"+titles.substring(1,4)+"BCDE")
                 &&"completed".equals(status),"proposal exact order "+titles+" got "+ids(env.queue));
         turn("给我5首R&B");titles=visible();turn("给倒数第二首点个红心",call(name,new JSONObject().put("action","favorite")
-                .put("positions",new JSONArray("[4]"))));
+                .put("positions",new JSONArray("[2]"))));
         check(choice!=null&&env.favoriteWrites==0,"reverse ordinal became forward write");
         pick(0);check(env.favorites.size()==1&&titles.substring(3,4).equals(ids(env.favorites)),"wrong favorite");
         turn("耳机里这会儿响的是啥",call(name,new JSONObject().put("action","now")));

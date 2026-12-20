@@ -693,7 +693,7 @@ public final class AgentRuntime {
                 if(task.hasWrites()&&(task.complete()||f.summarize)){end(task,listener,nativeAnswer(task));return;}
                 JSONArray defs=f.semantic==null?task.definitions(tools.openAiDefinitions()):f.semantic.definitions();
                 f.turn.put(0,new JSONObject().put("role","system").put("content",
-                        f.semantic!=null?f.semantic.instruction():task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
+                        f.semantic!=null?f.semantic.instruction(task.goal):task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
                 // Freeze the capability snapshot *before* sending. A prior read in
                 // this same response cannot retroactively advertise a write tool.
                 f.offer(f.summarize?new JSONArray():defs);

@@ -137,7 +137,12 @@ public final class V162LoopInstrumentation extends Instrumentation {
                     return null;
                 });
                 confirm();waitDone();
-                for(int i=0;i<3;i++)check(session.load().queue.get(i+1).key().equals(expected.get(i+1)),"middle rows "+i);
+                check("done".equals(task().optString("phase")),"subset completed "+task().optString("phase"));
+                for(int i=0;i<3;i++){
+                    int onDisk=expected.indexOf(session.load().queue.get(i+1).key());
+                    int inPlayer=expected.indexOf(main.agentQueueSnapshot().get(i+1).key());
+                    check(onDisk==i+1&&inPlayer==i+1,"middle row expected="+(i+2)+" disk="+(onDisk+1)+" player="+(inPlayer+1));
+                }
                 check("done".equals(task().optString("phase")),"semantic done");
                 for(String spec:List.of("刚才那组里奇数位的曲子排在这首后面|135","刚才那些从后往前排在当前这首之后|54321","刚才那组里的第四首和第二首，按我说的顺序排到队尾|42")){
                     String[] test=spec.split("[|]");
