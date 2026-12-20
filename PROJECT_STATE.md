@@ -1,3 +1,8 @@
+# Lunaxy Stable V170 · 网易云歌单短链接兼容
+
+- [V170 发布说明](RELEASE_NOTES_V170.md) · 170-stable（1702），基于 V169 Stable `8dd2578d6560f8ca0a6c10637f4006bb7280a913`。
+- 官方短链接先展开为真实歌单 ID，再沿用旧导入链；长链接不新增网络请求。保持所有播放锁、原包名、固定签名、Stable 更新渠道及用户数据。
+
 # Lunaxy Stable V169 · 播放器共享转场
 
 - [V169 发布说明](RELEASE_NOTES_V169.md) · 169-stable（1692）。Mini ↔ 详情在原有封面和胶囊之外，共享歌名、歌手和播放／暂停键。

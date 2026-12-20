@@ -101,6 +101,7 @@ import com.xingyu.music.data.LyricMatchStore;
 import com.xingyu.music.data.LyricMatcher;
 import com.xingyu.music.data.LyricParser;
 import com.xingyu.music.data.NeteaseApi;
+import com.xingyu.music.data.NeteasePlaylistLink;
 import com.xingyu.music.data.KuwoMusicApi;
 import com.xingyu.music.data.KuwoPlaylistImportApi;
 import com.xingyu.music.data.KugouMusicApi;
@@ -11730,10 +11731,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
     }
 
-    private String neteasePlaylistId(String text) {
-        if (text.matches("\\d{5,}")) return text;
-        Matcher m = Pattern.compile("(?:id=|playlist/)(\\d{5,})").matcher(text);
-        return m.find() ? m.group(1) : null;
+    private String neteasePlaylistId(String text) throws Exception {
+        return NeteasePlaylistLink.resolve(text);
     }
 
     private View favoritesPage() {

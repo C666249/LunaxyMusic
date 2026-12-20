@@ -42,6 +42,10 @@ jobs:
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
           python3 tests/Lab15DownloadProgressTest.py
           python3 tests/PlaybackChainLockTest.py
+          classes="$(mktemp -d)"
+          javac --release 17 -d "$classes" app/src/main/java/com/xingyu/music/data/NeteasePlaylistLink.java tests/NeteasePlaylistLinkTest.java
+          java -cp "$classes" com.xingyu.music.data.NeteasePlaylistLinkTest
+          rm -rf "$classes"
           python3 tests/V144AgentEvidenceTest.py
           python3 tests/AgentQueueIntentAndPositionTest.py
           python3 tests/V158PlaylistCreationTest.py
