@@ -69,7 +69,7 @@ public final class V162QueueInstrumentation extends Instrumentation {
             AgentEnvironment env=(AgentEnvironment)Proxy.newProxyInstance(AgentEnvironment.class.getClassLoader(),
                     new Class<?>[]{AgentEnvironment.class},(object,method,args)->{
                 if(method.getName().equals("agentRecommendations"))
-                    return List.of(song("x","星夜","甲"),song("y","晚风","乙"),song("z","蓝调","丙"));
+                    return List.of(song("x","星夜","甲"),song("y","晚风","乙"),song("z","蓝调","丙"),song("u","蓝雨","丁"),song("v","夏夜","戊"));
                 if(method.getName().equals("agentSearchCatalog")||method.getName().equals("agentCategoryRecommendations"))
                     throw new AssertionError("Unexpected catalog lookup");
                 try{return method.invoke(main,args);}catch(InvocationTargetException e){throw e.getCause();}
@@ -107,6 +107,13 @@ public final class V162QueueInstrumentation extends Instrumentation {
             check(!"done".equals(task().optString("phase")),"stale preview refused after live change");
             ask("把《晚风》放到《晨光》后面");done();queue("abcydxze");
             check("done".equals(task().optString("phase")),"clear single move with no confirmation");
+            ask("给我 5 首 R&B");done();
+            screenshot("v162-five.png");
+            ask("把这五首加入接下来播放的歌单");done();
+            check("done".equals(task().optString("phase")) && ids(main.agentQueueSnapshot()).equals("axyzuvbcde"),
+                    "V171 displayed five next, no duplicates, no playlist");
+            queue("axyzuvbcde");
+            screenshot("v162-next.png");
             out.putString("stream","\nPASS 162 queue editor\n"+report+"\n");
             out.putString("checks",report.toString());
             finish(Activity.RESULT_OK,out);
