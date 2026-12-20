@@ -89,7 +89,10 @@ public final class V162LoopInstrumentation extends Instrumentation {
                 AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
                 check(config.saveProvider(false,"https://apihub.agnes-ai.com/v1","agnes-3.0-flash",testKey),"official provider configured");
                 installRuntime();
-                ask(PHONE);waitForPicker();
+                ask(PHONE);
+                try{waitForPicker();}catch(AssertionError timeout){
+                    throw new AssertionError("Agnes failed at "+task().optJSONObject("planner")+" phase="+task().optString("phase"));
+                }
                 check("validated".equals(task().getJSONObject("planner").getString("state"))&&
                       task().getJSONObject("playlist_plan_v1").getInt("minutes")==30&&adds==0&&timers==0,
                       "Agnes native structured call before any write");

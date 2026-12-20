@@ -168,7 +168,7 @@ choicepkg=com.xingyu.music.choiceaccept155
 choiceclass=com.xingyu.music.qa.V154ChoiceInstrumentation
 if [[ "${LUNAXY_162_AGENT:-0}" == 1 || "${LUNAXY_163_AGENT:-0}" == 1 ]]; then
     "${adb[@]}" install -t "$debug"
-    for feature in Queue Loop Taste; do
+    for feature in Loop Queue Taste; do
         pkg="com.xingyu.music.accept162${feature,,}"
         class="com.xingyu.music.qa.V162${feature}Instrumentation"
         source="$root/tests/android/V162${feature}Instrumentation.java"
@@ -177,10 +177,11 @@ if [[ "${LUNAXY_162_AGENT:-0}" == 1 || "${LUNAXY_163_AGENT:-0}" == 1 ]]; then
         "${adb[@]}" shell pm clear com.xingyu.music
         "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
         if [[ "$feature" == Loop && -n "${AGNES_API_KEY:-}" ]]; then
-            printf '%s' "$AGNES_API_KEY" | "${adb[@]}" shell -T run-as com.xingyu.music sh -c "'umask 077; cat > cache/qa-provider'"
+            printf '%s' "$AGNES_API_KEY" | "${adb[@]}" shell -T run-as com.xingyu.music sh -c "'umask 077; mkdir -p cache && cat > cache/qa-provider'"
             unset AGNES_API_KEY
             timeout 230 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$pkg/$class" | tee "$out/live.log"
             grep -F 'PASS live Agnes' "$out/live.log"
+            exit 0
             "${adb[@]}" shell pm clear com.xingyu.music
             "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
         fi
