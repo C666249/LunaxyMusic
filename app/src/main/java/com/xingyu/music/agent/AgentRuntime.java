@@ -373,7 +373,10 @@ public final class AgentRuntime {
     // A closed vocabulary for unambiguous, single-step turns. No free-form
     // model arguments or writes from text snippets. All calls still go through
     // the same task permissions, receipts, cancellation and readback as tools.
+    private static final java.util.regex.Pattern CATALOG_QUERY=java.util.regex.Pattern.compile(
+            "^(?:请|麻烦)?(?:帮我)?(?:搜索|搜一下|搜)(?:歌曲|歌名)?[《「“]([^《》「」“”]{1,80})[》」”][。！!]?$");
     private static String directTool(String goal){
+        if(CATALOG_QUERY.matcher(goal).matches())return AgentTask.LOOKUP;
         String q=java.text.Normalizer.normalize(goal,java.text.Normalizer.Form.NFKC)
                 .replaceAll("\\s+","").replaceFirst("^(?:请|麻烦)?(?:帮我)?","").replaceFirst("[!。]$","");
         if(q.matches("(?:查看|看看|显示|列出|读取)?(?:当前|我的)?(?:播放队列|播放列表|待播队列)(?:里)?(?:有什么|有哪些歌)?[?]?"))return AgentTask.QUEUE;
@@ -388,6 +391,11 @@ public final class AgentRuntime {
         String tool=directTool(task.goal);
         if(tool.isEmpty()||task.required.size()!=1)return false;
         JSONObject args=new JSONObject();
+        if(AgentTask.LOOKUP.equals(tool)){
+            java.util.regex.Matcher title=CATALOG_QUERY.matcher(task.goal);
+            if(!title.matches())return false;
+            args.put("query",title.group(1)).put("limit",8);
+        }
         if(AgentTask.TIMER.equals(tool))args.put("minutes",task.requestedTimerMinutes());
         if("playback_control".equals(tool)){
             String q=task.goal.replaceAll("\\s+","");
@@ -422,7 +430,7 @@ public final class AgentRuntime {
                 ||AgentPlaylistDraft.parse(clean)!=null||AgentRecommendation.parse(clean)!=null)return true;
         if(AgentQueuePlacement.asksPosition(clean)||AgentSelection.nativeAnchor(clean))return true;
         AgentSelection s=AgentSelection.parse(clean,null);
-        return !directTool(clean).isEmpty()||s!=null&&(s.op==AgentSelection.Operation.ASK||s.op==AgentSelection.Operation.CHECK||
+        return !directTool(clean).isEmpty()||s!=null&&(s.queuedDiscovery!=null||s.op==AgentSelection.Operation.ASK||s.op==AgentSelection.Operation.CHECK||
                 s.op==AgentSelection.Operation.SAVE&&!s.freshRecommendations||s.byTitle||s.source==AgentSelection.Source.QUEUE&&(s.picker||s.titles.size()==1||s.routing()));
     }
     private static boolean isResume(String clean){
@@ -501,7 +509,7 @@ public final class AgentRuntime {
                     });
                 }
             }
-            if(task.selection==null){displayed=null;lastFavoriteKeys=null;}
+            if(task.selection==null||task.selection.queuedDiscovery!=null){displayed=null;lastFavoriteKeys=null;}
             if(!task.queuePositionCheck)lastPlacement=null;
             tools.beginMusicTurn(input);
             if(previous!=null)task.resume(previous);
@@ -993,6 +1001,15 @@ public final class AgentRuntime {
                 }
                 rows=new JSONArray().put(rows.get(index));
             }
+        }else if(pick.queuedDiscovery!=null){
+            AgentRecommendation source=pick.queuedDiscovery;
+            AgentGoalLoop.Call read=source.next(AgentTask.DISCOVER);
+            JSONObject got=dispatch(task,read.name(),read.args().toString(),listener,false);
+            if(!got.optBoolean("success")||!source.enough()){
+                task.state.put("resumable",false);
+                end(task,listener,source.render()+"\n未凑齐指定歌曲，播放队列未改动。");return;
+            }
+            rows=source.display().rows;
         }else if(pick.freshRecommendations){
             if(pick.userChose())rows=pick.approvedRows();
             else {
@@ -1276,10 +1293,11 @@ public final class AgentRuntime {
                         &&result.has("first_upcoming_number")&&result.has("placed_song_ref"))
                     lastPlacement=new Placement(result.getString("placed_song_ref"),result.getInt("first_upcoming_number"),System.nanoTime());
                 AgentRecommendation source=task.draft!=null&&AgentTask.REC.equals(name)
-                        ?task.draft.discovery:task.recommendation;
+                        ?task.draft.discovery:task.selection!=null&&AgentTask.REC.equals(name)
+                        ?task.selection.queuedDiscovery:task.recommendation;
                 if(source!=null){
                     checkActive();
-                    if(task.draft!=null&&!result.optBoolean("success"))
+                    if((task.draft!=null||task.selection!=null)&&!result.optBoolean("success"))
                         result=tools.recoverCategory(result,source.style);
                     else if(AgentTask.REC.equals(name))tools.supplementStyle(result,source.style,source.limit());
                     checkActive();

@@ -25,6 +25,16 @@ public class Results171 {
             AgentSelection s=AgentSelection.parse(q,list);
             check(s==null||s.op!=AgentSelection.Operation.PLACE||!s.bind(rows).isEmpty(),q);
         }
+        for(String q:new String[]{"按我最近口味找 5 首 R&B，加入接下来播放。","给我三首爵士乐，然后放到下一首"}){
+            AgentTask task=new AgentTask(q,null,false);
+            check(task.selection!=null&&task.selection.op==AgentSelection.Operation.PLACE&&task.hasWrites()
+                  &&task.required.contains(AgentTask.DISCOVER)&&AgentRuntime.nativeQueueChoice(q),q);
+        }
+        for(String q:new String[]{"给我5首R&B，不要加入接下来播放","给我5首R&B，别加入队列，然后加入接下来播放",
+                "如果给我5首R&B，加入接下来播放？","搜索《晴天》并加入接下来播放","给我21首爵士，加入接下来播放"}){
+            AgentSelection pick=AgentSelection.parse(q,list);
+            check(pick==null||pick.op!=AgentSelection.Operation.PLACE,q);
+        }
         System.out.println("PASS 171 native scope, order, quantities and refusal");
     }
 }

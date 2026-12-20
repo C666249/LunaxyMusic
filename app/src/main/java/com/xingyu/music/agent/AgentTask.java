@@ -520,7 +520,8 @@ final class AgentTask {
             JSONObject p=result.optJSONObject("playlist");
             if(p!=null)track(p.optJSONArray("tracks"),availableRefs);
             if(draft!=null&&LOOKUP_TRACK.equals(k)&&!draft.enough())confirmed=false;
-            if(recommendation!=null&&DISCOVER.equals(k))confirmed=recommendation.enough();
+            if(selection!=null&&selection.queuedDiscovery!=null&&DISCOVER.equals(k))confirmed=selection.queuedDiscovery.enough();
+            else if(recommendation!=null&&DISCOVER.equals(k))confirmed=recommendation.enough();
             else if(DISCOVER.equals(k)&& (candidates.isEmpty()||desiredCount>0&&candidates.size()<desiredCount))confirmed=false;
             if(ANALYZE.equals(k)&&!result.optBoolean("ready",false))confirmed=false;
             if(HISTORY.equals(k)&& result.has("tracks") && result.optJSONArray("tracks").length()==0)confirmed=false;

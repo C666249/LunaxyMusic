@@ -74,6 +74,8 @@ public final class V162QueueInstrumentation extends Instrumentation {
                     new Class<?>[]{AgentEnvironment.class},(object,method,args)->{
                 if(method.getName().equals("agentRecommendations"))
                     return List.of(song("x","星夜","甲"),song("y","晚风","乙"),song("z","蓝调","丙"),song("u","蓝雨","丁"),song("v","夏夜","戊"));
+                if(method.getName().equals("agentSearchCatalog")&&"晨星".equals(args[0]))
+                    return List.of(song("s","晨星","丙"));
                 if(method.getName().equals("agentSearchCatalog")||method.getName().equals("agentCategoryRecommendations"))
                     throw new AssertionError("Unexpected catalog lookup");
                 try{return method.invoke(main,args);}catch(InvocationTargetException e){throw e.getCause();}
@@ -155,6 +157,13 @@ public final class V162QueueInstrumentation extends Instrumentation {
             ask("取消睡眠定时");done();
             check(main.agentPlaybackState().getLong("sleep_timer_remaining_ms")==0,"cancel timer");
             queue("axyzuvbcde");
+            ask("搜索歌曲《晨星》");done();
+            check("done".equals(task().optString("phase")),"read-only search");
+            ask("把第一首加入接下来播放");done();
+            queue("asxyzuvbcde");
+            ask("按我最近口味找 5 首 R&B，加入接下来播放。");done();
+            queue("axyzuvsbcde");
+            check("done".equals(task().optString("phase")),"single-turn discovery and placement");
             OfflineStore audio=new OfflineStore(c);
             List<Song> samples=List.of(new Song("local","first","测试一","甲","","",60000),
                     new Song("local","second","测试二","乙","","",60000));

@@ -53,6 +53,7 @@ final class AgentSelection {
     boolean picker, multiple, freshRecommendations, withTimer, byTitle, titleFromQueue, existingOnly;
     int exactPickCount;
     boolean catalogBatch;
+    AgentRecommendation queuedDiscovery;
     private String playlist="",artistHint="";
     boolean routing(){return op==Operation.PLACE||op==Operation.TO_PLAYLIST;}
     JSONArray approvedRows(){return choiceSnapshot;}
@@ -241,6 +242,21 @@ final class AgentSelection {
             +"|(这些|那些|它们|这批|那批|全部)(?:歌曲|歌|曲子)?)?"
             +"(?:都|全部)?(?:按顺序|按原顺序)?(?:添加到|加进|加入到?|加到|放到|放在|插入|排到)"
             +"(?:我的)?(接下来(?:要)?播放(?:的?(?:歌单|播放列表|列表|队列))?|下一首(?:播放)?|待播(?:列表|队列)|播放队列|队尾)(?:里|中)?[。!]?$");
+    // Bind a fully specified discovery prefix to a single explicit destination.
+    // Never queue partial, keyword-only or unrequested substitutes.
+    private static final Pattern DISCOVER_NEXT=Pattern.compile(
+            "^([^,;。!?]{1,90})[,;]?(?:然后|并且|并|再)?(?:加入|加到|放到)(?:接下来播放|下一首|队尾)[。!]?$");
+    private static AgentSelection discoverNext(String raw){
+        Matcher m=DISCOVER_NEXT.matcher(raw);
+        if(!m.matches()||any(m.group(1),"不要","别","不","只","吗","先","如果","不用","无需","禁止"))return null;
+        AgentRecommendation source=AgentRecommendation.parse(m.group(1));
+        if(source==null||!source.inRange()||source.count<1)return null;
+        AgentSelection pick=new AgentSelection(Operation.PLACE,Source.RESULTS,0,source.count,null,"");
+        pick.freshRecommendations=true;
+        pick.queuedDiscovery=source;
+        return pick;
+    }
+
     private static AgentSelection resultQueue(String raw,Display prior){
         Matcher m=RESULT_QUEUE.matcher(raw);
         if(!m.matches())return null;
@@ -267,6 +283,8 @@ final class AgentSelection {
         String raw=s.replace('「','《').replace('」','》').replace('“','《').replace('”','》');
         s=AgentEvidence.intentText(raw);
         if(AgentEvidence.blocked(s)||any(s,"不要读取","别读取","不要调用","怎么用","如何使用"))return null;
+        AgentSelection fresh=discoverNext(raw);
+        if(fresh!=null)return fresh;
         AgentSelection batch=resultQueue(raw,prior);
         if(batch!=null)return batch;
         AgentSelection anchor=anchored(raw,prior);
