@@ -192,10 +192,8 @@ if [[ "${LUNAXY_162_AGENT:-0}" == 1 || "${LUNAXY_163_AGENT:-0}" == 1 ]]; then
         "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
         "${adb[@]}" shell pm clear com.xingyu.music
         "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
-        if [[ "$feature" == Loop && -n "${AGNES_API_KEY:-}" ]]; then
-            printf '%s' "$AGNES_API_KEY" | "${adb[@]}" shell -T run-as com.xingyu.music sh -c "'umask 077; mkdir -p cache && cat > cache/qa-provider'"
-            unset AGNES_API_KEY
-            timeout 560 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$pkg/$class" | tee "$out/live.log"
+        if [[ "$feature" == Loop ]]; then
+            timeout 560 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e semantic_planner 1 "$pkg/$class" | tee "$out/live.log"
             grep -F 'five online recommendations in exact live and persisted order' "$out/live.log"
             exit 0
         fi

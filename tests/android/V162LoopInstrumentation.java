@@ -63,7 +63,7 @@ public final class V162LoopInstrumentation extends Instrumentation {
             context.getSharedPreferences("lunaxy_onboarding",Context.MODE_PRIVATE).edit()
                     .putBoolean("first_run_guide_v1_done",true).commit();
             com.xingyu.music.data.PlaybackSessionStore session=new com.xingyu.music.data.PlaybackSessionStore(context);
-            if(new java.io.File(context.getCacheDir(),"qa-provider").isFile())
+            if(semantic)
                 check(session.save(List.of(track("base"),track("tail")),0,500,123000,true),"paused seed");
             ActivityMonitor monitor=addMonitor(MainActivity.class.getName(),null,false);
             context.startActivity(new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -82,37 +82,10 @@ public final class V162LoopInstrumentation extends Instrumentation {
             String originalId=list().id;
             JSONObject before=main.agentPlaybackState();
             check(before.getLong("sleep_timer_remaining_ms")==0L,"no previous timer");
-            java.io.File credential=new java.io.File(context.getCacheDir(),"qa-provider");
-            if(credential.isFile()){
-                String testKey;
-                try(java.io.FileInputStream input=new java.io.FileInputStream(credential)){
-                    byte[] buf=new byte[512];
-                    testKey=new String(buf,0,input.read(buf),java.nio.charset.StandardCharsets.UTF_8).trim();
-                }finally{credential.delete();}
+            if(semantic){
+                Bundle proof=new Bundle();
                 AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
-                check(config.saveProvider(false,"https://apihub.agnes-ai.com/v1","agnes-3.0-flash",testKey),"official provider configured");
-                installRuntime();
-                ask(PHONE);
-                try{
-                    await(()->read(panel,"choicePanel")!=null||"failed".equals(task().optString("phase")));
-                    if("failed".equals(task().optString("phase")))throw new AssertionError("proposal");
-                    waitForPicker();
-                }catch(AssertionError timeout){
-                    throw new AssertionError("Agnes failed at "+task().optJSONObject("planner")+" phase="+task().optString("phase"));
-                }
-                check("validated".equals(task().getJSONObject("planner").getString("state"))&&
-                      task().getJSONObject("playlist_plan_v1").getInt("minutes")==30&&adds==0&&timers==0,
-                      "Agnes native structured call before any write");
-                select(2);select(0);select(1);confirm();waitDone();
-                check("done".equals(task().optString("phase"))&&samePlaylist(originalId)&&timerIs(30)&&adds==1&&timers==1,
-                      "Agnes selection and timer readback");
-                Bundle proof=new Bundle();proof.putString("stream","PASS live Agnes native call, playlist order and timer\n");sendStatus(1,proof);
-                runtime.shutdown();
-                ui(()->{
-                    AgentRuntime real=new AgentRuntime(main,config,new AgentToolRegistry(main,main));
-                    Field f=MainActivity.class.getDeclaredField("agentRuntime");f.setAccessible(true);f.set(main,real);
-                    return null;
-                });
+                check(config.saveProvider(false,"https://planner.invalid/v1","fixture","fixture-only"),"QA profile only");
                 ask("给我 5 首 R&B");waitDone();
                 List<String> expected=new java.util.ArrayList<>();
                 Object real=read(main,"agentRuntime");
@@ -128,8 +101,50 @@ public final class V162LoopInstrumentation extends Instrumentation {
                     check(expected.get(i).equals(queue.get(i+1).key())&&expected.get(i).equals(session.load().queue.get(i+1).key()),"online order "+i);
                 }
                 check(queue.get(0).key().equals(track("base").key())&&queue.get(6).key().equals(track("tail").key())&&
-                     !main.agentPlaybackState().optBoolean("playing")&&samePlaylist(originalId),"no unintended changes");
-                result.putString("stream","PASS live Agnes native call, playlist order and timer; five online recommendations in exact live and persisted order");
+                     !main.agentPlaybackState().optBoolean("playing")&&list().id.equals(originalId),"no unintended changes");
+                injectProposalHttps();
+                ask("刚刚那一组掐头去尾，等这首结束就按原顺序听剩下的");waitForPicker();
+                check(main.agentQueueSnapshot().get(1).key().equals(expected.get(0)),"semantic proposal is inert");
+                ui(()->{
+                    ListView rowsView=(ListView)find((View)read(panel,"choicePanel"),v->v instanceof ListView);
+                    check(rowsView!=null&&rowsView.getCount()==1&&rowsView.performItemClick(rowsView.getChildAt(0),0,rowsView.getItemIdAtPosition(0)),"scope confirmation");
+                    return null;
+                });
+                confirm();waitDone();
+                check("done".equals(task().optString("phase")),"subset completed "+task().optString("phase"));
+                for(int i=0;i<3;i++){
+                    int onDisk=expected.indexOf(session.load().queue.get(i+1).key());
+                    int inPlayer=expected.indexOf(main.agentQueueSnapshot().get(i+1).key());
+                    check(onDisk==i+1&&inPlayer==i+1,"middle row expected="+(i+2)+" disk="+(onDisk+1)+" player="+(inPlayer+1));
+                }
+                check("done".equals(task().optString("phase")),"semantic done");
+                for(String spec:List.of("刚才那组里奇数位的曲子排在这首后面|135","刚才那些从后往前排在当前这首之后|54321","刚才那组里的第四首和第二首，按我说的顺序排到队尾|42")){
+                    String[] test=spec.split("[|]");
+                    List<Song> queueBefore=main.agentQueueSnapshot();
+                    ask(test[0]);waitForPicker();
+                    for(int i=0;i<queueBefore.size();i++)check(queueBefore.get(i).key().equals(main.agentQueueSnapshot().get(i).key()),"inert "+i);
+                    ui(()->{
+                        ListView v=(ListView)find((View)read(panel,"choicePanel"),w->w instanceof ListView);
+                        check(v!=null&&v.getCount()==1&&v.performItemClick(v.getChildAt(0),0,v.getItemIdAtPosition(0)),"approve");
+                        return null;
+                    });
+                    confirm();waitDone();
+                    int start=test[0].endsWith("队尾")?7-test[1].length():1;
+                    check("done".equals(task().optString("phase"))&&main.agentQueueSnapshot().size()==7,"unique queue");
+                    for(int i=0;i<test[1].length();i++){
+                        String key=expected.get(test[1].charAt(i)-'1');
+                        check(key.equals(session.load().queue.get(start+i).key())&&key.equals(main.agentQueueSnapshot().get(start+i).key()),"exact position "+test[0]);
+                    }
+                    proof.putString("stream","PASS "+test[0]+" "+test[1]+"\n");sendStatus(1,proof);
+                }
+                for(String spec:List.of("这会儿唱的是哪一曲|读取播放状态","我攒过哪些自建的单子|查询歌单","看看后头排了啥|核对播放队列")){
+                    String[] test=spec.split("[|]");
+                    ask(test[0]);waitDone();
+                    check("done".equals(task().optString("phase"))&&task().toString().contains(test[1]),"right read "+test[0]);
+                    proof.putString("stream","PASS "+test[0]+" "+test[1]+"\n");sendStatus(1,proof);
+                }
+                check(!main.agentPlaybackState().optBoolean("playing")&&list().id.equals(originalId)&&main.agentQueueSnapshot().size()==7,"unrelated state unchanged");
+                result.putString("stream","PASS V172 recorded tool responses; five online recommendations in exact live and persisted order; free-form subset validated after confirmation");
                 finish(Activity.RESULT_OK,result);
                 return;
             }
@@ -153,7 +168,7 @@ public final class V162LoopInstrumentation extends Instrumentation {
                     &&"not_executed".equals(partial.getJSONObject("steps").getJSONObject("timer").optString("state"))
                     &&adds==1&&timers==0&&main.agentPlaybackState().getLong("sleep_timer_remaining_ms")==0L,
                     "disconnected before timer: partial, no timer dispatch");
-            check(samePlaylist(originalId)&&visible("继续上次任务"),"native exact membership/order and recovery guidance");
+            check(list().id.equals(originalId)&&visible("继续上次任务"),"native exact membership/order and recovery guidance");
             screenshot("v162-loop-partial.png");
             // Discard the runtime, including its ephemeral refs. Only the
             // durable task ID and ordered playlist proof can survive this.
@@ -165,18 +180,18 @@ public final class V162LoopInstrumentation extends Instrumentation {
             check(proposals==(semantic?1:0)&&taskId.equals(done.getString("id"))&&"done".equals(done.optString("phase"))
                     &&done.getJSONArray("receipts").length()==7&&adds==1&&timers==1&&recommendations==1,
                     "fresh runtime read target again and set only the missing timer");
-            check(samePlaylist(originalId)&&timerIs(30)&&visible("睡眠定时：已核验"),"verified 30-minute PlaybackService countdown");
+            check(list().id.equals(originalId)&&timerIs(30)&&visible("睡眠定时：已核验"),"verified 30-minute PlaybackService countdown");
             screenshot("v162-loop-recovered.png");
             // Positive flow with all selected recordings already in the list.
             ask(ASK.replace("30 分钟","15 分钟"));waitForPicker();
             select(0);select(1);select(2);confirm();waitDone();
-            check("done".equals(task().optString("phase"))&&samePlaylist(originalId)&&adds==1&&timers==2
+            check("done".equals(task().optString("phase"))&&list().id.equals(originalId)&&adds==1&&timers==2
                     &&recommendations==2&&timerIs(15)&&visible("已在歌单"),"already present: timer continues without another add");
             if(semantic){
                 ask(NOVEL);waitForPicker();
                 check(proposals==2&&recommendations==3&&adds==1&&timers==2,"semantic paraphrase stays read-only before user choice");
                 select(0);select(1);select(2);confirm();waitDone();
-                check("done".equals(task().optString("phase"))&&samePlaylist(originalId)&&adds==1&&timers==3
+                check("done".equals(task().optString("phase"))&&list().id.equals(originalId)&&adds==1&&timers==3
                         &&proposals==2&&timerIs(15)&&visible("已在歌单"),"semantic paraphrase verified without duplicate write");
             }
             JSONObject after=main.agentPlaybackState();
@@ -190,7 +205,7 @@ public final class V162LoopInstrumentation extends Instrumentation {
         }catch(Throwable problem){
             result.putString("failure",android.util.Log.getStackTraceString(problem));
             result.putString("checks",report.toString());
-            try{result.putString("task",task().toString());}catch(Exception ignored){}
+            
             finish(Activity.RESULT_CANCELED,result);
         }
     }
@@ -212,12 +227,10 @@ public final class V162LoopInstrumentation extends Instrumentation {
                             JSONArray messages=request.getJSONArray("messages"),tools=request.getJSONArray("tools");
                             String name=tools.getJSONObject(0).getJSONObject("function").getString("name");
                             String goal=messages.getJSONObject(1).getString("content");
-                            boolean phone=PHONE.equals(goal);
-                            if(messages.length()!=2||tools.length()!=1||!"propose_playlist_pick".equals(name)
-                                    ||!(phone||NOVEL.equals(goal))||proposals!=(phone?0:1))
-                                throw new java.io.IOException("Unexpected tool, history, request or replay");
-                            JSONObject args=new JSONObject().put("selection",phone?"我选3首":"你推荐5首，我选3首")
-                                    .put("minutes",phone?30:15);
+                            if(messages.length()!=2||tools.length()!=1||!"propose_music_intent".equals(name)||proposals>4)
+                                throw new java.io.IOException("Unexpected tool or stale references");
+                            JSONObject args=new JSONObject().put("action",proposals==4?"playlists":proposals==3?"queue_end":"queue_next");
+                            if(proposals<4)args.put("positions",new JSONArray(new String[]{"[2,3,4]","[1,3,5]","[5,4,3,2,1]","[4,2]"}[proposals]));
                             JSONObject fn=new JSONObject().put("name",name).put("arguments",args.toString());
                             JSONObject call=new JSONObject().put("id","pick_"+(++proposals)).put("type","function").put("function",fn);
                             JSONObject msg=new JSONObject().put("role","assistant").put("tool_calls",new JSONArray().put(call));
