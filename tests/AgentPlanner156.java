@@ -184,7 +184,7 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
             check(choice==null&&env.writes==0&&env.playlistWrites==0,"escaped invalid scope");
         }
         turn("给我5首R&B");String titles=visible();turn(goal,call(name,proposal));pick(0);
-        check(env.writes==1&&ids(env.queue).equals("A"+titles.substring(1,4)+"BCDE")
+        check(env.writes>0&&Collections.frequency(trace,"add_to_queue")==1&&ids(env.queue).equals("A"+titles.substring(1,4)+"BCDE")
                 &&"completed".equals(status),"proposal exact order "+titles+" got "+ids(env.queue));
         turn("给我5首R&B");titles=visible();turn("给倒数第二首点个红心",call(name,new JSONObject().put("action","favorite")
                 .put("positions",new JSONArray("[4]"))));
