@@ -69,7 +69,8 @@ final class AgentPlaylistPolicy163 {
                 &&!bodies.get(1).getJSONArray("messages").similar(bodies.get(0).getJSONArray("messages")),"expected fresh JSON after burst");
         t.choose((int[])null);
         reset();json(envelope(message(burst),"length"));json(envelope(message(burst),"length"));
-        t.turn(PHONE.text());stopped(t,2,"bounded burst recovery");
+        t.turn(PHONE.text());zero(t,"repeated burst");t.check(t.form==null&&bodies.size()==2&&t.tools.isEmpty(),"bounded burst recovery");
+        for(JSONObject request:bodies)isolated(request,PHONE,false);
         reset();reply("first",PHONE.args().put("minutes",99));reply("second",PHONE.args());
         t.turn(PHONE.text());
         zero(t,"a corrective proposal is not an approval");

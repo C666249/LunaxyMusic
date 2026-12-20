@@ -51,6 +51,28 @@ final class AgentNativeWire {
         };
     }
 
+    /** Detect a provider loop only to discard it. Never extract or execute its
+     * arguments. A mixed batch or a partial stream cannot use this recovery. */
+    static boolean repeatedProposal(String body,String offered)throws Exception{
+        JSONObject packet=Json.object(body);
+        JSONArray choices=packet.optJSONArray("choices");
+        if(!packet.isNull("error")||choices==null||choices.length()!=1)return false;
+        JSONObject choice=choices.optJSONObject(0);
+        if(choice==null||!choice.isNull("index")&&!Integer.valueOf(0).equals(choice.opt("index")))return false;
+        String end=choice.optString("finish_reason","");
+        if(!"length".equals(end)&&!"tool_calls".equals(end))return false;
+        JSONObject message=choice.optJSONObject("message");
+        if(message==null||!"assistant".equals(message.optString("role"))||!message.isNull("refusal"))return false;
+        JSONArray calls=message.optJSONArray("tool_calls");
+        if(calls==null||calls.length()<2)return false;
+        for(int i=0;i<calls.length();i++){
+            JSONObject call=calls.optJSONObject(i);
+            JSONObject fn=call==null?null:call.optJSONObject("function");
+            if(fn==null||!offered.equals(fn.optString("name")))return false;
+        }
+        return true;
+    }
+
     static JSONObject decode(String body, boolean stream, Profile profile, boolean allowCalls) throws Exception {
         AgentNativeWire wire=new AgentNativeWire(profile,allowCalls);
         if (stream) wire.stream(body);

@@ -14,4 +14,50 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
       - run: python3 tests/V158PlaylistCreationTest.py
+      - run: python3 tests/V152StableReleaseManifestTest.py
+      - name: Install Android SDK and verify source
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          python3 tests/Lab15DownloadProgressTest.py
+          python3 tests/PlaybackChainLockTest.py
+          classes="$(mktemp -d)"
+          javac --release 17 -d "$classes" app/src/main/java/com/xingyu/music/data/NeteasePlaylistLink.java tests/NeteasePlaylistLinkTest.java
+          java -cp "$classes" com.xingyu.music.data.NeteasePlaylistLinkTest
+          rm -rf "$classes"
+          python3 tests/V144AgentEvidenceTest.py
+          python3 tests/AgentQueueIntentAndPositionTest.py
+          python3 tests/V158PlaylistCreationTest.py
+          python3 tests/V162TasteTest.py
+          python3 tests/V152AgentRuntimeTest.py
+          python3 tests/V145RangeApkDownloadTest.py
+          python3 tests/PlaybackRecoveryTest.py
+          python3 tests/MiniResolverProgressTest.py
+          python3 tests/V152AgentPullTest.py
+          python3 tests/android/playback_gate.py --self-test
+  semantic:
+    environment: lunaxy171-qa-50578221813
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Run twelve semantic music requests with native model calls and isolated stores
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$AGNES_API_KEY"
+          python3 tests/SemanticLive171.py
+          sleep 65
+          python3 tests/V171Agnes.py

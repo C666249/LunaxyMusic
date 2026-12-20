@@ -32,4 +32,8 @@ public class PersonalizationStore {
 
     sources.extend([ROOT/'tests/AgentPlaylistPlan163.java',ROOT/'tests/AgentPlaylistPolicy163.java'])
     sources.append(ROOT/'tests/AgnesMatrix171.java')
+    import v152_registry_fixture as fixture_module
+    import functools
+    original_run=fixture_module.subprocess.run
+    fixture_module.subprocess.run=lambda *a,**kw:original_run(*a,**dict(kw,timeout=300))
     run(d,sources,jar,'com.xingyu.music.agent.AgnesMatrix171')

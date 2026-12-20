@@ -258,7 +258,7 @@ final class AgentPlaylistPlanner {
             if(listener!=null)listener.onToolResult(TOOL,issue==null,result.toString());
             guard.check();
             if(issue==null)return bind(original,args,trace.put("state","validated"));
-            if(!shape||round==2)break;
+            if(!shape||round==2||client.requests()>=2)break;
             messages.put(message).put(new JSONObject().put("role","tool").put("tool_call_id",id)
                     .put("content",result.put("instruction","请只修正原方案，重新调用一次。").toString()));
         }
