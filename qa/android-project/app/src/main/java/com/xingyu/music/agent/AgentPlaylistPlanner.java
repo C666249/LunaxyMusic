@@ -213,7 +213,12 @@ final class AgentPlaylistPlanner {
             if(fallback!=null)return original;
             return stop(original,trace,"这条选歌请求需要配置模型才能理解，未修改歌单或定时。");
         }
-        JSONArray messages=new JSONArray().put(new JSONObject().put("role","system").put("content",PROMPT))
+        // Some providers treat schema enums as hints. Mirror the host-validated
+        // alternatives in the instruction, without including any track or playlist ID.
+        String contract="本轮 selection 的全部合法值为 "+options()+"。minutes 只能填整数 "+minutes+
+                "。供我筛、我勾上的、我来圈选均表示用户亲选。仅指定候选数时，用户任选。"+
+                "确认语义符合时，调用一次 propose_playlist_pick，逐字复制枚举（含中文逗号），不要省略 minutes。";
+        JSONArray messages=new JSONArray().put(new JSONObject().put("role","system").put("content",PROMPT+contract))
                 .put(new JSONObject().put("role","user").put("content",goal));
         JSONObject schema=schema();
         JSONObject request=new JSONObject().put("model",provider.model()).put("messages",messages)

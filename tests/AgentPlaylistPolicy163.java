@@ -62,6 +62,9 @@ final class AgentPlaylistPolicy163 {
         t.turn(PHONE.text());
         zero(t,"a corrective proposal is not an approval");
         isolated(bodies.get(1),PHONE,true);
+        String instruction=bodies.get(0).getJSONArray("messages").getJSONObject(0).getString("content");
+        t.check(instruction.contains("我选3首")&&instruction.contains("30")&&!instruction.contains("private-playlist-id"),
+                "grounded options advertised, no store identity");
         JSONArray ms=bodies.get(1).getJSONArray("messages");
         t.check(t.form!=null&&t.form.expectedCount==3&&ms.getJSONObject(2).getJSONArray("tool_calls")
                 .getJSONObject(0).getString("id").equals("first")&&"first".equals(ms.getJSONObject(3).getString("tool_call_id"))
