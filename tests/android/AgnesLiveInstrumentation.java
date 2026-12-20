@@ -97,6 +97,12 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
             check("done".equals(read.optString("phase"))&&verified(read,"get_play_queue")
                     &&"abcd".equals(queue()),"live queue query and native readback, no mutation");
 
+            phase="read-only queue paraphrase";
+            ask("我先保持原样。接下来排着哪些歌？列出来就好，别动顺序。");
+            JSONObject phrased=task();
+            check("done".equals(phrased.optString("phase"))&&verified(phrased,"get_play_queue")
+                    &&"abcd".equals(queue()),"natural queue paraphrase verified without writes");
+
             phase="read-only recommendations";
             ask("推荐几首歌但不要播放");
             JSONObject recommendations=task();
@@ -114,6 +120,16 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
                     &&before.optBoolean("playing")==after.optBoolean("playing")
                     &&after.optInt("queue_index",-1)==0&&remaining>1_740_000L&&remaining<=1_800_000L,
                     "live model moved exact queue item and set 30-minute PlaybackService timer without switching");
+            phase="natural-language reordering and multi-step continuation";
+            ask("云影放回月光前面吧，别切到那首。弄完再把停播倒计时改成二十分钟。");
+            JSONObject restated=task(),last=main.agentPlaybackState();
+            long timer=last.optLong("sleep_timer_remaining_ms",-1);
+            check("done".equals(restated.optString("phase"))&&verified(restated,"edit_play_queue")
+                    &&verified(restated,"set_sleep_timer")&&"abcd".equals(queue())
+                    &&last.optInt("queue_index",-1)==0
+                    &&last.optBoolean("playing")==before.optBoolean("playing")
+                    &&timer>1_140_000L&&timer<=1_200_000L,
+                    "named-anchor paraphrase restores exact queue order and replaces timer");
             result.putString("checks",checks.toString());
             success=true;
         }catch(Throwable error){
