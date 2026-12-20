@@ -124,7 +124,7 @@ public final class AgentQueuePlacement {
         }
         if(found.isEmpty()){
             if(plain.matches(".*(?:队尾|队列末尾|列表末尾|队列最后|列表最后|放在最后|放到最后|排在最后|排到最后|放最后).*"))return new Intent(Kind.END,0,"","");
-            if(plain.matches(".*(?:下一首|下一个播放|紧接着(?:播|放)|当前(?:曲目|歌曲|这首歌)(?:之后|后面)).*"))return new Intent(Kind.NEXT,1,"","");
+            if(plain.matches(".*(?:接下来(?:要)?播放|下一首|下一个播放|紧接着(?:播|放)|当前(?:曲目|歌曲|这首歌)(?:之后|后面)).*"))return new Intent(Kind.NEXT,1,"","");
             if(plain.matches(".*(?:到|在|入).{1,38}(?:后面|之后|前面|之前).*"))
                 throw new IllegalArgumentException("没有在最新队列中找到明确的锚点，请指定歌名和歌手或队列序号");
             return new Intent(Kind.UNSPECIFIED,0,"","");

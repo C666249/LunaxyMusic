@@ -232,10 +232,43 @@ final class AgentSelection {
         for(int i=0;i<rows.length();i++)if(matches(titles.iterator().next(),rows.getJSONObject(i)))return true;
         return false;
     }
+    // Resolve pointers only against a list actually rendered by this session.
+    // A quoted playlist name, a negation or another action cannot match this grammar.
+    private static final Pattern RESULT_QUEUE=Pattern.compile(
+            "^(?:请|麻烦)?(?:帮我)?(?:把|将)?"
+            +"((?:(?:刚刚|刚才|刚|上一轮)?(?:推荐(?:结果)?|搜到|搜索结果|列出)|上面|刚才)(?:的)?)?"
+            +"(?:(这|那|前|第)?([0-9]{1,3}|[一二两三四五六七八九十百]{1,4}|几)首(?:歌曲|歌|曲子)?"
+            +"|(这些|那些|它们|这批|那批|全部)(?:歌曲|歌|曲子)?)?"
+            +"(?:都|全部)?(?:按顺序|按原顺序)?(?:添加到|加进|加入到?|加到|放到|放在|插入|排到)"
+            +"(?:我的)?(接下来(?:要)?播放(?:的?(?:歌单|播放列表|列表|队列))?|下一首(?:播放)?|待播(?:列表|队列)|播放队列|队尾)(?:里|中)?[。!]?$");
+    private static AgentSelection resultQueue(String raw,Display prior){
+        Matcher m=RESULT_QUEUE.matcher(raw);
+        if(!m.matches())return null;
+        String pointer=m.group(1),which=m.group(2),amount=m.group(3);
+        if(pointer==null&&m.group(4)==null&&which==null){
+            // The standalone composer chip means all displayed results.
+            if(amount!=null||!raw.matches("(?:请|帮我)?加入接下来播放[。!]?"))return null;
+        }
+        if(prior==null||prior.source!=Source.RESULTS||!prior.fresh())
+            return ask("没有可核对的近期推荐或搜索结果，请先查看歌曲。");
+        int total=prior.rows.length(),start=0,count=total;
+        if(amount!=null&&!"几".equals(amount)){
+            int n=number(amount);
+            if(n<=0||n>total)return ask("刚才只列出了 "+total+" 首，请确认要加入哪些歌曲。");
+            if("第".equals(which)){start=n-1;count=1;}
+            else if("前".equals(which))count=n;
+            else if(n!=total)return ask("刚才列出了 "+total+" 首，请说明是前 "+n+" 首还是其他歌曲。");
+        }else if("第".equals(which)||"前".equals(which))return ask("请指定明确的歌曲序号或数量。");
+        if(count<1||count>20)return ask("请从刚才的结果中指定 1 到 20 首歌曲。");
+        return new AgentSelection(Operation.PLACE,Source.RESULTS,start,count,prior,"");
+    }
+
     private static AgentSelection parseSingle(String s,Display prior){
         String raw=s.replace('「','《').replace('」','》').replace('“','《').replace('”','》');
         s=AgentEvidence.intentText(raw);
         if(AgentEvidence.blocked(s)||any(s,"不要读取","别读取","不要调用","怎么用","如何使用"))return null;
+        AgentSelection batch=resultQueue(raw,prior);
+        if(batch!=null)return batch;
         AgentSelection anchor=anchored(raw,prior);
         if(anchor!=null)return anchor;
         AgentSelection namedPosition=namedPlacement(raw);
