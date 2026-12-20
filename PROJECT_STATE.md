@@ -1,3 +1,8 @@
+# Lunaxy Stable V171 · Agent 语义与轻雾玻璃
+
+- [V171 说明](RELEASE_NOTES_V171.md) · 171-stable（1712）。口语查询待播、按真实歌名移动并继续设定时；工具以原生回读核验。Agent 与歌单导入交互采用同款轻雾玻璃。
+- [真实 Agnes 安卓回归](https://github.com/C666249/LunaxyMusic/actions/runs/50586607556) 六项通过；不是实体手机验证。保留 V170 短链、包名、固定签名和 Stable 更新通道。
+
 # Lunaxy Stable V170 · 网易云歌单短链接兼容
 
 - [V170 发布说明](RELEASE_NOTES_V170.md) · 170-stable（1702），基于 V169 Stable `8dd2578d6560f8ca0a6c10637f4006bb7280a913`。
