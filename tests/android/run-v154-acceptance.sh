@@ -2,6 +2,11 @@
 # Run only on a disposable Android emulator whose com.xingyu.music is not installed.
 # Build :app:assembleDebug first; ANDROID_HOME and JAVA_HOME select Android SDK 36 / JDK.
 set -euo pipefail
+# Protect the live test's credential pipe from compiler and ADB stdin consumers.
+if [[ "${LUNAXY_AGNES_LIVE:-0}" == 1 ]]; then
+    exec 3<&0
+    exec </dev/null
+fi
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 serial=${1:?Pass an explicit disposable emulator serial e.g. emulator-5554}
 [[ "$serial" =~ ^emulator-[0-9]+$ ]] || { echo "Android emulator serial required." >&2; exit 2; }
@@ -62,7 +67,8 @@ if [[ "${LUNAXY_AGNES_LIVE:-0}" == 1 ]]; then
           "${adb[@]}" uninstall com.xingyu.music >/dev/null 2>&1 || true
           rm -rf "$work"' EXIT
     "${adb[@]}" install --no-incremental -t "$work/$pkg/test.apk"
-    "${adb[@]}" shell -T 'run-as com.xingyu.music sh -c "umask 077; mkdir -p files; cat >files/qa-agnes-key"'
+    "${adb[@]}" shell -T 'run-as com.xingyu.music sh -c "umask 077; mkdir -p files; cat >files/qa-agnes-key && test -s files/qa-agnes-key"' <&3
+    exec 3<&-
     timeout 650 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$pkg/$class" \
         2>&1 | tee "$out/agnes-live.log"
     grep -F 'INSTRUMENTATION_CODE: -1' "$out/agnes-live.log"
