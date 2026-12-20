@@ -616,7 +616,10 @@ public final class AgentRuntime {
                 task.state.put("round",f.round+1);localState.checkpoint(task.state);
                 if(listener!=null)listener.onStatus(f.round==0?"正在分析":"核对目标与回执 · 第 "+(f.round+1)+" 轮");
                 f.summarize=f.round==MAX_TOOL_ROUNDS||!task.required.isEmpty()&&task.complete();
-                if(task.hasWrites()&&(task.complete()||f.summarize)){end(task,listener,nativeAnswer(task));return;}
+                if(task.hasWrites()&&(task.complete()||f.summarize)){
+                    if(!task.complete()&&recoverBound(task,listener,f))return;
+                    end(task,listener,nativeAnswer(task));return;
+                }
                 JSONArray defs=task.definitions(tools.openAiDefinitions());
                 f.turn.put(0,new JSONObject().put("role","system").put("content",
                         task.required.isEmpty()?task.interpretPrompt():systemPrompt()+"\n"+task.brief()));
@@ -637,7 +640,13 @@ public final class AgentRuntime {
                     reply=retryShortRead(task,f,defs,provider,listener,cut);
                 }
                 catch(SocketTimeoutException timeout){
-                    // A provider timeout is retryable only before any side-effect.
+                    checkActive();
+                    if(!workingProvider.matches(config.snapshot()))throw new IllegalStateException("模型配置已变化，已停止执行");
+                    // This timeout occurred before another tool call was received.
+                    // Finish only an already bound effect; never retry a dispatched
+                    // or uncertain write, or send the previous batch again.
+                    if(!task.verified.isEmpty()&&recoverBound(task,listener,f))return;
+                    // A provider retry is allowed only before any side-effect.
                     if(f.summarize||task.required.isEmpty()||!task.receipts.isEmpty()||task.hasUncertain()||f.networkRetries>=1)throw timeout;
                     f.networkRetries++;f.round++;
                     if(listener!=null)listener.onStatus("模型响应超时，正在重试未派发的步骤");
@@ -757,6 +766,7 @@ public final class AgentRuntime {
     /** A silent or stalled provider is not evidence. Only deterministic
      * continuations already bounded by the original task may proceed here. */
     private boolean recoverBound(AgentTask task,Listener listener,ModelFrame f)throws Exception{
+        if(task.hasUncertain()||task.awaiting||task.state.optBoolean("choice_pending"))return false;
         if(task.recommendation!=null&&!task.recommendation.attempted()&&f.total+2<=MAX_TOTAL_TOOL_CALLS){
             recommend(task,listener);return true;
         }

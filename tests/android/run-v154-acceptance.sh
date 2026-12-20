@@ -50,6 +50,25 @@ XML
     "$bt/zipalign" -f 4 "$dir/raw.apk" "$dir/aligned.apk"
     "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$dir/test.apk" "$dir/aligned.apk"
 }
+# Opt in explicitly. Supply a short-lived QA credential on stdin only, not argv.
+# Always discard this AVD after the run. Default acceptance never needs a secret.
+if [[ "${LUNAXY_AGNES_LIVE:-0}" == 1 ]]; then
+    pkg=com.xingyu.music.agnesliveqa
+    class=com.xingyu.music.qa.AgnesLiveInstrumentation
+    build_runner "$pkg" "$class" "$root/tests/android/AgnesLiveInstrumentation.java"
+    "${adb[@]}" install --no-incremental -t "$debug"
+    trap '"${adb[@]}" shell am force-stop com.xingyu.music >/dev/null 2>&1 || true
+          "${adb[@]}" shell run-as com.xingyu.music rm -f files/qa-agnes-key >/dev/null 2>&1 || true
+          "${adb[@]}" uninstall com.xingyu.music >/dev/null 2>&1 || true
+          rm -rf "$work"' EXIT
+    "${adb[@]}" install --no-incremental -t "$work/$pkg/test.apk"
+    "${adb[@]}" shell -T 'run-as com.xingyu.music sh -c "umask 077; mkdir -p files; cat >files/qa-agnes-key"'
+    timeout 650 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 "$pkg/$class" \
+        2>&1 | tee "$out/agnes-live.log"
+    grep -F 'INSTRUMENTATION_CODE: -1' "$out/agnes-live.log"
+    grep -F 'live model moved exact queue item and set 30-minute PlaybackService timer without switching' "$out/agnes-live.log"
+    exit 0
+fi
 if [[ "${LUNAXY_MINI_PROGRESS:-0}" == 1 ]]; then
     pkg=com.xingyu.music.miniresolverqa
     class=com.xingyu.music.qa.MiniResolverStatusInstrumentation

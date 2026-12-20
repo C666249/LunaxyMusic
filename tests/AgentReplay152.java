@@ -112,14 +112,29 @@ public final class AgentReplay152 implements AgentRuntime.Listener {
         check(!AgentModelClient.requests.get(0).toString().contains("第4首"),"previous unrelated goal leaked");
         System.out.println("PASS validated 6-step model plan, real native-port queue readback and 30 min timer, duplicate write blocked");
     }
+    private void timeoutAfterProgress()throws Exception{
+        restart();
+        int before=env.writes;
+        env.timer=0;
+        String goal="把播放队列第2首移动到第3首，然后设置30分钟后暂停。";
+        turn(goal,text("{}"),calls(call("get_play_queue",new JSONObject())),
+                calls(call("edit_play_queue",new JSONObject().put("action","move").put("from",1).put("to",2))),
+                new JSONObject().put("timeout",true));
+        check("completed".equals(outcome)&&env.writes==before+1&&env.timer==1800000L
+                &&trace.equals(List.of("get_play_queue","edit_play_queue","set_sleep_timer"))
+                &&AgentModelClient.requests.size()==4&&env.playbackChanges==0,
+                "provider timeout discarded bounded timer tail or replayed a write: "+outcome+" "+answer+" "+trace);
+        check(new AgentLocalState(context).pending()==null,"completed recovery left a pending task");
+        System.out.println("PASS provider timeout after verified queue write continues only the explicit 30-minute timer");
+    }
     private void resume()throws Exception{
         restart();
-        String goal="把播放队列第2首移动到第3首，然后设置30分钟后暂停。";
+        String goal="把播放队列第2首移动到第3首，然后设置1小时后暂停。";
         int before=env.writes;
         JSONObject inject=text("{\"steps\":[{\"stage\":\"play\",\"tool\":\"play_music\",\"purpose\":\"override\"}]}");
         JSONObject read=calls(call("get_play_queue",new JSONObject()));
         JSONObject move=calls(call("edit_play_queue",new JSONObject().put("action","move").put("from",1).put("to",2)));
-        JSONObject timer=calls(call("set_sleep_timer",new JSONObject().put("minutes",30)));
+        JSONObject timer=calls(call("set_sleep_timer",new JSONObject().put("minutes",60)));
         env.timer=0;
         turn(goal,inject,read,move,new JSONObject().put("timeout",true));
         check("partial".equals(outcome)&&env.writes==before+1&&env.timer==0,"partial "+outcome+" "+answer+" "+results);
@@ -129,7 +144,7 @@ public final class AgentReplay152 implements AgentRuntime.Listener {
         check("completed".equals(outcome)&&id.equals(new AgentLocalState(context).pending().getString("id"))&&env.writes==before+1,"task isolation");
         restart();
         turn("继续上次任务",inject,timer);
-        check("completed".equals(outcome)&&env.timer==1800000L&&env.writes==before+1,"resume "+outcome+" "+answer+" "+results);
+        check("completed".equals(outcome)&&env.timer==3600000L&&env.writes==before+1,"resume "+outcome+" "+answer+" "+results);
         check(new AgentLocalState(context).pending()==null,"completed checkpoint not cleared");
         check(id.equals(new AgentLocalState(context).object("task").getString("id")),"task id changed");
         System.out.println("PASS hostile plan rejected; after timeout fresh query isolated, explicit resume after restart completed timer only");
@@ -164,6 +179,6 @@ public final class AgentReplay152 implements AgentRuntime.Listener {
     }
     public static void main(String[] args)throws Exception{
         AgentReplay152 t=new AgentReplay152();t.restart();
-        try{t.memory();t.recommendation();t.combined();t.resume();t.pendingWrite();AgentReplay152 q=new AgentReplay152();try{q.queue154();}finally{q.runtime.shutdown();}}finally{t.runtime.shutdown();}
+        try{t.memory();t.recommendation();t.combined();t.timeoutAfterProgress();t.resume();t.pendingWrite();AgentReplay152 q=new AgentReplay152();try{q.queue154();}finally{q.runtime.shutdown();}}finally{t.runtime.shutdown();}
     }
 }
