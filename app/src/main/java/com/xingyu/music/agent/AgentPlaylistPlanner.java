@@ -188,6 +188,21 @@ final class AgentPlaylistPlanner {
         return task;
     }
 
+    // Never persist provider bodies, URLs, credentials or arbitrary exception messages.
+    static String diagnostic(Exception failure){
+        String reason=String.valueOf(failure.getMessage());
+        Matcher status=Pattern.compile(" HTTP ([1-5][0-9]{2}) ").matcher(reason);
+        if(status.find())return "HTTP "+status.group(1);
+        if(failure instanceof java.net.UnknownHostException)return "DNS 解析失败";
+        if(failure instanceof javax.net.ssl.SSLException)return "TLS 连接失败";
+        if(failure instanceof java.net.SocketTimeoutException||reason.contains("响应超时"))return "模型响应超时";
+        if(failure instanceof java.net.ConnectException)return "无法连接模型服务";
+        Matcher wire=Pattern.compile("协议无效（([A-Z_]{2,32})）").matcher(reason);
+        if(wire.find())return "工具协议 "+wire.group(1);
+        if(failure instanceof java.io.IOException)return "网络读写失败";
+        return "未取得有效回包";
+    }
+
     /** One proposal, at most one corrections-only turn with its paired call
      * result. Never retry hidden tools, invalid envelopes or an outage. */
     AgentTask resolve(AgentTask original,AgentConfigStore.Provider provider,AgentModelClient client,
@@ -216,8 +231,9 @@ final class AgentPlaylistPlanner {
             }catch(InterruptedException interrupted){throw interrupted;}
             catch(Exception unavailable){
                 guard.check();
-                trace.put("state","unavailable");
-                return stop(original,trace,"没拿到完整的选歌方案，未修改歌单或定时。请检查模型连接后重试。");
+                String detail=diagnostic(unavailable);
+                trace.put("state","unavailable").put("diagnostic",detail);
+                return stop(original,trace,"没拿到完整的选歌方案（"+detail+"），未修改歌单或定时。请检查模型连接后重试。");
             }
             guard.check();
             JSONArray calls=message.optJSONArray("tool_calls");

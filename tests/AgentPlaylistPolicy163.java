@@ -44,6 +44,7 @@ final class AgentPlaylistPolicy163 {
         for(int status:List.of(429,503,-1)){
             reset();http(status);t.turn(PHONE.text());stopped(t,1,"outage "+status);
             t.check("failed".equals(t.status),"outage is not pending confirmation");
+            if(status>0)t.check(t.answer.contains("HTTP "+status),"missing safe HTTP status");
         }
         for(JSONObject bad:List.of(PHONE.args().put("selection","我选9首"),
                 PHONE.args().put("selection","你推荐3首，我任选"),PHONE.args().put("minutes",31))){

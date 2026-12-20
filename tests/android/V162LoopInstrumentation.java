@@ -93,7 +93,11 @@ public final class V162LoopInstrumentation extends Instrumentation {
                 check(config.saveProvider(false,"https://apihub.agnes-ai.com/v1","agnes-3.0-flash",testKey),"official provider configured");
                 installRuntime();
                 ask(PHONE);
-                try{waitForPicker();}catch(AssertionError timeout){
+                try{
+                    await(()->read(panel,"choicePanel")!=null||"failed".equals(task().optString("phase")));
+                    if("failed".equals(task().optString("phase")))throw new AssertionError("proposal");
+                    waitForPicker();
+                }catch(AssertionError timeout){
                     throw new AssertionError("Agnes failed at "+task().optJSONObject("planner")+" phase="+task().optString("phase"));
                 }
                 check("validated".equals(task().getJSONObject("planner").getString("state"))&&
