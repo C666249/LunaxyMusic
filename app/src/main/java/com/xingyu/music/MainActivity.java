@@ -395,6 +395,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private int wallpaperImportGeneration;
     private Runnable refreshWallpaperPicker;
     private FrameLayout busyOverlay;
+    private TextView busyLabel;
     private FrameLayout modalOverlay;
     // V92 modal/reorder safety: a drag release must never be reinterpreted as an outside-sheet tap.
     private boolean reorderGestureActive;
@@ -1570,7 +1571,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 ? Color.argb(88, 30, 34, 44) : Color.argb(175, 0, 0, 0));
         if (snackbar != null) {
             snackbar.setTextColor(Ui.TEXT);
-            snackbar.setBackground(Ui.functionalGlass(18, this));
+            applyPanelGlass(snackbar, null);
         }
     }
 
@@ -2092,11 +2093,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
         LinearLayout chip = Ui.column(this);
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(Ui.dp(this, 18), Ui.dp(this, 13), Ui.dp(this, 18), Ui.dp(this, 12));
-        chip.setBackground(Ui.glass(244, 22, 28, this));
+        applyPanelGlass(chip, busyOverlay);
         TextView dots = Ui.text(this, "•••", 20f, Ui.PURPLE, true);
         dots.setGravity(Gravity.CENTER);
         chip.addView(dots, Ui.lp(Ui.dp(this, 84), Ui.dp(this, 28)));
         TextView label = Ui.text(this, "正在连接音乐", 10.8f, Ui.TEXT_2, false);
+        busyLabel = label;
         label.setGravity(Gravity.CENTER);
         chip.addView(label, Ui.lp(Ui.dp(this, 120), Ui.dp(this, 24)));
         busyOverlay.addView(chip, Ui.frame(Ui.dp(this, 154), Ui.dp(this, 74), Gravity.CENTER));
@@ -2104,7 +2106,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         safeLayer.addView(busyOverlay, Ui.frame(-1, -1, Gravity.FILL));
     }
 
-    private void showBusy(boolean show) { busyOverlay.setVisibility(show ? View.VISIBLE : View.GONE); }
+    private void showBusy(boolean show) {
+        busyLabel.setText("正在连接音乐");
+        busyOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
 
     private interface SimpleAction { void run(); }
     private interface InputAction { void run(String value); }
@@ -2128,7 +2133,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         snackbar = Ui.text(this, "", 12.5f, Ui.TEXT, true);
         snackbar.setGravity(Gravity.CENTER_VERTICAL);
         snackbar.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
-        snackbar.setBackground(Ui.functionalGlass(18, this));
+        applyPanelGlass(snackbar, null);
         snackbar.setVisibility(View.GONE);
         FrameLayout.LayoutParams sp = Ui.frame(-1, Ui.dp(this, 48), Gravity.TOP);
         Ui.margins(sp, 18, 12, 18, 0, this);
@@ -3310,7 +3315,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void presentModal(View card) {
-        setQueuePlayerCapture(false);
+        prepareModalGlass(card);
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.bringToFront();
@@ -3337,18 +3342,28 @@ public final class MainActivity extends Activity implements PlaybackService.List
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.setAlpha(1f);
         modalOverlay.bringToFront();
-        if (Build.VERSION.SDK_INT >= 33) {
+        applyPanelGlass(card, modalOverlay);
+        FrameLayout.LayoutParams bounds = Ui.frame(-1, -2, Gravity.CENTER);
+        Ui.margins(bounds, 22, 0, 22, 0, this);
+        modalOverlay.addView(card, bounds);
+    }
+
+    // Sample only sibling layers, never the foreground or a parent containing this card.
+    private void applyPanelGlass(View card, View dim) {
+        if (Build.VERSION.SDK_INT >= 33 && pageHost instanceof com.xingyu.music.ui.LabBackdropFrame) {
             card.setBackground(new LabLiquidGlassDrawable(card, 24f, stars, privateRadioDiscoveryBackdrop,
                     (com.xingyu.music.ui.LabBackdropFrame) pageHost,
                     playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame
                             ? (com.xingyu.music.ui.LabBackdropFrame) playerOverlay : null,
-                    modalOverlay, LabLiquidGlassDrawable.presetValues(2)));
+                    dim, LabLiquidGlassDrawable.presetValues(2)));
         } else {
             card.setBackground(Ui.transientGlass(24f, this));
         }
-        FrameLayout.LayoutParams bounds = Ui.frame(-1, -2, Gravity.CENTER);
-        Ui.margins(bounds, 22, 0, 22, 0, this);
-        modalOverlay.addView(card, bounds);
+    }
+
+    private void prepareModalGlass(View card) {
+        setQueuePlayerCapture(playerOverlay != null && playerOverlay.isShown());
+        applyPanelGlass(card, modalOverlay);
     }
 
     public void dismissLabUpdatePanel(View card) {
@@ -3360,7 +3375,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void presentFractionModal(View card, float fraction, boolean growFromBottom) {
-        setQueuePlayerCapture(false);
+        prepareModalGlass(card);
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
         modalOverlay.bringToFront();
@@ -3444,6 +3459,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void presentInputModal(View card) {
+        prepareModalGlass(card);
         previousSoftInputMode = getWindow().getAttributes().softInputMode;
         inputModalOpen = true;
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
@@ -5659,6 +5675,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (!canShowContextCoach(id, target)) return;
         activeContextCoachId = id;
         contextCoachOverlay = new ContextCoachOverlay(this);
+        applyPanelGlass(contextCoachOverlay.tipSurface(), null);
         appRoot.addView(contextCoachOverlay, Ui.frame(-1, -1, Gravity.FILL));
         contextCoachOverlay.setTip(target, title, body, new ContextCoachOverlay.Callback() {
             @Override public void onLater() {
@@ -11522,7 +11539,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void showPlatformImportDialog() {
-        showGlassInput("导入平台歌单", "粘贴网易云 / QQ / 酷我 / 酷狗的完整分享链接", true, "开始导入", this::importPlaylist, input -> {
+        showGlassInput("导入平台歌单", "粘贴网易云短链或网易云 / QQ / 酷我 / 酷狗分享链接", true, "开始导入", this::importPlaylist, input -> {
             if (!contextCoachDone(COACH_IMPORT_PLAYLIST) && !deferredContextCoachThisSession.contains(COACH_IMPORT_PLAYLIST) && contextCoachOverlay == null) {
                 input.clearFocus();
                 try {
@@ -11532,7 +11549,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
             maybeShowContextCoach(COACH_IMPORT_PLAYLIST, input,
                     "复制分享链接就能导入",
-                    "支持网易云、QQ、酷我和酷狗完整分享链接。Lunaxy 会先锁定平台身份，再只交给对应解析器；链接残缺时会直接提示重复制，不会跨平台猜测。");
+                    "网易云支持 163cn.tv 短链，也可以粘贴网易云、QQ、酷我或酷狗的完整歌单链接。每次只导入一个歌单。");
         });
     }
 
@@ -11655,6 +11672,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
 
         showBusy(true);
+        busyLabel.setText("wy".equals(platform) && text.contains("163cn.tv") ? "正在展开网易云短链" : "正在读取歌单");
         io.submit(() -> {
             ImportedPlaylist p = null;
             Exception last = null;
@@ -11665,6 +11683,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 else if ("wy".equals(platform)) {
                     String id = neteasePlaylistId(text);
                     if (id == null) throw new Exception("无法识别网易云歌单 ID，请重新复制完整分享链接");
+                    main.post(() -> busyLabel.setText("正在读取歌单曲目"));
                     p = netease.playlist(id);
                 }
                 if (p != null && !platform.equals(p.source)) {
@@ -14044,13 +14063,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         LinearLayout card = Ui.column(this);
         card.setPadding(Ui.dp(this, 18), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 14));
-        if(Build.VERSION.SDK_INT>=33 && pageHost instanceof com.xingyu.music.ui.LabBackdropFrame) {
-            card.setBackground(new com.xingyu.music.ui.LabLiquidGlassDrawable(card,25f,stars,
-                    privateRadioDiscoveryBackdrop,(com.xingyu.music.ui.LabBackdropFrame)pageHost,
-                    playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame
-                        ? (com.xingyu.music.ui.LabBackdropFrame)playerOverlay : null,
-                    modalOverlay,com.xingyu.music.ui.LabLiquidGlassDrawable.presetValues(2)));
-        } else card.setBackground(Ui.functionalGlass(25,this));
         card.setElevation(Ui.dp(this, 10));
 
         View handle = new View(this);
@@ -18725,7 +18737,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (snackbar == null) return;
         snackbar.animate().cancel();
         snackbar.bringToFront();
-        snackbar.setBackground(Ui.functionalGlass(18, this));
+        applyPanelGlass(snackbar, null);
         snackbar.setText(s == null ? "" : s);
         snackbar.setTextColor(Ui.TEXT);
         snackbar.setVisibility(View.VISIBLE);

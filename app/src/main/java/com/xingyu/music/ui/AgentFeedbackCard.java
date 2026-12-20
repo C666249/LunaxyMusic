@@ -38,7 +38,7 @@ final class AgentFeedbackCard extends LinearLayout {
         super(c);this.offer=offer;this.store=store;
         int inset=Ui.dp(c,12);
         setOrientation(VERTICAL);setPadding(inset,0,inset,Ui.dp(c,8));
-        setBackground(Ui.labOpticalGlass(20,Ui.PURPLE,c));
+
         LinearLayout header=Ui.row(c);
         header.addView(new IconView(c,IconView.Type.TUNE,Ui.PURPLE),Ui.lp(Ui.dp(c,18),Ui.dp(c,18)));
         header.addView(Ui.text(c,offer.filtered()?"  已按偏好筛选":"  调整推荐",13,Ui.TEXT,true),slot());
@@ -66,7 +66,7 @@ final class AgentFeedbackCard extends LinearLayout {
         }
         addView(tracks,Ui.lp(-1,-2));
         LinearLayout buttons=Ui.row(c);
-        buttons.setBackground(Ui.segmentedSurface(15,c));
+        buttons.setBackground(Ui.glass(42,15,18,c));
         for(Action x:Action.values()){
             String label=switch(x){case MORE->"多来点这种";case HIDE_TRACK->"这首不喜欢";case MUTE->"今晚别推这类";};
             TextView button=action(c,label,x==Action.MORE?Ui.CYAN:Ui.TEXT);

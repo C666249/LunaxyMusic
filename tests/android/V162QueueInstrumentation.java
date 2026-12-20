@@ -82,6 +82,20 @@ public final class V162QueueInstrumentation extends Instrumentation {
                 field(main,"agentRuntime").set(main,new AgentRuntime(c,config,new AgentToolRegistry(c,env)));
                 return null;
             });
+            ui(()->{
+                for(String name:new String[]{"showImportDialog","showPlatformImportDialog"}){
+                    Method show=MainActivity.class.getDeclaredMethod(name);
+                    show.setAccessible(true);show.invoke(main);
+                    ViewGroup modal=(ViewGroup)read(main,"modalOverlay");
+                    View surface=modal.getChildAt(0);
+                    if(name.equals("showImportDialog"))surface=((ViewGroup)surface).getChildAt(0);
+                    check(surface.getBackground() instanceof com.xingyu.music.ui.LabLiquidGlassDrawable,name+" live glass");
+                    Method close=MainActivity.class.getDeclaredMethod("dismissModalNow");
+                    close.setAccessible(true);close.invoke(main);
+                }
+                check(((ViewGroup)read(main,"busyOverlay")).getChildAt(0).getBackground() instanceof com.xingyu.music.ui.LabLiquidGlassDrawable,"busy glass");
+                return null;
+            });
             queue("abcde");
             ask("给我 3 首 R&B");done();
             preview("把这三首按顺序插在《轨迹》后面，别切歌",1);
@@ -108,6 +122,8 @@ public final class V162QueueInstrumentation extends Instrumentation {
             ask("把《晚风》放到《晨光》后面");done();queue("abcydxze");
             check("done".equals(task().optString("phase")),"clear single move with no confirmation");
             ask("给我 5 首 R&B");done();
+            check(((View)read(panel,"feedbackCard")).getBackground() instanceof com.xingyu.music.ui.LabLiquidGlassDrawable,
+                    "feedback live glass");
             screenshot("v162-five.png");
             ask("把这五首加入接下来播放的歌单");done();
             check("done".equals(task().optString("phase")) && ids(main.agentQueueSnapshot()).equals("axyzuvbcde"),
