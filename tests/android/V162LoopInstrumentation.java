@@ -129,7 +129,17 @@ public final class V162LoopInstrumentation extends Instrumentation {
                 }
                 check(queue.get(0).key().equals(track("base").key())&&queue.get(6).key().equals(track("tail").key())&&
                      !main.agentPlaybackState().optBoolean("playing")&&samePlaylist(originalId),"no unintended changes");
-                result.putString("stream","PASS live Agnes native call, playlist order and timer; five online recommendations in exact live and persisted order");
+                ask("刚刚那一组掐头去尾，等这首结束就按原顺序听剩下的");waitForPicker();
+                check(main.agentQueueSnapshot().get(1).key().equals(expected.get(0)),"semantic proposal is inert");
+                ui(()->{
+                    ListView rowsView=(ListView)find((View)read(panel,"choicePanel"),v->v instanceof ListView);
+                    check(rowsView!=null&&rowsView.getCount()==1&&rowsView.performItemClick(rowsView.getChildAt(0),0,rowsView.getItemIdAtPosition(0)),"scope confirmation");
+                    return null;
+                });
+                confirm();waitDone();
+                for(int i=0;i<3;i++)check(session.load().queue.get(i+1).key().equals(expected.get(i+1)),"middle rows "+i);
+                check("done".equals(task().optString("phase")),"semantic done");
+                result.putString("stream","PASS live Agnes native call, playlist order and timer; five online recommendations in exact live and persisted order; free-form subset validated after confirmation");
                 finish(Activity.RESULT_OK,result);
                 return;
             }

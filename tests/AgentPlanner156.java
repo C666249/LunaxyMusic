@@ -158,9 +158,36 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         check(AgentModelClient.requests.size()==2&&trace.isEmpty()&&!"completed".equals(status)&&env.writes==3,"no progress budget");
         System.out.println("PASS 156 deterministic missing-step recovery, provider timeout before mutation, remaining timer only, bounded unbound requests");
     }
+    void semantic()throws Exception{
+        String goal="刚刚那一组掐头去尾，等这首结束就按原顺序听剩下的";
+        String name="propose_music_intent";
+        JSONObject proposal=new JSONObject().put("action","queue_next").put("positions",new JSONArray("[2,3,4]"));
+        turn("给我5首R&B");turn(goal,call(name,proposal));
+        check(choice!=null&&env.writes==0&&choice.title.contains("接下来播放"),"unconfirmed proposal");
+        check(AgentModelClient.requests.get(0).getJSONArray("tools").length()==1
+                &&!AgentModelClient.requests.get(0).toString().contains("song_ref"),"capability leak");
+        pick((int[])null);check(env.writes==0,"cancelled write");
+        for(JSONObject wrong:List.of(new JSONObject(proposal.toString()).put("positions",new JSONArray("[1,6]")),
+                new JSONObject(proposal.toString()).put("positions",new JSONArray("[1,1]")),
+                new JSONObject(proposal.toString()).put("song_refs",new JSONArray().put("song_1")),
+                new JSONObject(proposal.toString()).put("action","delete_playlist"))){
+            turn("给我5首R&B");turn(goal,call(name,wrong));
+            check(choice==null&&env.writes==0&&env.playlistWrites==0,"escaped invalid scope");
+        }
+        turn("给我5首R&B");turn(goal,call(name,proposal));pick(0);
+        check(env.writes==1&&env.queue.get(1).sourceId.equals("Y")&&env.queue.get(3).sourceId.equals("W")
+                &&"completed".equals(status),"proposal exact order");
+        turn("给我5首R&B");turn("给倒数第二首点个红心",call(name,new JSONObject().put("action","favorite")
+                .put("positions",new JSONArray("[4]"))));
+        check(choice!=null&&env.favoriteWrites==0,"reverse ordinal became forward write");
+        pick(0);check(env.favorites.size()==1&&"W".equals(env.favorites.get(0).sourceId),"wrong favorite");
+        turn("耳机里这会儿响的是啥",call(name,new JSONObject().put("action","now")));
+        check("completed".equals(status)&&trace.equals(List.of("get_now_playing")),"semantic read");
+        System.out.println("PASS 171 grounded semantics: cancel, invalid action/id/index, list order, favorite, now");
+    }
     interface Replay{void run(AgentPlanner156 t)throws Exception;}
     public static void main(String[] args)throws Exception {
-        for(Replay scenario:List.<Replay>of(AgentPlanner156::catalog,AgentPlanner156::disambiguate,AgentPlanner156::shortOrdinal,AgentPlanner156::guard,AgentPlanner156::consent,AgentPlanner156::recovery)){
+        for(Replay scenario:List.<Replay>of(AgentPlanner156::semantic,AgentPlanner156::catalog,AgentPlanner156::disambiguate,AgentPlanner156::shortOrdinal,AgentPlanner156::guard,AgentPlanner156::consent,AgentPlanner156::recovery)){
             AgentPlanner156 t=new AgentPlanner156();try{scenario.run(t);}finally{t.rt.shutdown();}
         }
     }

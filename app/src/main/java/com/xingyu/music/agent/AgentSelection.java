@@ -65,6 +65,11 @@ final class AgentSelection {
     private AgentSelection(Operation op,Source source,int start,int count,Display previous,String reason){
         this.op=op;this.source=source;this.start=start;this.count=count;this.previous=previous;this.reason=reason;
     }
+    static AgentSelection proposal(Operation op,Display source,int[] indices)throws Exception{
+        AgentSelection pick=new AgentSelection(op,Source.RESULTS,0,indices.length,source,"");
+        pick.choose(indices,new JSONArray(source.rows.toString()));
+        return pick;
+    }
     static AgentSelection reconcileFavorites(){
         return new AgentSelection(Operation.SAVE,Source.RESULTS,0,0,null,"");
     }
@@ -283,6 +288,10 @@ final class AgentSelection {
         String raw=s.replace('「','《').replace('」','》').replace('“','《').replace('”','》');
         s=AgentEvidence.intentText(raw);
         if(AgentEvidence.blocked(s)||any(s,"不要读取","别读取","不要调用","怎么用","如何使用"))return null;
+        // Never collapse reverse or noncontiguous references to the first ordinal.
+        if(AgentSemanticPlan.complex(raw)&&!any(raw,"《","队列第","播放列表第","搜索","推荐几首")&&
+                (prior==null||prior.source==Source.RESULTS))
+            return ask("请先查看推荐或搜索结果，再确认要选的歌曲。");
         AgentSelection fresh=discoverNext(raw);
         if(fresh!=null)return fresh;
         AgentSelection batch=resultQueue(raw,prior);

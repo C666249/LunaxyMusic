@@ -48,17 +48,21 @@ final class AgentTask {
 
     AgentTask(String input) throws Exception {this(input,null,false);}
     AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites) throws Exception {
-        this(input,previous,reconcileFavorites,null);
+        this(input,previous,reconcileFavorites,null,null);
     }
     AgentTask(String input,AgentPlaylistDraft proposed)throws Exception{
-        this(input,null,false,proposed);
+        this(input,null,false,proposed,null);
     }
-    private AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites,AgentPlaylistDraft proposed)throws Exception{
+    static AgentTask bound(String input,AgentSelection pick)throws Exception{
+        return new AgentTask(input,null,false,null,pick);
+    }
+    private AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites,AgentPlaylistDraft proposed,
+                      AgentSelection bound)throws Exception{
         queuePositionCheck=proposed==null&&!reconcileFavorites&&AgentQueuePlacement.asksPosition(input);
         AgentPlaylistDraft parsed=proposed!=null?proposed:queuePositionCheck||reconcileFavorites?null:AgentPlaylistDraft.parse(input);
         // A grounded composite carries a style, explicit picker and independent
         // timer. Do not drop any of those slots by routing it as an ordinal.
-        selection=proposed!=null||queuePositionCheck||parsed!=null&&parsed.timed()?null:
+        selection=bound!=null?bound:proposed!=null||queuePositionCheck||parsed!=null&&parsed.timed()?null:
                 reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
         draft=selection==null?parsed:null;
