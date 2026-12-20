@@ -133,7 +133,7 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
             ask("云影放回月光前面吧，别切到那首。弄完再把停播倒计时改成二十分钟。");
             JSONObject restated=task(),last=main.agentPlaybackState();
             long timer=last.optLong("sleep_timer_remaining_ms",-1);
-            check("done".equals(restated.optString("phase"))&&verified(restated,"edit_play_queue")
+            check("done".equals(restated.optString("phase"))&&(verified(restated,"edit_play_queue")||verified(restated,"add_to_queue"))
                     &&verified(restated,"set_sleep_timer")&&"abcd".equals(queue())
                     &&last.optInt("queue_index",-1)==0
                     &&last.optBoolean("playing")==before.optBoolean("playing")

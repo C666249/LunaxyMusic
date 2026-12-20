@@ -25,6 +25,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = ded603088427b18aa9e409d302a82c35cfc94ff3
           git apply --index --3way .qa-harness/qa/patches/v171-semantic-read.patch
+          git apply --index --3way .qa-harness/qa/patches/v171-named-queue-move.patch
           git diff --cached --check
           cp .qa-harness/tests/android/AgnesLiveInstrumentation.java tests/android/
           cp .qa-harness/tests/android/run-v154-acceptance.sh tests/android/
@@ -46,7 +47,9 @@ jobs:
           javac -encoding UTF-8 -d "$RUNNER_TEMP/netease-link" app/src/main/java/com/xingyu/music/data/NeteasePlaylistLink.java tests/NeteasePlaylistLinkTest.java
           java -cp "$RUNNER_TEMP/netease-link" com.xingyu.music.data.NeteasePlaylistLinkTest
       - name: Check the exact semantic and timeout branches together
-        run: python3 tests/V152AgentRuntimeTest.py
+        run: |
+          python3 tests/V152AgentRuntimeTest.py
+          python3 tests/V171NamedQueueMoveTest.py
       - name: Compile and provision an isolated Android 16 AVD
         run: |
           set -euo pipefail

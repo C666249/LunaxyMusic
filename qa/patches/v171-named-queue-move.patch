@@ -1,0 +1,349 @@
+diff --git a/app/src/main/java/com/xingyu/music/agent/AgentQueuePlacement.java b/app/src/main/java/com/xingyu/music/agent/AgentQueuePlacement.java
+index f485026..5df5068 100644
+--- a/app/src/main/java/com/xingyu/music/agent/AgentQueuePlacement.java
++++ b/app/src/main/java/com/xingyu/music/agent/AgentQueuePlacement.java
+@@ -89,7 +89,63 @@ public final class AgentQueuePlacement {
+         int sum=0,digit=0;for(char c:s.toCharArray()){int d="零一二三四五六七八九".indexOf(c);if(d>=0)digit=d;else{int unit=c=='十'?10:c=='百'?100:1000;sum+=(digit==0?1:digit)*unit;digit=0;}}return sum+digit;
+     }
+     private static Intent gap(String dir,String title,String prefix){return new Intent(dir.startsWith("后")||dir.equals("之后")?Kind.NAMED_AFTER:Kind.NAMED_BEFORE,0,title,prefix);}
++    // Narrow native move grammar: two literal title slots, one explicit direction,
++    // and at most one dependent sleep-timer clause. Slots still require a unique
++    // occurrence in the live queue; recognized malformed timers fail closed.
++    private static final String NAMED_TITLE="(《[^《》]{1,100}》|[\\p{L}\\p{N}·・_-]{1,40}?)";
++    private static final java.util.regex.Pattern NAMED_MOVE=java.util.regex.Pattern.compile(
++            "^(?:请|麻烦)?(?:帮我)?(?:把|将)?"+NAMED_TITLE
++            +"(?:放回|移回|移到|移动到|挪回|挪到|调回|调整到)"+NAMED_TITLE
++            +"(?:的)?(前面|前边|之前|后面|后边|之后)(?:吧)?"
++            +"(?:[,。;]?(?:别|不要|不用)(?:切歌|切到(?:那|这)首(?:歌)?|播放(?:那|这)首(?:歌)?))?"
++            +"([,。;]?(?:(?:弄完|做完|完成)(?:后)?(?:再|然后)|然后|接着|再).{1,120})?[。!]?$");
++    private static final java.util.regex.Pattern NAMED_MOVE_TIMER=java.util.regex.Pattern.compile(
++            "^[,。;]?(?:(?:弄完|做完|完成)(?:后)?(?:再|然后)|然后|接着|再)"
++            +"(?:把|将)(?:停播倒计时|停止播放倒计时|睡眠定时|暂停定时)(?:改成|改为|调到|设为|设置为)"
++            +NUM+"分钟(?:吧)?[。!]?$");
++    record NamedMove(String source,String anchor,Kind direction,int timerMinutes) { }
++    static NamedMove namedMove(String raw) {
++        java.util.regex.Matcher m=NAMED_MOVE.matcher(norm(raw)
++                .replace('「','《').replace('」','》').replace('“','《').replace('”','》'));
++        if(!m.matches())return null;
++        String source=literalMoveTitle(m.group(1)),anchor=literalMoveTitle(m.group(2));
++        if(source.isEmpty()||anchor.isEmpty())return null;
++        int minutes=-1; // no timer tail
++        if(m.group(4)!=null){
++            java.util.regex.Matcher timer=NAMED_MOVE_TIMER.matcher(m.group(4));
++            minutes=-2; // an ordered tail exists, but may not authorize a valid timer
++            if(timer.matches())try{
++                int n=ordinal(timer.group(1));
++                if(n>=1&&n<=720)minutes=n;
++            }catch(IllegalArgumentException ignored){ }
++        }
++        return new NamedMove(source,anchor,gap(m.group(3),anchor,"").kind,minutes);
++    }
++    private static String literalMoveTitle(String slot){
++        if(slot.startsWith("《"))return slot.substring(1,slot.length()-1);
++        // A negative, tentative or conjunctive clause isn't an unquoted title.
++        if(slot.matches(".*(?:别|不要|不许|不想|不用|禁止|如果|假如|为什么|怎么|如何|是否|能否|只是|先不|分钟|小时|然后|并且|同时|例如|举例).*"))
++            return "";
++        return slot;
++    }
++    static int uniqueNamedOccurrence(java.util.List<String> titles,String wanted) {
++        int found=-1;
++        for(int i=0;i<titles.size();i++)if(sameTitle(titles.get(i),wanted)){
++            if(found>=0)throw new IllegalArgumentException("当前队列中《"+wanted+"》不唯一，请明确版本或序号，未更改队列");
++            found=i;
++        }
++        if(found<0)throw new IllegalArgumentException("当前队列未找到《"+wanted+"》，未更改队列");
++        return found;
++    }
+     static Intent interpret(String raw,java.util.List<String> queueTitles){
++        NamedMove exact=namedMove(raw);
++        if(exact!=null){
++            if(exact.timerMinutes()==-2)throw new IllegalArgumentException("停播倒计时不明确，未更改队列或定时");
++            int source=uniqueNamedOccurrence(queueTitles,exact.source());
++            int anchor=uniqueNamedOccurrence(queueTitles,exact.anchor());
++            if(source==anchor)throw new IllegalArgumentException("不能把歌曲排到它自己前后");
++            return new Intent(exact.direction(),0,exact.anchor(),"");
++        }
+         String text=norm(raw);
+         java.util.List<Intent> found=new java.util.ArrayList<>();
+         java.util.regex.Matcher quoted=QUOTED.matcher(text);
+diff --git a/app/src/main/java/com/xingyu/music/agent/AgentSelection.java b/app/src/main/java/com/xingyu/music/agent/AgentSelection.java
+index f1af3ed..2fdeced 100644
+--- a/app/src/main/java/com/xingyu/music/agent/AgentSelection.java
++++ b/app/src/main/java/com/xingyu/music/agent/AgentSelection.java
+@@ -82,6 +82,16 @@ final class AgentSelection {
+     }
+ 
+     static AgentSelection parse(String input,Display prior){
++        AgentQueuePlacement.NamedMove named=AgentQueuePlacement.namedMove(input);
++        if(named!=null){
++            if(named.timerMinutes()==-2)return ask("请明确一个停播倒计时（1–720 分钟），未更改队列或定时。");
++            if(named.source().equals(named.anchor()))return ask("不能把歌曲移到它自己前后，未更改队列或定时。");
++            AgentSelection pick=new AgentSelection(Operation.PLACE,Source.RESULTS,0,1,null,"");
++            pick.byTitle=true;pick.existingOnly=true;
++            pick.titles.add(named.source());
++            pick.withTimer=named.timerMinutes()>0;
++            return pick;
++        }
+         String s=java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+         // Only split off a complete, positive timer clause. Other mixed requests stay on
+         // the normal planner path instead of being truncated to just their first action.
+diff --git a/app/src/main/java/com/xingyu/music/agent/AgentToolRegistry.java b/app/src/main/java/com/xingyu/music/agent/AgentToolRegistry.java
+index 00fa39b..bddecc0 100644
+--- a/app/src/main/java/com/xingyu/music/agent/AgentToolRegistry.java
++++ b/app/src/main/java/com/xingyu/music/agent/AgentToolRegistry.java
+@@ -1246,6 +1246,8 @@ public final class AgentToolRegistry {
+             if(cursor<0||cursor>=before.size())throw new IllegalArgumentException("无法核实正在播放的歌曲");
+             if("remove".equals(action))p.remove(args.optInt("index",-1));
+             else if("move".equals(action)){
++                if(AgentQueuePlacement.namedMove(musicGoal)!=null)
++                    throw new IllegalArgumentException("指定曲名前后位置需要由当前队列核对，不能直接使用数字索引");
+                 int from=args.optInt("from",-1),to=args.optInt("to",-1);
+                 AgentQueuePlacement.Intent goal=AgentQueuePlacement.interpret(musicGoal,titles(before));
+                 if(goal.kind==AgentQueuePlacement.Kind.UPCOMING){
+@@ -1299,6 +1301,14 @@ public final class AgentToolRegistry {
+                 &&want.kind==AgentQueuePlacement.Kind.UNSPECIFIED)
+             throw new IllegalArgumentException("插入位置冲突，请只指定一种位置");
+         if(!musicGoal.isEmpty())checkQueueRead(before);
++        AgentQueuePlacement.NamedMove named=AgentQueuePlacement.namedMove(musicGoal);
++        if(named!=null){
++            int requested=AgentQueuePlacement.uniqueNamedOccurrence(titles(before),named.source());
++            if(smart||selected.size()!=1||!sameRecording(before.get(requested),selected.get(0)))
++                throw new IllegalArgumentException("来源曲目与当前队列中指定的歌曲不符，未更改队列");
++            if(!cursorMatches(playback,before)||cursor!=lastReadCursor)
++                throw new IllegalArgumentException("无法核对当前播放位置，未更改队列");
++        }
+         int sourceNumber=AgentQueuePlacement.sourceNumber(musicGoal);
+         if(sourceNumber>0&&(sourceNumber>before.size()||selected.size()!=1||!before.get(sourceNumber-1).key().equals(selected.get(0).key())))
+             throw new IllegalArgumentException("来源曲目与用户指定的队列序号不一致，未修改");
+@@ -1384,6 +1394,13 @@ public final class AgentToolRegistry {
+         // Independent postconditions for the user's actual coordinate and the entire batch.
+         if(upcoming>0&&first-p.active!=upcoming||finalNumber>0&&first+1!=finalNumber)throw new IllegalArgumentException("目标位置核对失败，未改动队列");
+         for(int i=0;i<selected.size();i++)if(first+i>=p.after.size()||!p.after.get(first+i).key().equals(selected.get(i).key()))throw new IllegalArgumentException("批量歌曲顺序不符，未改动队列");
++        if(named!=null){
++            int anchor=AgentQueuePlacement.uniqueNamedOccurrence(titles(p.after),named.anchor());
++            int distance=named.direction()==AgentQueuePlacement.Kind.NAMED_BEFORE?-1:1;
++            if(first-anchor!=distance||p.after.size()!=before.size()
++                    ||!sameRecording(before.get(cursor),p.after.get(p.active)))
++                throw new IllegalArgumentException("未核对到指定前后顺序或原播放歌曲，未改动队列");
++        }
+         p.receipt.put("position",upcoming>0?"upcoming":slot==-2?"end":"index")
+             .put("insert_index",first).put("first_track_number",first+1).put("last_track_number",first+selected.size())
+             .put("current_track_number",p.active+1).put("added_count",p.after.size()-p.before.size())
+diff --git a/tests/NamedQueueMove171.java b/tests/NamedQueueMove171.java
+new file mode 100644
+index 0000000..91110a3
+--- /dev/null
++++ b/tests/NamedQueueMove171.java
+@@ -0,0 +1,54 @@
++package com.xingyu.music.agent;
++
++import static com.xingyu.music.agent.AgentNativeWire157.*;
++import com.xingyu.music.model.Song;
++import java.util.List;
++
++final class NamedQueueMove171 {
++    static final String REPORTED="云影放回月光前面吧，别切到那首。弄完再把停播倒计时改成二十分钟。";
++    static Song song(String id,String title){return new Song("wy",id,title,"本地样本","样本","",90000);}
++    static AgentNativeWire157 fixture(){
++        reset();
++        AgentNativeWire157 f=new AgentNativeWire157();
++        f.env.queue.clear();
++        f.env.queue.addAll(List.of(song("now","早风"),song("mark","月光"),song("other","银河"),song("from","云影")));
++        f.env.playing=f.env.queue.get(0);
++        return f;
++    }
++    static List<String> order(AgentNativeWire157 f){return f.env.queue.stream().map(s->s.title).toList();}
++    static void request(String text,java.util.function.Consumer<AgentNativeWire157> setup,List<String> after,long minutes,
++                        boolean completed,boolean attempted)throws Exception{
++        AgentNativeWire157 f=fixture();
++        try{
++            setup.accept(f);
++            Song playing=f.env.playing;
++            f.turn(text);
++            expect(after.equals(order(f)), "order: "+order(f)+" "+f.status+" "+f.answer);
++            expect(f.env.playing==playing&&f.env.playbackChanges==0&&f.env.searchCalls==0
++                    &&f.env.playlistWrites==0&&f.env.favoriteWrites==0,"unexpected side effect");
++            expect(f.env.timer==minutes*60000L,"bad timer: "+f.env.timer+" "+f.tools+" "+f.answer);
++            expect(completed=="completed".equals(f.status),"bad state "+f.status+" "+f.answer);
++            expect(bodies.isEmpty(),"unexpected model call "+bodies.size());
++            expect(f.env.writes==(attempted?1:0),"unexpected writes "+f.env.writes);
++            if(minutes>0)expect(f.tools.equals(List.of("get_play_queue","add_to_queue","set_sleep_timer")),
++                    "timer dependency/out-of-scope tool "+f.tools);
++            else expect(!f.tools.contains("set_sleep_timer"),"timer dispatched before verified move");
++        }finally{f.runtime.shutdown();}
++    }
++    public static void main(String[] args)throws Exception{
++        fakeHttps();
++        List<String> initial=List.of("早风","月光","银河","云影");
++        request(REPORTED,f->{},List.of("早风","云影","月光","银河"),20,true,true);
++        request("把《月光》挪到《云影》后边，不要播放那首。",f->{},List.of("早风","银河","云影","月光"),0,true,true);
++        request(REPORTED,f->f.env.queue.add(song("second","月光")),List.of("早风","月光","银河","云影","月光"),0,false,false);
++        request(REPORTED,f->f.env.playing=f.env.queue.get(3),initial,0,false,false);
++        request(REPORTED,f->f.env.ignoreMove=true,initial,0,false,true);
++        request("云影放回不存在的歌前面。弄完再把停播倒计时改成二十分钟。",f->{},initial,0,false,false);
++        request("云影放回月光前面。完成后再把睡眠定时改为二十分钟或三十分钟。",f->{},initial,0,false,false);
++        request("云影放回月光前面。完成后再把睡眠定时改为半个钟。",f->{},initial,0,false,false);
++        expect(AgentQueuePlacement.namedMove("云影别放回月光前面")==null,"negative route accepted");
++        expect(AgentQueuePlacement.namedMove("云影放回月光前面了吗？")==null,"question routed as write");
++        expect(AgentQueuePlacement.namedMove("如果云影移到月光之前会怎样？")==null,"hypothetical routed as write");
++        System.out.println("PASS named live queue move + verified timer, before/after, absent or duplicate anchors, current track, failed native write, negation, question and invalid timers");
++    }
++}
+diff --git a/tests/V171NamedQueueMoveTest.py b/tests/V171NamedQueueMoveTest.py
+new file mode 100644
+index 0000000..20928e8
+--- /dev/null
++++ b/tests/V171NamedQueueMoveTest.py
+@@ -0,0 +1,21 @@
++"""Real Agent runtime, scoped tool registry and journal; fake native player and no model calls."""
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from v152_registry_fixture import fixture, AGENT, ROOT, put, run
++
++with TemporaryDirectory() as directory:
++    d=Path(directory)
++    sources,jar=fixture(d)
++    sources.extend(AGENT/(name+'.java') for name in ('AgentRuntime','AgentTask','AgentGoalLoop','AgentPlaylistDraft',
++          'AgentSelection','AgentModelClient','AgentNativeWire','AgentFollowUpAuthorization'))
++    sources.extend([AGENT.parent/'data/AgentGenreCatalog.java', ROOT/'tests/FakeMusicEnv.java',
++                    ROOT/'tests/AgentNativeWire157.java', ROOT/'tests/NamedQueueMove171.java'])
++    put(d,'com/xingyu/music/agent/AgentConfigStore.java','''package com.xingyu.music.agent;
++class AgentConfigStore {
++    record Provider(boolean deepSeek,String baseUrl,String model,String apiKey) {
++        String name(){return deepSeek ? "DeepSeek" : "Agnes";}
++    }
++    Provider selected=new Provider(false,"https://example.test/v1","fixture","mock-key");
++    Provider snapshot(){return selected;}
++}''')
++    run(d,sources,jar,'com.xingyu.music.agent.NamedQueueMove171')
+diff --git a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentQueuePlacement.java b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentQueuePlacement.java
+index f485026..5df5068 100644
+--- a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentQueuePlacement.java
++++ b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentQueuePlacement.java
+@@ -89,7 +89,63 @@ public final class AgentQueuePlacement {
+         int sum=0,digit=0;for(char c:s.toCharArray()){int d="零一二三四五六七八九".indexOf(c);if(d>=0)digit=d;else{int unit=c=='十'?10:c=='百'?100:1000;sum+=(digit==0?1:digit)*unit;digit=0;}}return sum+digit;
+     }
+     private static Intent gap(String dir,String title,String prefix){return new Intent(dir.startsWith("后")||dir.equals("之后")?Kind.NAMED_AFTER:Kind.NAMED_BEFORE,0,title,prefix);}
++    // Narrow native move grammar: two literal title slots, one explicit direction,
++    // and at most one dependent sleep-timer clause. Slots still require a unique
++    // occurrence in the live queue; recognized malformed timers fail closed.
++    private static final String NAMED_TITLE="(《[^《》]{1,100}》|[\\p{L}\\p{N}·・_-]{1,40}?)";
++    private static final java.util.regex.Pattern NAMED_MOVE=java.util.regex.Pattern.compile(
++            "^(?:请|麻烦)?(?:帮我)?(?:把|将)?"+NAMED_TITLE
++            +"(?:放回|移回|移到|移动到|挪回|挪到|调回|调整到)"+NAMED_TITLE
++            +"(?:的)?(前面|前边|之前|后面|后边|之后)(?:吧)?"
++            +"(?:[,。;]?(?:别|不要|不用)(?:切歌|切到(?:那|这)首(?:歌)?|播放(?:那|这)首(?:歌)?))?"
++            +"([,。;]?(?:(?:弄完|做完|完成)(?:后)?(?:再|然后)|然后|接着|再).{1,120})?[。!]?$");
++    private static final java.util.regex.Pattern NAMED_MOVE_TIMER=java.util.regex.Pattern.compile(
++            "^[,。;]?(?:(?:弄完|做完|完成)(?:后)?(?:再|然后)|然后|接着|再)"
++            +"(?:把|将)(?:停播倒计时|停止播放倒计时|睡眠定时|暂停定时)(?:改成|改为|调到|设为|设置为)"
++            +NUM+"分钟(?:吧)?[。!]?$");
++    record NamedMove(String source,String anchor,Kind direction,int timerMinutes) { }
++    static NamedMove namedMove(String raw) {
++        java.util.regex.Matcher m=NAMED_MOVE.matcher(norm(raw)
++                .replace('「','《').replace('」','》').replace('“','《').replace('”','》'));
++        if(!m.matches())return null;
++        String source=literalMoveTitle(m.group(1)),anchor=literalMoveTitle(m.group(2));
++        if(source.isEmpty()||anchor.isEmpty())return null;
++        int minutes=-1; // no timer tail
++        if(m.group(4)!=null){
++            java.util.regex.Matcher timer=NAMED_MOVE_TIMER.matcher(m.group(4));
++            minutes=-2; // an ordered tail exists, but may not authorize a valid timer
++            if(timer.matches())try{
++                int n=ordinal(timer.group(1));
++                if(n>=1&&n<=720)minutes=n;
++            }catch(IllegalArgumentException ignored){ }
++        }
++        return new NamedMove(source,anchor,gap(m.group(3),anchor,"").kind,minutes);
++    }
++    private static String literalMoveTitle(String slot){
++        if(slot.startsWith("《"))return slot.substring(1,slot.length()-1);
++        // A negative, tentative or conjunctive clause isn't an unquoted title.
++        if(slot.matches(".*(?:别|不要|不许|不想|不用|禁止|如果|假如|为什么|怎么|如何|是否|能否|只是|先不|分钟|小时|然后|并且|同时|例如|举例).*"))
++            return "";
++        return slot;
++    }
++    static int uniqueNamedOccurrence(java.util.List<String> titles,String wanted) {
++        int found=-1;
++        for(int i=0;i<titles.size();i++)if(sameTitle(titles.get(i),wanted)){
++            if(found>=0)throw new IllegalArgumentException("当前队列中《"+wanted+"》不唯一，请明确版本或序号，未更改队列");
++            found=i;
++        }
++        if(found<0)throw new IllegalArgumentException("当前队列未找到《"+wanted+"》，未更改队列");
++        return found;
++    }
+     static Intent interpret(String raw,java.util.List<String> queueTitles){
++        NamedMove exact=namedMove(raw);
++        if(exact!=null){
++            if(exact.timerMinutes()==-2)throw new IllegalArgumentException("停播倒计时不明确，未更改队列或定时");
++            int source=uniqueNamedOccurrence(queueTitles,exact.source());
++            int anchor=uniqueNamedOccurrence(queueTitles,exact.anchor());
++            if(source==anchor)throw new IllegalArgumentException("不能把歌曲排到它自己前后");
++            return new Intent(exact.direction(),0,exact.anchor(),"");
++        }
+         String text=norm(raw);
+         java.util.List<Intent> found=new java.util.ArrayList<>();
+         java.util.regex.Matcher quoted=QUOTED.matcher(text);
+diff --git a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentSelection.java b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentSelection.java
+index f1af3ed..2fdeced 100644
+--- a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentSelection.java
++++ b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentSelection.java
+@@ -82,6 +82,16 @@ final class AgentSelection {
+     }
+ 
+     static AgentSelection parse(String input,Display prior){
++        AgentQueuePlacement.NamedMove named=AgentQueuePlacement.namedMove(input);
++        if(named!=null){
++            if(named.timerMinutes()==-2)return ask("请明确一个停播倒计时（1–720 分钟），未更改队列或定时。");
++            if(named.source().equals(named.anchor()))return ask("不能把歌曲移到它自己前后，未更改队列或定时。");
++            AgentSelection pick=new AgentSelection(Operation.PLACE,Source.RESULTS,0,1,null,"");
++            pick.byTitle=true;pick.existingOnly=true;
++            pick.titles.add(named.source());
++            pick.withTimer=named.timerMinutes()>0;
++            return pick;
++        }
+         String s=java.text.Normalizer.normalize(input,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+         // Only split off a complete, positive timer clause. Other mixed requests stay on
+         // the normal planner path instead of being truncated to just their first action.
+diff --git a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentToolRegistry.java b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentToolRegistry.java
+index 00fa39b..bddecc0 100644
+--- a/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentToolRegistry.java
++++ b/qa/android-project/app/src/main/java/com/xingyu/music/agent/AgentToolRegistry.java
+@@ -1246,6 +1246,8 @@ public final class AgentToolRegistry {
+             if(cursor<0||cursor>=before.size())throw new IllegalArgumentException("无法核实正在播放的歌曲");
+             if("remove".equals(action))p.remove(args.optInt("index",-1));
+             else if("move".equals(action)){
++                if(AgentQueuePlacement.namedMove(musicGoal)!=null)
++                    throw new IllegalArgumentException("指定曲名前后位置需要由当前队列核对，不能直接使用数字索引");
+                 int from=args.optInt("from",-1),to=args.optInt("to",-1);
+                 AgentQueuePlacement.Intent goal=AgentQueuePlacement.interpret(musicGoal,titles(before));
+                 if(goal.kind==AgentQueuePlacement.Kind.UPCOMING){
+@@ -1299,6 +1301,14 @@ public final class AgentToolRegistry {
+                 &&want.kind==AgentQueuePlacement.Kind.UNSPECIFIED)
+             throw new IllegalArgumentException("插入位置冲突，请只指定一种位置");
+         if(!musicGoal.isEmpty())checkQueueRead(before);
++        AgentQueuePlacement.NamedMove named=AgentQueuePlacement.namedMove(musicGoal);
++        if(named!=null){
++            int requested=AgentQueuePlacement.uniqueNamedOccurrence(titles(before),named.source());
++            if(smart||selected.size()!=1||!sameRecording(before.get(requested),selected.get(0)))
++                throw new IllegalArgumentException("来源曲目与当前队列中指定的歌曲不符，未更改队列");
++            if(!cursorMatches(playback,before)||cursor!=lastReadCursor)
++                throw new IllegalArgumentException("无法核对当前播放位置，未更改队列");
++        }
+         int sourceNumber=AgentQueuePlacement.sourceNumber(musicGoal);
+         if(sourceNumber>0&&(sourceNumber>before.size()||selected.size()!=1||!before.get(sourceNumber-1).key().equals(selected.get(0).key())))
+             throw new IllegalArgumentException("来源曲目与用户指定的队列序号不一致，未修改");
+@@ -1384,6 +1394,13 @@ public final class AgentToolRegistry {
+         // Independent postconditions for the user's actual coordinate and the entire batch.
+         if(upcoming>0&&first-p.active!=upcoming||finalNumber>0&&first+1!=finalNumber)throw new IllegalArgumentException("目标位置核对失败，未改动队列");
+         for(int i=0;i<selected.size();i++)if(first+i>=p.after.size()||!p.after.get(first+i).key().equals(selected.get(i).key()))throw new IllegalArgumentException("批量歌曲顺序不符，未改动队列");
++        if(named!=null){
++            int anchor=AgentQueuePlacement.uniqueNamedOccurrence(titles(p.after),named.anchor());
++            int distance=named.direction()==AgentQueuePlacement.Kind.NAMED_BEFORE?-1:1;
++            if(first-anchor!=distance||p.after.size()!=before.size()
++                    ||!sameRecording(before.get(cursor),p.after.get(p.active)))
++                throw new IllegalArgumentException("未核对到指定前后顺序或原播放歌曲，未改动队列");
++        }
+         p.receipt.put("position",upcoming>0?"upcoming":slot==-2?"end":"index")
+             .put("insert_index",first).put("first_track_number",first+1).put("last_track_number",first+selected.size())
+             .put("current_track_number",p.active+1).put("added_count",p.after.size()-p.before.size())
