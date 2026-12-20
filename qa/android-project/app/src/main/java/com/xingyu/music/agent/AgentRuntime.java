@@ -370,6 +370,51 @@ public final class AgentRuntime {
     }
 
     /** Local composer paths that can run without a model key, using native ports only. */
+    // A closed vocabulary for unambiguous, single-step turns. No free-form
+    // model arguments or writes from text snippets. All calls still go through
+    // the same task permissions, receipts, cancellation and readback as tools.
+    private static String directTool(String goal){
+        String q=java.text.Normalizer.normalize(goal,java.text.Normalizer.Form.NFKC)
+                .replaceAll("\\s+","").replaceFirst("^(?:请|麻烦)?(?:帮我)?","").replaceFirst("[!。]$","");
+        if(q.matches("(?:查看|看看|显示|列出|读取)?(?:当前|我的)?(?:播放队列|播放列表|待播队列)(?:里)?(?:有什么|有哪些歌)?[?]?"))return AgentTask.QUEUE;
+        if(q.matches("(?:查看|看看|显示|列出|读取)(?:我的|本地)?歌单|我的歌单有哪些[?]?"))return "list_playlists";
+        if(q.matches("查看播放状态|(?:现在|正在)(?:在)?(?:播放|放|听)(?:的)?(?:是)?什么歌[?]?"))return "get_now_playing";
+        if(q.matches("暂停(?:播放)?|继续播放|恢复播放|下一首|上一首|下一曲|上一曲"))return "playback_control";
+        if(q.matches("取消(?:睡眠)?定时|关闭定时器|(?:设置|设定)?(?:[1-9][0-9]{0,2}|[一二两三四五六七八九十百]{1,6})(?:分钟|小时)后(?:暂停|停止播放)"))return AgentTask.TIMER;
+        return "";
+    }
+
+    private boolean directTurn(AgentTask task,Listener listener)throws Exception{
+        String tool=directTool(task.goal);
+        if(tool.isEmpty()||task.required.size()!=1)return false;
+        JSONObject args=new JSONObject();
+        if(AgentTask.TIMER.equals(tool))args.put("minutes",task.requestedTimerMinutes());
+        if("playback_control".equals(tool)){
+            String q=task.goal.replaceAll("\\s+","");
+            args.put("action",q.contains("暂停")?"pause":q.contains("下一")?"next":q.contains("上一")?"previous":"resume");
+        }
+        if(!task.permitted(tool,args))return false;
+        JSONObject got=dispatch(task,tool,args.toString(),listener,false);
+        String answer=nativeAnswer(task);
+        if(got.optBoolean("success")&&task.complete()){
+            if("get_now_playing".equals(tool)){
+                JSONObject state=got.getJSONObject("playback"),song=state.optJSONObject("song");
+                answer=song==null?"当前没有歌曲。":(state.optBoolean("playing")?"正在播放":"当前曲目")+"《"+
+                        song.optString("title")+"》 · "+song.optString("artist");
+            }else if("list_playlists".equals(tool)){
+                JSONArray lists=got.getJSONArray("playlists");
+                StringBuilder summary=new StringBuilder("我的歌单（"+lists.length()+" 个）");
+                for(int i=0;i<Math.min(50,lists.length());i++){
+                    JSONObject row=lists.getJSONObject(i);
+                    summary.append("\n").append(i+1).append(". ").append(row.optString("name"))
+                           .append(" · ").append(row.optInt("track_count")).append(" 首");
+                }
+                answer=summary.toString();
+            }
+        }
+        end(task,listener,answer);return true;
+    }
+
     public static boolean nativeQueueChoice(String goal){
         if(goal==null)return false;
         String clean=goal.trim();
@@ -377,7 +422,8 @@ public final class AgentRuntime {
                 ||AgentPlaylistDraft.parse(clean)!=null||AgentRecommendation.parse(clean)!=null)return true;
         if(AgentQueuePlacement.asksPosition(clean)||AgentSelection.nativeAnchor(clean))return true;
         AgentSelection s=AgentSelection.parse(clean,null);
-        return s!=null&&(s.byTitle||s.source==AgentSelection.Source.QUEUE&&(s.picker||s.titles.size()==1||s.routing()));
+        return !directTool(clean).isEmpty()||s!=null&&(s.op==AgentSelection.Operation.ASK||s.op==AgentSelection.Operation.CHECK||
+                s.op==AgentSelection.Operation.SAVE&&!s.freshRecommendations||s.byTitle||s.source==AgentSelection.Source.QUEUE&&(s.picker||s.titles.size()==1||s.routing()));
     }
     private static boolean isResume(String clean){
         return clean.matches("(?:请|帮我)?(?:继续|恢复)(?:上次|上一个|刚才)(?:未完成的|的)?任务[。！!]?");
@@ -515,6 +561,7 @@ public final class AgentRuntime {
             if(task.recommendation!=null&&(task.recommendation.direct()||provider.apiKey().trim().isEmpty())){
                 recommend(task,listener);return;
             }
+            if(previous==null&&directTurn(task,listener))return;
             requireKey(provider);
             if(task.needsPlanner()){
                 if(listener!=null)listener.onStatus("正在规划任务步骤");

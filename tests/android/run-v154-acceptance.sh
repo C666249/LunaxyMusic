@@ -168,7 +168,7 @@ choicepkg=com.xingyu.music.choiceaccept155
 choiceclass=com.xingyu.music.qa.V154ChoiceInstrumentation
 if [[ "${LUNAXY_162_AGENT:-0}" == 1 || "${LUNAXY_163_AGENT:-0}" == 1 ]]; then
     "${adb[@]}" install -t "$debug"
-    for feature in Loop Queue Taste; do
+    for feature in Queue Loop Taste; do
         pkg="com.xingyu.music.accept162${feature,,}"
         class="com.xingyu.music.qa.V162${feature}Instrumentation"
         source="$root/tests/android/V162${feature}Instrumentation.java"

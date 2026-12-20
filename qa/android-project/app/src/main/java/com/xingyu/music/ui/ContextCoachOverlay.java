@@ -32,6 +32,7 @@ public final class ContextCoachOverlay extends FrameLayout {
     private final RectF haloRect = new RectF();
 
     private final LinearLayout card;
+    public LinearLayout tipSurface() { return card; }
     private final TextView titleView;
     private final TextView bodyView;
     private final TextView laterView;

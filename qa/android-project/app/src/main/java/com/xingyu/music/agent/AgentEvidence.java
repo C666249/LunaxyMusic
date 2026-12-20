@@ -102,6 +102,7 @@ final class AgentEvidence {
         if(any(withoutPlaylistTransfer(s),"加入","添加","加进","插入","移到","移动","调整","编辑","删除","移除","去掉","撤销")
                 &&any(s,"队列","接下来播放","待播","下一首后","下一首前"))out.add("queue");
         if(s.contains("歌单")&&any(s,"创建","新建","加入","添加","加进","写进","移除","去掉","删除","改名","重命名","重排","排序"))out.add("playlist");
+        if(s.matches("(?:请|麻烦)?(?:帮我)?(?:取消定时|关闭定时器)[!。]?"))out.add("timer");
         if(any(s,"睡眠定时","定时关闭","定时停止","分钟后","小时后")){
             boolean positive=positiveTimer(s);
             if(positive)out.add("timer");

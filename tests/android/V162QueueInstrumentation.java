@@ -24,6 +24,10 @@ import com.xingyu.music.data.PlaybackSessionStore;
 import com.xingyu.music.model.Song;
 import com.xingyu.music.ui.AgentPanel;
 import java.io.FileOutputStream;
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import com.xingyu.music.download.OfflineStore;
 import java.lang.reflect.*;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -151,6 +155,20 @@ public final class V162QueueInstrumentation extends Instrumentation {
             ask("取消睡眠定时");done();
             check(main.agentPlaybackState().getLong("sleep_timer_remaining_ms")==0,"cancel timer");
             queue("axyzuvbcde");
+            OfflineStore audio=new OfflineStore(c);
+            List<Song> samples=List.of(new Song("local","first","测试一","甲","","",60000),
+                    new Song("local","second","测试二","乙","","",60000));
+            for(Song sample:samples)audio.putLocalCopy(sample,makeTone(c),"audio/wav");
+            main.agentPlayQueue(samples,0);
+            waitUntil(()->main.agentPlaybackState().optBoolean("playing")&&main.agentPlaybackState().optLong("position_ms")>100);
+            for(String prompt:List.of("暂停","继续播放","下一首","上一首","暂停播放")){
+                ask(prompt);done();
+                JSONObject player=main.agentPlaybackState();
+                check("done".equals(task().optString("phase"))&&
+                      player.getBoolean("playing")==!prompt.startsWith("暂停")&&
+                      player.getInt("queue_index")==("下一首".equals(prompt)?1:0),
+                      prompt+" actual player state "+player.optInt("queue_index"));
+            }
             out.putString("stream","\nPASS 162 queue editor\n"+report+"\n");
             out.putString("checks",report.toString());
             finish(Activity.RESULT_OK,out);
@@ -159,6 +177,17 @@ public final class V162QueueInstrumentation extends Instrumentation {
             out.putString("failure",failure);out.putString("stream","\nFAIL 162 queue editor: "+report+"\n"+failure);
             finish(Activity.RESULT_CANCELED,out);
         }
+    }
+    private File makeTone(Context c) throws Exception {
+        int samples=16_000*60,bytes=samples*2;
+        ByteBuffer b=ByteBuffer.allocate(44+bytes).order(ByteOrder.LITTLE_ENDIAN);
+        b.put(new byte[]{'R','I','F','F'}).putInt(bytes+36).put(new byte[]{'W','A','V','E','f','m','t',' '});
+        b.putInt(16).putShort((short)1).putShort((short)1).putInt(16000).putInt(32000).putShort((short)2).putShort((short)16);
+        b.put(new byte[]{'d','a','t','a'}).putInt(bytes);
+        for(int i=0;i<samples;i++)b.putShort((short)(3400*Math.sin(i*2*Math.PI*440/16000)));
+        File f=new File(c.getFilesDir(),"qa-generated-440hz.wav");
+        try(FileOutputStream out=new FileOutputStream(f)){out.write(b.array());}
+        return f;
     }
     private static String ids(List<Song> items){
         StringBuilder result=new StringBuilder();for(Song song:items)result.append(song.sourceId);return result.toString();
@@ -232,6 +261,8 @@ public final class V162QueueInstrumentation extends Instrumentation {
         SystemClock.sleep(360);
     }
     private void ask(String text)throws Exception{
+        android.util.Log.i("V171","ask "+text);
+        Bundle progress=new Bundle();progress.putString("stream","\nComposer: "+text+"\n");sendStatus(1,progress);
         ui(()->{panel.setInputText(text);View send=desc(panel,"发送给 Agent");
             check(send!=null&&send.performClick(),"composer submitted "+text);return null;});
     }

@@ -75,6 +75,7 @@ public final class AgentPanel extends FrameLayout {
         AgentTasteFeedback store=callbacks==null?null:callbacks.feedback();
         if(store==null||offer==null)return;
         feedbackCard=new AgentFeedbackCard(getContext(),store,offer,this::manageFeedback);
+        frost(feedbackCard,false);
         LinearLayout.LayoutParams lp=Ui.lp(-1,-2);Ui.margins(lp,5,3,10,7,getContext());
         messages.addView(feedbackCard,lp);
         // Include the new controls at the live edge; never pull a reader back.
@@ -693,6 +694,7 @@ public final class AgentPanel extends FrameLayout {
         }
         if (receiptPanel == null) {
             receiptPanel = new AgentReceiptPanel(getContext(), receipt);
+            frost(receiptPanel,false);
             LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
             lp.setMargins(Ui.dp(getContext(), 6), Ui.dp(getContext(), 6),
                     Ui.dp(getContext(), 10), Ui.dp(getContext(), 6));
@@ -822,12 +824,12 @@ public final class AgentPanel extends FrameLayout {
     }
 
 
-    private GradientDrawable contextGlass() {
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{Color.rgb(25, 39, 65), Color.rgb(21, 27, 51), Color.rgb(51, 37, 88)});
-        g.setCornerRadius(Ui.dp(getContext(), 19));
-        g.setStroke(Ui.dp(getContext(), 1), Color.argb(59, 170, 205, 250));
-        return g;
+    private void frost(View owner, boolean overlay) {
+        // Inline cards are inside the recorded transcript. Only overlays can sample it.
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            owner.setBackground(new LabLiquidGlassDrawable(owner,24f,agentStars,null,
+                    overlay ? transcript : null,null,null,LabLiquidGlassDrawable.presetValues(2)));
+        else owner.setBackground(Ui.transientGlass(24f,getContext()));
     }
 
     private void dismissMessageActions() {
@@ -851,7 +853,7 @@ public final class AgentPanel extends FrameLayout {
 
         LinearLayout menu = Ui.column(getContext());
         menu.setPadding(Ui.dp(getContext(), 7), Ui.dp(getContext(), 8), Ui.dp(getContext(), 7), Ui.dp(getContext(), 8));
-        menu.setBackground(contextGlass());
+        frost(menu,true);
         menu.setElevation(Ui.dp(getContext(), 16));
         TextView caption = Ui.text(getContext(), "消息操作", 10.8f, Color.rgb(161, 185, 220), true);
         caption.setPadding(Ui.dp(getContext(), 12), Ui.dp(getContext(), 5), 0, Ui.dp(getContext(), 7));
@@ -920,7 +922,7 @@ public final class AgentPanel extends FrameLayout {
         LinearLayout card = Ui.column(getContext());
         // Compact, editorial permission chip. Keep the same single-use authorization callback.
         card.setPadding(Ui.dp(getContext(), 12), Ui.dp(getContext(), 10), Ui.dp(getContext(), 12), Ui.dp(getContext(), 10));
-        card.setBackground(contextGlass());
+        frost(card,true);
         TextView headline = Ui.text(getContext(), title == null ? "需要一次确认" : title, 12.8f, Color.WHITE, true);
         card.addView(headline, Ui.lp(-1, -2));
         TextView body = Ui.text(getContext(), description == null ? "这一步会改动本地歌单或队列。" : description, 10.5f, Color.rgb(176, 192, 217), false);
