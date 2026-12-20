@@ -58,6 +58,18 @@ final class AgentPlaylistPolicy163 {
 
     static void correction(PlaylistCreation158 t)throws Exception{
         t.seed("private-playlist-id","A");
+        // Captured failure shape on Agnes: one intent, twelve calls, length stop.
+        JSONObject[] burst=new JSONObject[12];
+        for(int i=0;i<burst.length;i++)burst[i]=fn("bad_"+i,TOOL,PHONE.args().put("minutes",99).toString());
+        reset();json(envelope(message(burst),"length"));reply("fresh",PHONE.args());
+        t.turn(PHONE.text());zero(t,"proposal retry wrote before approval");
+        t.check(t.form!=null&&bodies.size()==2&&t.tools.equals(List.of(TOOL,REC))
+                &&!bodies.get(1).getBoolean("stream")&&!bodies.get(1).toString().contains("bad_")
+                &&!bodies.get(1).getBoolean("parallel_tool_calls")
+                &&!bodies.get(1).getJSONArray("messages").similar(bodies.get(0).getJSONArray("messages")),"expected fresh JSON after burst");
+        t.choose((int[])null);
+        reset();json(envelope(message(burst),"length"));json(envelope(message(burst),"length"));
+        t.turn(PHONE.text());stopped(t,2,"bounded burst recovery");
         reset();reply("first",PHONE.args().put("minutes",99));reply("second",PHONE.args());
         t.turn(PHONE.text());
         zero(t,"a corrective proposal is not an approval");
