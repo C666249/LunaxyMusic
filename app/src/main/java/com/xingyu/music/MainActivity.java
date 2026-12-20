@@ -1157,6 +1157,34 @@ public final class MainActivity extends Activity implements PlaybackService.List
         renderTab();
     }
 
+    // onResume also fires for transient permissions and system dialogs.
+    // One visit spans onStart through onStop, including any such interruptions.
+    private int updateVisit;
+    private boolean updateVisitActive;
+    @Override protected void onStart() {
+        super.onStart();
+        updateVisitActive=true;
+        int visit=++updateVisit;
+        getWindow().getDecorView().postDelayed(()->{
+            if(isUpdateVisit(visit))com.xingyu.music.update.LabUpdater.checkAutomatically(this,visit);
+        },900);
+    }
+    @Override protected void onStop() {
+        updateVisitActive=false;
+        super.onStop();
+    }
+    public boolean isUpdateVisit(int visit) {
+        return updateVisitActive&&updateVisit==visit&&!isFinishing()&&!isDestroyed();
+    }
+    public boolean canPresentUpdate() {
+        return startupComplete&&playerVisualsResumed&&hasWindowFocus()&&modalOverlay!=null
+                &&modalOverlay.getVisibility()!=View.VISIBLE
+                &&(onboardingOverlay==null||!onboardingOverlay.isShown())
+                &&(contextCoachOverlay==null||!contextCoachOverlay.isShown())
+                &&(busyOverlay==null||!busyOverlay.isShown())
+                &&(agentPanel==null||!agentPanel.isShown());
+    }
+
     @Override protected void onResume() {
         super.onResume();
         playerVisualsResumed = true;

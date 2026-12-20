@@ -58,6 +58,19 @@ final class AgentPlaylistPolicy163 {
 
     static void correction(PlaylistCreation158 t)throws Exception{
         t.seed("private-playlist-id","A");
+        // Captured failure shape on Agnes: one intent, twelve calls, length stop.
+        JSONObject[] burst=new JSONObject[12];
+        for(int i=0;i<burst.length;i++)burst[i]=fn("bad_"+i,TOOL,PHONE.args().put("minutes",99).toString());
+        reset();json(envelope(message(burst),"length"));reply("fresh",PHONE.args());
+        t.turn(PHONE.text());zero(t,"proposal retry wrote before approval");
+        t.check(t.form!=null&&bodies.size()==2&&t.tools.equals(List.of(TOOL,REC))
+                &&!bodies.get(1).getBoolean("stream")&&!bodies.get(1).toString().contains("bad_")
+                &&!bodies.get(1).getBoolean("parallel_tool_calls")
+                &&!bodies.get(1).getJSONArray("messages").similar(bodies.get(0).getJSONArray("messages")),"expected fresh JSON after burst");
+        t.choose((int[])null);
+        reset();json(envelope(message(burst),"length"));json(envelope(message(burst),"length"));
+        t.turn(PHONE.text());zero(t,"repeated burst");t.check(t.form==null&&bodies.size()==2&&t.tools.isEmpty(),"bounded burst recovery");
+        for(JSONObject request:bodies)isolated(request,PHONE,false);
         reset();reply("first",PHONE.args().put("minutes",99));reply("second",PHONE.args());
         t.turn(PHONE.text());
         zero(t,"a corrective proposal is not an approval");
@@ -100,6 +113,15 @@ final class AgentPlaylistPolicy163 {
                 "让你选三首R&B放进《夜晚 R&B》歌单",
                 "我从爵士选两首放进歌单《夜晚 R&B》，30分钟后暂停，再帮我点赞")){
             reset();t.turn(bad);stopped(t,0,"unsupported or inverted role "+bad);
+        }
+        for(String verb:List.of("圈","勾","选定","挑出")){
+            String request="摇滚来一批吧；我要从里面"+verb+"三首，塞进歌单「夜晚 R&B」。过二十分钟暂停。";
+            reset();reply("plan",new JSONObject().put("selection","我选3首").put("minutes",20));t.turn(request);
+            JSONArray options=bodies.get(0).getJSONArray("tools").getJSONObject(0).getJSONObject("function")
+                    .getJSONObject("parameters").getJSONObject("properties").getJSONObject("selection").getJSONArray("enum");
+            t.check(options.length()==1&&"我选3首".equals(options.getString(0))
+                    &&t.form!=null&&t.form.expectedCount==3&&t.form.labels.size()==5,"pick quota became pool "+verb);
+            t.choose((int[])null);zero(t,"misread pick changed state");
         }
         String read="歌单《夜晚 R&B》有没有好听的爵士，介绍几首里面收录的歌曲";
         t.check(AgentPlaylistPlanner.inspect(new AgentTask(read))==null,"read-only playlist lookup hijacked");

@@ -56,6 +56,21 @@ public final class LabUpdater {
     }
     private static String lastOutcome(android.content.Context a){return a.getSharedPreferences(UPDATE_STATE,0).getString("last","");}
     private LabUpdater(){}
+    private static int checkGeneration; // main thread only
+    private static java.lang.ref.WeakReference<LabUpdatePanel> offer=new java.lang.ref.WeakReference<>(null);
+    public static void checkAutomatically(MainActivity a,int visit){
+        Channel selected=channel(a.getPackageName());
+        LabUpdatePanel shown=offer.get();
+        if(selected==null||!a.isUpdateVisit(visit)||busy.get()
+                ||shown!=null&&shown.belongsTo(a)&&shown.isShowing())return;
+        // Only download on explicit acceptance. A manual check supersedes this one.
+        fetch(a,selected,null,visit,++checkGeneration);
+    }
+    private static void whenReady(MainActivity a,int visit,int generation,Runnable present){
+        if(!a.isUpdateVisit(visit)||generation!=checkGeneration||busy.get())return;
+        if(a.canPresentUpdate())present.run();
+        else a.getWindow().getDecorView().postDelayed(()->whenReady(a,visit,generation,present),800);
+    }
     public static void check(MainActivity a){
         Channel selected = channel(a.getPackageName());
         if(selected==null)return;
@@ -68,9 +83,12 @@ public final class LabUpdater {
         LabUpdatePanel p = new LabUpdatePanel(a, "检查更新", "正在检查 " + selected.label + " 发布渠道…");
         p.addProgress(true);
         p.show();
+        fetch(a,selected,p,0,++checkGeneration);
+    }
+    private static void fetch(MainActivity a,Channel selected,LabUpdatePanel p,int visit,int generation){
         new Thread(()->{
             try{
-                cleanup(a);
+                if(p!=null)cleanup(a);
                 JSONObject m=new JSONObject(readText(selected.manifest));
                 PackageInfo old=a.getPackageManager().getPackageInfo(selected.packageName,signFlags());
                 int code=m.getInt("versionCode"); String name=m.getString("versionName"),url=m.getString("apkUrl");
@@ -82,17 +100,25 @@ public final class LabUpdater {
                     || !url.equals(selected.apk(code))
                     ||!sha.matches("[0-9a-f]{64}")||!signer.matches("[0-9a-f]{64}")||size<=0||size>MAX_APK)throw new IOException("更新清单不合法");
                 if(!signer.equals(cert(old)))throw new IOException("签名不同，禁止覆盖；请先迁移至固定签名版");
-                if(code<=version(old)){finish(a,p,"当前已是最新 " + selected.label + " 版本");return;}
-                a.runOnUiThread(()->{
-                    boolean visible = p.isShowing();
-                    p.dismiss();busy.set(false);if(!alive(a)||!visible)return;
+                if(code<=version(old)){if(p!=null)finish(a,p,"当前已是最新 " + selected.label + " 版本");return;}
+                String notes=m.optString("releaseNotes","").trim();
+                Runnable present=()->{
                     LabUpdatePanel prompt = new LabUpdatePanel(a, "发现 " + selected.label + " 新版本",
                             name+" · "+String.format(Locale.ROOT,"%.1f MB",size/1048576.0)+"\n保留原有应用数据。"
                             +(lastOutcome(a).isEmpty()?"":"\n上次更新："+lastOutcome(a)));
-                    prompt.actions("稍后",null,"下载并安装",()->download(a,selected,code,name,url,sha,signer,size));
+                    prompt.addReleaseNotes(notes.isEmpty()?"发布者未提供本版更新说明。":notes.substring(0,Math.min(1000,notes.length())));
+                    prompt.actions("本次跳过",null,"立即更新",()->download(a,selected,code,name,url,sha,signer,size));
+                    offer=new java.lang.ref.WeakReference<>(prompt);
                     prompt.show();
+                };
+                a.runOnUiThread(()->{
+                    if(p==null){whenReady(a,visit,generation,present);return;}
+                    boolean visible=p.isShowing();
+                    p.dismiss();busy.set(false);
+                    if(alive(a)&&visible)present.run();
                 });
             }catch(Exception e){
+                if(p==null)return; // offline and invalid automatic responses stay silent
                 String reason="检查失败："+RangeApkDownload.describe(e);recordOutcome(a,reason);
                 a.runOnUiThread(()->{busy.set(false);if(alive(a)&&p.isShowing())p.failure(reason,()->check(a));else if(alive(a))say(a,reason);});
             }

@@ -48,17 +48,21 @@ final class AgentTask {
 
     AgentTask(String input) throws Exception {this(input,null,false);}
     AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites) throws Exception {
-        this(input,previous,reconcileFavorites,null);
+        this(input,previous,reconcileFavorites,null,null);
     }
     AgentTask(String input,AgentPlaylistDraft proposed)throws Exception{
-        this(input,null,false,proposed);
+        this(input,null,false,proposed,null);
     }
-    private AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites,AgentPlaylistDraft proposed)throws Exception{
+    static AgentTask bound(String input,AgentSelection pick)throws Exception{
+        return new AgentTask(input,null,false,null,pick);
+    }
+    private AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites,AgentPlaylistDraft proposed,
+                      AgentSelection bound)throws Exception{
         queuePositionCheck=proposed==null&&!reconcileFavorites&&AgentQueuePlacement.asksPosition(input);
         AgentPlaylistDraft parsed=proposed!=null?proposed:queuePositionCheck||reconcileFavorites?null:AgentPlaylistDraft.parse(input);
         // A grounded composite carries a style, explicit picker and independent
         // timer. Do not drop any of those slots by routing it as an ordinal.
-        selection=proposed!=null||queuePositionCheck||parsed!=null&&parsed.timed()?null:
+        selection=bound!=null?bound:proposed!=null||queuePositionCheck||parsed!=null&&parsed.timed()?null:
                 reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
         draft=selection==null?parsed:null;
@@ -150,6 +154,16 @@ final class AgentTask {
         for(String dep:dependencies)if(!key.equals(dep)&&required.contains(dep))deps.put(dep);
         edges.put(key,deps);
     }
+    static boolean upcomingQuestion(String text){
+        String q=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        return q.matches("(?:请|麻烦)?(?:帮我)?(?:看看|看下|看一下|查查|查一下)?(?:后头|后面|接下来|待会儿?)"
+                +"(?:还)?(?:会|要|将)?(?:排了|排着|有|播|放|播放)(?:些)?(?:啥|什么|哪些|哪几首)(?:歌|曲子)?[呢啊]?[?。!]?");
+    }
+    static boolean currentQuestion(String text){
+        String q=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFKC).replaceAll("\\s+","");
+        return q.matches("(?:请问|请|麻烦|帮我)?(?:耳机里|音响里)?(?:这会儿?|此刻|现在|这时候|正在)"
+                +"(?:正?在)?(?:播放|唱|放|听|响)(?:着)?(?:的)?(?:是)?(?:什么歌|啥歌|啥|哪一?首歌?|哪一?曲|什么歌名)[呢呀啊]?[?。!]?");
+    }
     private void derive(String text)throws Exception {
         Set<String> writes=AgentEvidence.required(text);
         hasExplicitFollowUp=any(text,"上一条","刚才","那几首","这几首","上面几首","刚推荐","上面那","它们","这首","那首","上面第","上一首推荐");
@@ -185,7 +199,7 @@ final class AgentTask {
         if(any(text,"历史操作","最近操作","操作历史","操作记录","上次操作","最近的操作")){
             need(ACTIVITY);enable("get_recent_actions");
         }
-        if(writes.contains("queue") || any(text,"播放队列","待播队列","接下来的歌","播放列表","待播位置","队列里")
+        if(upcomingQuestion(text)||writes.contains("queue") || any(text,"播放队列","待播队列","接下来的歌","播放列表","待播位置","队列里")
                 ||writes.contains("playlist")&&text.contains("队列")){
             need(QUEUE_VIEW);enable(QUEUE);
             if(writes.contains("queue")){
@@ -217,7 +231,7 @@ final class AgentTask {
         if(writes.contains("control")){need("control");enable("playback_control","get_now_playing");}
         if(writes.contains("timer")){need("timer");enable(TIMER);}
         if(writes.contains("mode")){need("mode");enable("set_listening_mode");}
-        if(any(text.replace("播放列表","").replace("播放队列",""),"在播放","在放","现在听","播放状态","播到哪","正在听","当前歌曲","当前曲目","现在放","现在播")&&!writes.contains("play")){
+        if(((required.isEmpty()&&currentQuestion(text))||any(text.replace("播放列表","").replace("播放队列",""),"在播放","在放","现在听","播放状态","播到哪","正在听","当前歌曲","当前曲目","现在放","现在播"))&&!writes.contains("play")){
             need(CURRENT);enable("get_now_playing");
         }
         if(any(text,"联网","网上","网页","榜单","新闻","网站","链接","浏览器")){

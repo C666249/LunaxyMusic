@@ -80,6 +80,7 @@ final class AgentPlaylistPlanner {
         // A number attached to the candidate *noun* is already typed, not
         // interchangeable with a pick quota. Keep all other roles with the model.
         int explicitPool=-1,explicitPick=-1,mentions=0,previous=0;
+        boolean pickQuota=false;
         Matcher n=AMOUNT.matcher(effects);
         while(n.find()){
             int amount;
@@ -97,6 +98,7 @@ final class AgentPlaylistPlanner {
             // evidence about the *role* of a quantity, not just its value.
             String before=effects.substring(previous,n.start());
             int boundary=Math.max(before.lastIndexOf(','),Math.max(before.lastIndexOf('。'),before.lastIndexOf(';')));
+            if(!unspecified&&before.substring(boundary+1).matches(".*(?:挑|勾|圈|选|筛)(?:出|中|的|定|上|好|取|中的|出来)?$"))pickQuota=true;
             if(picker(before.substring(boundary+1).replace("候选","").replace("备选",""))){
                 unsafe|=explicitPick!=-1&&explicitPick!=amount;
                 explicitPick=amount;
@@ -104,6 +106,9 @@ final class AgentPlaylistPlanner {
             previous=n.end();
             if(!unspecified)counts.add(amount);
         }
+        // In “我圈三首” the only amount modifies a pick verb. Leaving
+        // the pool unspecified rules out “offer three, pick any”.
+        if(counts.size()==1&&explicitPool<0&&pickQuota)explicitPool=0;
         if(counts.size()==2){
             // Keep the expressed roles, not min/max. “Offer two; I pick
             // three” must be clarified, never rewritten as pick two of three.
@@ -222,7 +227,7 @@ final class AgentPlaylistPlanner {
                 .put(new JSONObject().put("role","user").put("content",goal));
         JSONObject schema=schema();
         JSONObject request=new JSONObject().put("model",provider.model()).put("messages",messages)
-                .put("tools",new JSONArray().put(tool(schema))).put("tool_choice","auto")
+                .put("tools",new JSONArray().put(tool(schema))).put("tool_choice",AgentSemanticPlan.toolChoice(provider.baseUrl(),TOOL))
                 .put("temperature",0).put("max_tokens",320);
         client.allowRetry(false);
         String lastId="";
@@ -258,7 +263,7 @@ final class AgentPlaylistPlanner {
             if(listener!=null)listener.onToolResult(TOOL,issue==null,result.toString());
             guard.check();
             if(issue==null)return bind(original,args,trace.put("state","validated"));
-            if(!shape||round==2)break;
+            if(!shape||round==2||client.requests()>=2)break;
             messages.put(message).put(new JSONObject().put("role","tool").put("tool_call_id",id)
                     .put("content",result.put("instruction","请只修正原方案，重新调用一次。").toString()));
         }

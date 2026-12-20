@@ -158,9 +158,66 @@ public final class AgentPlanner156 implements AgentRuntime.Listener {
         check(AgentModelClient.requests.size()==2&&trace.isEmpty()&&!"completed".equals(status)&&env.writes==3,"no progress budget");
         System.out.println("PASS 156 deterministic missing-step recovery, provider timeout before mutation, remaining timer only, bounded unbound requests");
     }
+    String visible()throws Exception{
+        var field=AgentRuntime.class.getDeclaredField("displayed");field.setAccessible(true);
+        var rows=((AgentSelection.Display)field.get(rt)).rows;
+        String result="";
+        for(int i=0;i<rows.length();i++)result+=rows.getJSONObject(i).getString("title");
+        check(result.length()==5,"expected five fixture titles: "+result);
+        return result;
+    }
+    static String ids(List<Song> songs){return String.join("",songs.stream().map(s->s.sourceId).toList());}
+    void semantic()throws Exception{
+        for(String item:List.of("刚才的奇数位|[1,3,5]","那组里偶数位|[2,4,6]","刚刚那组从后往前|[6,5,4,3,2,1]",
+                "刚才第一首和第三首|[1,3]","倒数第二首|[5]","掐头去尾|[2,3,4,5]","第四首和第二首|[4,2]",
+                "第一个和最后一个|[1,6]","倒数第八首|[]","第2首和第二首|[]")){
+            String[] spec=item.split("[|]");
+            check(spec[1].equals(String.valueOf(AgentSemanticPlan.coordinates(spec[0],6))),"local coordinates "+item);
+        }
+        String goal="刚刚那一组掐头去尾，等这首结束就按原顺序听剩下的";
+        String name="propose_music_intent";
+        check(((JSONObject)AgentSemanticPlan.toolChoice("https://apihub.agnes-ai.com/v1",name))
+                .getJSONObject("function").getString("name").equals(name)
+                &&"auto".equals(AgentSemanticPlan.toolChoice("https://example.invalid/v1",name)),"provider choice");
+        turn("介绍一下节奏与布鲁斯",text("R&B"));
+        check(!AgentModelClient.requests.get(0).has("tools")&&"answered".equals(status),"chat leaked tools");
+        JSONObject proposal=new JSONObject().put("action","queue_next").put("positions",new JSONArray("[2,3,4]"));
+        turn("给我5首R&B");turn(goal,call(name,proposal));
+        check(choice!=null&&env.writes==0&&choice.title.contains("接下来播放"),"unconfirmed proposal");
+        check(AgentModelClient.requests.get(0).getJSONArray("tools").length()==1
+                &&!AgentModelClient.requests.get(0).toString().contains("song_ref"),"capability leak");
+        pick((int[])null);check(env.writes==0,"cancelled write");
+        for(JSONObject wrong:List.of(new JSONObject(proposal.toString()).put("positions",new JSONArray("[1,6]")),
+                new JSONObject(proposal.toString()).put("positions",new JSONArray("[1,1]")),
+                new JSONObject(proposal.toString()).put("song_refs",new JSONArray().put("song_1")),
+                new JSONObject(proposal.toString()).put("action","delete_playlist"))){
+            turn("给我5首R&B");turn(goal,call(name,wrong));
+            check(choice==null&&env.writes==0&&env.playlistWrites==0,"escaped invalid scope");
+        }
+        turn("给我5首R&B");String titles=visible();
+        turn(goal,call(name,new JSONObject().put("action","queue_end").put("positions",new JSONArray("[1,2,3]"))));
+        check(choice!=null&&choice.title.contains("接下来播放")&&env.writes==0,"native order beats plausible wrong plan");
+        pick(0);
+        check(env.writes>0&&Collections.frequency(trace,"add_to_queue")==1&&ids(env.queue).equals("A"+titles.substring(1,4)+"BCDE")
+                &&"completed".equals(status),"proposal exact order "+titles+" got "+ids(env.queue));
+        turn("给我5首R&B");titles=visible();turn("给倒数第二首点个红心",call(name,new JSONObject().put("action","favorite")
+                .put("positions",new JSONArray("[2]"))));
+        check(choice!=null&&env.favoriteWrites==0,"reverse ordinal became forward write");
+        pick(0);check(env.favorites.size()==1&&titles.substring(3,4).equals(ids(env.favorites)),"wrong favorite");
+        turn("耳机里这会儿响的是啥",call(name,new JSONObject().put("action","now")));
+        check("completed".equals(status)&&trace.equals(List.of("get_now_playing")),"semantic read");
+        for(String q:List.of("此刻放的是啥歌","这会儿唱的是哪一曲","现在听的是哪首歌","音响里现在响的是什么歌？")){
+            turn(q);check(trace.equals(List.of("get_now_playing"))&&AgentModelClient.requests.isEmpty()&&"completed".equals(status),"native current "+q);
+        }
+        check(!AgentTask.currentQuestion("现在播放列表里都有啥歌"),"queue scope");
+        for(String q:List.of("看看后头排了啥","后面还会放什么歌？","接下来排了哪些歌","后面排着什么")){
+            turn(q);check(trace.equals(List.of("get_play_queue"))&&AgentModelClient.requests.isEmpty()&&"completed".equals(status),"queue question "+q);
+        }
+        System.out.println("PASS 171 grounded semantics: cancel, invalid action/id/index, list order, favorite, now");
+    }
     interface Replay{void run(AgentPlanner156 t)throws Exception;}
     public static void main(String[] args)throws Exception {
-        for(Replay scenario:List.<Replay>of(AgentPlanner156::catalog,AgentPlanner156::disambiguate,AgentPlanner156::shortOrdinal,AgentPlanner156::guard,AgentPlanner156::consent,AgentPlanner156::recovery)){
+        for(Replay scenario:List.<Replay>of(AgentPlanner156::semantic,AgentPlanner156::catalog,AgentPlanner156::disambiguate,AgentPlanner156::shortOrdinal,AgentPlanner156::guard,AgentPlanner156::consent,AgentPlanner156::recovery)){
             AgentPlanner156 t=new AgentPlanner156();try{scenario.run(t);}finally{t.rt.shutdown();}
         }
     }
