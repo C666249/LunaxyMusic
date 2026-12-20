@@ -35,6 +35,8 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
     private boolean isolated;
     private String phase="setup";
     private final StringBuilder checks=new StringBuilder();
+    private final StringBuilder failures=new StringBuilder();
+    private int checksFailed;
     @Override public void onCreate(Bundle args){
         super.onCreate(args);
         isolated=args!=null&&"1".equals(args.getString("isolated_emulator"));
@@ -86,32 +88,36 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
             check("abcd".equals(queue()),"initial exact queue order");
             JSONObject before=main.agentPlaybackState();
 
-            phase="live model plain chat";
+            runScenario("live model plain chat",()->{
             ask("爵士乐里的切分节奏是什么意思？用一句中文解释。");
             JSONObject chat=task();
             check(chat.optBoolean("answered")&&"abcd".equals(queue()),"live text reply with unchanged queue");
+            });
 
-            phase="live model queue read";
+            runScenario("live model queue read",()->{
             ask("我当前的播放列表里有啥");
             JSONObject read=task();
             check("done".equals(read.optString("phase"))&&verified(read,"get_play_queue")
                     &&"abcd".equals(queue()),"live queue query and native readback, no mutation");
+            });
 
-            phase="read-only queue paraphrase";
+            runScenario("read-only queue paraphrase",()->{
             ask("我先保持原样。接下来排着哪些歌？列出来就好，别动顺序。");
             JSONObject phrased=task();
             check("done".equals(phrased.optString("phase"))&&verified(phrased,"get_play_queue")
                     &&"abcd".equals(queue()),"natural queue paraphrase verified without writes");
+            });
 
-            phase="read-only recommendations";
+            runScenario("read-only recommendations",()->{
             ask("推荐几首歌但不要播放");
             JSONObject recommendations=task();
             check("done".equals(recommendations.optString("phase"))
                     &&verified(recommendations,"get_personalized_recommendations")&&"abcd".equals(queue())
                     &&main.agentPlaybackState().optBoolean("playing")==before.optBoolean("playing"),
                     "read-only recommendations were verified without changing playback");
+            });
 
-            phase="live model queued move and timer";
+            runScenario("live model queued move and timer",()->{
             ask("把播放队列第2首移动到第3首，然后设置30分钟后暂停。");
             JSONObject done=task(),after=main.agentPlaybackState();
             long remaining=after.optLong("sleep_timer_remaining_ms",-1);
@@ -120,7 +126,10 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
                     &&before.optBoolean("playing")==after.optBoolean("playing")
                     &&after.optInt("queue_index",-1)==0&&remaining>1_740_000L&&remaining<=1_800_000L,
                     "live model moved exact queue item and set 30-minute PlaybackService timer without switching");
-            phase="natural-language reordering and multi-step continuation";
+            });
+
+            runScenario("natural-language reordering and multi-step continuation",()->{
+            check("acbd".equals(queue()),"previous state verified before follow-up");
             ask("云影放回月光前面吧，别切到那首。弄完再把停播倒计时改成二十分钟。");
             JSONObject restated=task(),last=main.agentPlaybackState();
             long timer=last.optLong("sleep_timer_remaining_ms",-1);
@@ -130,8 +139,10 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
                     &&last.optBoolean("playing")==before.optBoolean("playing")
                     &&timer>1_140_000L&&timer<=1_200_000L,
                     "named-anchor paraphrase restores exact queue order and replaces timer");
+            });
             result.putString("checks",checks.toString());
-            success=true;
+            result.putString("case_failures",failures.toString());
+            success=checksFailed==0;
         }catch(Throwable error){
             result.putString("failure_stage",phase);
             result.putString("failure_type",error.getClass().getSimpleName());
@@ -143,6 +154,18 @@ public final class AgnesLiveInstrumentation extends Instrumentation {
             }
         }
         finish(success?Activity.RESULT_OK:Activity.RESULT_CANCELED,result);
+    }
+    private interface Scenario { void run() throws Exception; }
+    private void runScenario(String label,Scenario scenario){
+        phase=label;
+        try { scenario.run(); }
+        catch (AssertionError | Exception problem) {
+            checksFailed++;
+            failures.append(label).append('=').append(problem.getClass().getSimpleName());
+            try { failures.append('/').append(task().optString("phase")); }
+            catch (Exception ignored) {}
+            failures.append("; ");
+        }
     }
     private static Song song(String id,String title){
         return new Song("wy","qa-agnes-"+id,title,"合成歌手","QA 合成队列","",180000);
