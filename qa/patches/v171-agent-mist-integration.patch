@@ -1210,7 +1210,7 @@ index 0000000..42df52c
 +            context.startActivity(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
 +            main = (MainActivity) waitForMonitorWithTimeout(monitor, 60000L);
 +            require(main != null, "MainActivity did not launch");
-+            await(() -> Boolean.TRUE.equals(field(main, "startupComplete")), "startup");
++            await(() -> Boolean.TRUE.equals(field(main, "startupComplete")) && field(main, "store") != null, "startup and library initialization");
 +            require(!Boolean.TRUE.equals(readFlag("REDUCED_TRANSPARENCY")), "Start with normal transparency");
 +            List<String> before = ui(this::snapshot);
 +            List<Song> songs = List.of(track("a", "Fixture One"), track("b", "Fixture Two"), track("c", "Fixture Three"));
