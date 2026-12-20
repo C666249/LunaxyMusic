@@ -1217,9 +1217,9 @@ index 0000000..42df52c
 +            File sample = File.createTempFile("mist-fixture", ".lunaxy", context.getCacheDir());
 +            File bad = File.createTempFile("mist-invalid", ".lunaxy", context.getCacheDir());
 +            try {
-+                Files.writeString(sample.toPath(), LunaxyPlaylistCodec.encode(
-+                        new ImportedPlaylist("local:mist-fixture", "Mist Fixture", "local", songs)), StandardCharsets.UTF_8);
-+                Files.writeString(bad.toPath(), "not a Lunaxy playlist", StandardCharsets.UTF_8);
++                Files.write(sample.toPath(), LunaxyPlaylistCodec.encode(
++                        new ImportedPlaylist("local:mist-fixture", "Mist Fixture", "local", songs)).getBytes(StandardCharsets.UTF_8));
++                Files.write(bad.toPath(), "not a Lunaxy playlist".getBytes(StandardCharsets.UTF_8));
 +                ui(() -> {
 +                    LinearLayout update = new LinearLayout(main);
 +                    main.presentLabUpdatePanel(update);
