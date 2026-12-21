@@ -77,8 +77,12 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
             }
             fixtures();
             phase("starting activity");
-            activity = (MainActivity) startActivitySync(new Intent(app, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            // The player backdrop can keep the UI queue busy, so don't wait for a global idle.
+            ActivityMonitor monitor = addMonitor(MainActivity.class.getName(), null, false);
+            app.startActivity(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            activity = (MainActivity) waitForMonitorWithTimeout(monitor, 22_000L);
+            check("MainActivity reached foreground", activity != null);
+            phase("activity monitor acquired");
             long stop = SystemClock.uptimeMillis() + 15_000L;
             while (SystemClock.uptimeMillis() < stop && playback == null) {
                 ui(() -> {
