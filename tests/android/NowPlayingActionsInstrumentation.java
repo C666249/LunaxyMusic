@@ -284,8 +284,11 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
         final View target=modeControl;
         boolean[] inkInMotion={false};
         android.view.ViewTreeObserver.OnPreDrawListener probe=()->{
-            float ink=((Number)field(target,"visibleInk")).floatValue();
-            inkInMotion[0]|=ink>0f&&ink<.96f;return true;
+            try {
+                float ink=((Number)field(target,"visibleInk")).floatValue();
+                inkInMotion[0]|=ink>0f&&ink<.96f;
+                return true;
+            } catch (Exception e) { throw new AssertionError(e); }
         };
         ui(() -> {
             check("no resting circle or gray background",target instanceof com.xingyu.music.ui.QueueModeInkView
