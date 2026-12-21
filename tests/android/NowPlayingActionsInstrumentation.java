@@ -123,7 +123,7 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
                 ui(() -> closed[0] = player.isShown() && !modal.isShown());
                 if (!closed[0]) SystemClock.sleep(70);
             } while (!closed[0] && SystemClock.uptimeMillis() < backDeadline);
-            ui(() -> check("Android Back leaves full player present (player="+player.isShown()+", modal="+modal.isShown()+", children="+modal.getChildCount()+")", closed[0]));
+            ui(() -> check("Android Back leaves full player present (player="+player.isShown()+", modal="+modal.isShown()+", children="+modal.getChildCount()+")", player.isShown() && !modal.isShown() && modal.getChildCount()==0));
 
             phase("checking original callbacks");
             checkImmersiveBudget();
@@ -348,7 +348,8 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
         tap(desc(sheet, "收藏"));
         waitSheetClosed("favorite closes old sheet");
         sheet = open();
-        check("favorite view reads real saved state", desc(sheet, "取消收藏") != null && named(sheet, "已收藏") != null);
+        final NowPlayingActionsSheet reopened = sheet;
+        ui(() -> check("favorite view reads real saved state", desc(reopened, "取消收藏") != null && named(reopened, "已收藏") != null));
         tap(desc(sheet, "取消收藏"));
         waitSheetClosed("favorite can be reversed");
     }

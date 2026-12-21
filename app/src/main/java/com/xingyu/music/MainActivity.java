@@ -3391,6 +3391,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     // The player and glass sample stay in window coordinates; only this sibling moves.
     private final class PlayerSheet extends FrameLayout {
         private android.view.Choreographer.FrameCallback slide;
+        private Runnable afterClose;
         private boolean closing;
         PlayerSheet() { super(MainActivity.this); setAlpha(0f); }
         float travel() { return getHeight() + Ui.dp(MainActivity.this, 32); }
@@ -3437,7 +3438,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (t < 1f) choreographer.postFrameCallback(this);
                     else {
                         slide = null;
-                        if (dismiss) dismissModalNow();
+                        if (dismiss) {
+                            final Runnable action = afterClose;
+                            afterClose = null;
+                            dismissModalNow();
+                            if (action != null) action.run();
+                        }
                     }
                 }
             };
@@ -3452,7 +3458,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void closePlayerSheetThen(Runnable completion) {
         if (modalOverlay.getChildCount() == 1 && modalOverlay.getChildAt(0) instanceof PlayerSheet playerSheet) {
             if (playerSheet.closing) return;
-            modalDismissCompletion = completion;
+            playerSheet.afterClose = completion;
             hideModal();
         } else {
             dismissModalNow();
