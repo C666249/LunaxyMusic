@@ -1,0 +1,207 @@
+{
+  "schema": 1,
+  "cohort": "en50",
+  "semantics": "Frozen before any availability probes; exact named recording only. Do not replace tracks after observing results.",
+  "tracks": [
+    {
+      "title": "Billie Jean",
+      "artist": "Michael Jackson"
+    },
+    {
+      "title": "I Want It That Way",
+      "artist": "Backstreet Boys"
+    },
+    {
+      "title": "Someone Like You",
+      "artist": "Adele"
+    },
+    {
+      "title": "Fix You",
+      "artist": "Coldplay"
+    },
+    {
+      "title": "Love Story",
+      "artist": "Taylor Swift"
+    },
+    {
+      "title": "Firework",
+      "artist": "Katy Perry"
+    },
+    {
+      "title": "Shape of You",
+      "artist": "Ed Sheeran"
+    },
+    {
+      "title": "Just the Way You Are",
+      "artist": "Bruno Mars"
+    },
+    {
+      "title": "Rolling in the Deep",
+      "artist": "Adele"
+    },
+    {
+      "title": "Counting Stars",
+      "artist": "OneRepublic"
+    },
+    {
+      "title": "Complicated",
+      "artist": "Avril Lavigne"
+    },
+    {
+      "title": "Poker Face",
+      "artist": "Lady Gaga"
+    },
+    {
+      "title": "Halo",
+      "artist": "Beyoncé"
+    },
+    {
+      "title": "...Baby One More Time",
+      "artist": "Britney Spears"
+    },
+    {
+      "title": "Sunday Morning",
+      "artist": "Maroon 5"
+    },
+    {
+      "title": "Beautiful",
+      "artist": "Christina Aguilera"
+    },
+    {
+      "title": "Blinding Lights",
+      "artist": "The Weeknd"
+    },
+    {
+      "title": "Levitating",
+      "artist": "Dua Lipa"
+    },
+    {
+      "title": "Flowers",
+      "artist": "Miley Cyrus"
+    },
+    {
+      "title": "Bad Guy",
+      "artist": "Billie Eilish"
+    },
+    {
+      "title": "Dreams",
+      "artist": "Fleetwood Mac"
+    },
+    {
+      "title": "Africa",
+      "artist": "Toto"
+    },
+    {
+      "title": "Take On Me",
+      "artist": "a-ha"
+    },
+    {
+      "title": "Dancing Queen",
+      "artist": "ABBA"
+    },
+    {
+      "title": "A Thousand Miles",
+      "artist": "Vanessa Carlton"
+    },
+    {
+      "title": "Unwritten",
+      "artist": "Natasha Bedingfield"
+    },
+    {
+      "title": "Fast Car",
+      "artist": "Tracy Chapman"
+    },
+    {
+      "title": "The Scientist",
+      "artist": "Coldplay"
+    },
+    {
+      "title": "Chasing Cars",
+      "artist": "Snow Patrol"
+    },
+    {
+      "title": "Somewhere Only We Know",
+      "artist": "Keane"
+    },
+    {
+      "title": "Wake Me Up",
+      "artist": "Avicii"
+    },
+    {
+      "title": "Titanium",
+      "artist": "David Guetta feat. Sia"
+    },
+    {
+      "title": "Clarity",
+      "artist": "Zedd feat. Foxes"
+    },
+    {
+      "title": "Alone",
+      "artist": "Marshmello"
+    },
+    {
+      "title": "Faded",
+      "artist": "Alan Walker"
+    },
+    {
+      "title": "Nights",
+      "artist": "Frank Ocean"
+    },
+    {
+      "title": "Adorn",
+      "artist": "Miguel"
+    },
+    {
+      "title": "No One",
+      "artist": "Alicia Keys"
+    },
+    {
+      "title": "Beautiful Soul",
+      "artist": "Jesse McCartney"
+    },
+    {
+      "title": "So Sick",
+      "artist": "Ne-Yo"
+    },
+    {
+      "title": "Bring Me to Life",
+      "artist": "Evanescence"
+    },
+    {
+      "title": "Numb",
+      "artist": "Linkin Park"
+    },
+    {
+      "title": "Basket Case",
+      "artist": "Green Day"
+    },
+    {
+      "title": "Dream On",
+      "artist": "Aerosmith"
+    },
+    {
+      "title": "Wonderwall",
+      "artist": "Oasis"
+    },
+    {
+      "title": "Yellow",
+      "artist": "Coldplay"
+    },
+    {
+      "title": "Mr. Brightside",
+      "artist": "The Killers"
+    },
+    {
+      "title": "Bubbly",
+      "artist": "Colbie Caillat"
+    },
+    {
+      "title": "I'm Yours",
+      "artist": "Jason Mraz"
+    },
+    {
+      "title": "You're Beautiful",
+      "artist": "James Blunt"
+    }
+  ]
+}
