@@ -56,6 +56,7 @@ public final class LabUpdater {
     }
     private static String lastOutcome(android.content.Context a){return a.getSharedPreferences(UPDATE_STATE,0).getString("last","");}
     private LabUpdater(){}
+    private static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private static int checkGeneration; // main thread only
     private static java.lang.ref.WeakReference<LabUpdatePanel> offer=new java.lang.ref.WeakReference<>(null);
     public static void checkAutomatically(MainActivity a,int visit){
@@ -69,7 +70,7 @@ public final class LabUpdater {
     private static void whenReady(MainActivity a,int visit,int generation,Runnable present){
         if(!a.isUpdateVisit(visit)||generation!=checkGeneration||busy.get())return;
         if(a.canPresentUpdate())present.run();
-        else a.getWindow().getDecorView().postDelayed(()->whenReady(a,visit,generation,present),800);
+        else main.postDelayed(()->whenReady(a,visit,generation,present),400);
     }
     public static void check(MainActivity a){
         Channel selected = channel(a.getPackageName());
@@ -118,7 +119,10 @@ public final class LabUpdater {
                     if(alive(a)&&visible)present.run();
                 });
             }catch(Exception e){
-                if(p==null)return; // offline and invalid automatic responses stay silent
+                if(p==null){
+                    android.util.Log.w("LunaxyUpdater","Automatic manifest unavailable: "+e.getClass().getSimpleName());
+                    return;
+                }
                 String reason="检查失败："+RangeApkDownload.describe(e);recordOutcome(a,reason);
                 a.runOnUiThread(()->{busy.set(false);if(alive(a)&&p.isShowing())p.failure(reason,()->check(a));else if(alive(a))say(a,reason);});
             }
@@ -207,17 +211,21 @@ public final class LabUpdater {
     private static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();}
     private static String readText(String url)throws Exception{HttpURLConnection c=open(url);try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){if(out.size()+n>65536)throw new IOException("清单过大");out.write(b,0,n);}return new String(out.toByteArray(),StandardCharsets.UTF_8);}finally{c.disconnect();}}
     private static HttpURLConnection open(String value)throws Exception{
-        HttpURLConnection c=openRequest(value,null);
+        HttpURLConnection c=openRequest(value,null,true);
         int status=c.getResponseCode();
         if(status!=200){c.disconnect();throw new IOException(status==404?"此渠道暂未发布安装包":"HTTP "+status);}
         return c;
     }
     private static HttpURLConnection openRequest(String value,String range)throws Exception{
+        return openRequest(value,range,false);
+    }
+    private static HttpURLConnection openRequest(String value,String range,boolean manifest)throws Exception{
         URL url=new URL(value);
         for(int i=0;i<7;i++){
             String host=url.getHost().toLowerCase(Locale.ROOT);
             if(!"https".equals(url.getProtocol())||url.getUserInfo()!=null||!(host.equals("github.com")||host.endsWith(".githubusercontent.com")))throw new IOException("不可信更新地址");
             HttpURLConnection c=(HttpURLConnection)url.openConnection();
+            if(manifest)c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);c.setConnectTimeout(15000);c.setReadTimeout(15000);
             c.setRequestProperty("User-Agent","Lunaxy-Stable-Updater");c.setRequestProperty("Cache-Control","no-cache");c.setRequestProperty("Accept-Encoding","identity");
             if(range!=null)c.setRequestProperty("Range",range);
