@@ -15,7 +15,7 @@ jobs:
           - label: v172
             source: 820f8e53445f1dc33deda6398d09c7c701951c33
           - label: v173-candidate
-            source: 904b4bbe4e489462a33cc9b6930a178dea5f89c7
+            source: 8b17e6e787a9f7d46c7dce16ef177eed74109f18
     steps:
       - uses: actions/checkout@v4
         with:
