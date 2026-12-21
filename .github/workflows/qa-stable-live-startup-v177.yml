@@ -1,0 +1,95 @@
+name: Lunaxy live signed startup update (Android 16)
+on:
+  push:
+    branches: [qa/stable-live-startup-v177]
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 34
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Provision Android SDK and fetch production APKs
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager 'emulator' 'build-tools;36.0.0' 'system-images;android-36;default;x86_64'
+          mkdir -p results
+          origin=https://github.com/C666249/LunaxyMusic/releases/download
+          # Allow the independent fixed-signature Stable build to finish. Never substitute a fixture.
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl -fsSL --max-time 15 "$origin/lunaxy-stable-channel/stable-update.json" -o results/stable-manifest.json &&
+               jq -e '.versionCode==1772 and .packageName=="com.xingyu.music" and .channel=="stable"' results/stable-manifest.json; then
+              ready=1; break
+            fi
+            sleep 18
+          done
+          test "$ready" -eq 1
+          for version in 1762 1772; do
+            curl -fsSL --retry 3 "$origin/lunaxy-stable-$version/LunaxyMusic-Stable-$version.apk" -o "$RUNNER_TEMP/lunaxy-$version.apk"
+            tool="$ANDROID_HOME/build-tools/36.0.0"
+            "$tool/apksigner" verify --print-certs "$RUNNER_TEMP/lunaxy-$version.apk" > "results/signer-$version.txt"
+            grep -qF '57ad983bf70aec4d668d2a0e6f7ea850afd0f0724f021f926372bf27b28eeddb' "results/signer-$version.txt"
+            "$tool/aapt" dump badging "$RUNNER_TEMP/lunaxy-$version.apk" > "results/badging-$version.txt"
+            grep -q "name='com.xingyu.music' versionCode='$version'" "results/badging-$version.txt"
+          done
+          jq -r --arg apk "$RUNNER_TEMP/lunaxy-1772.apk" '.sha256 + "  " + $apk' results/stable-manifest.json | sha256sum -c
+      - name: Test the native update panel on cold launch and foreground entry
+        run: |
+          set -euo pipefail
+          export ANDROID_USER_HOME="$RUNNER_TEMP/lunaxy-android"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/lunaxy-avd"
+          mkdir -p "$ANDROID_AVD_HOME/lunaxyqa.avd"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$ANDROID_AVD_HOME/lunaxyqa.avd" > "$ANDROID_AVD_HOME/lunaxyqa.ini"
+          cat > "$ANDROID_AVD_HOME/lunaxyqa.avd/config.ini" <<'AVD'
+          AvdId=lunaxyqa
+          avd.ini.displayname=Lunaxy acceptance
+          abi.type=x86_64
+          hw.cpu.arch=x86_64
+          hw.cpu.ncore=2
+          hw.ramSize=2048
+          hw.lcd.width=720
+          hw.lcd.height=1600
+          hw.lcd.density=320
+          hw.keyboard=yes
+          image.sysdir.1=system-images/android-36/default/x86_64/
+          tag.id=default
+          disk.dataPartition.size=4G
+          AVD
+          test -f "$ANDROID_HOME/system-images/android-36/default/x86_64/system.img"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx lunaxyqa
+          "$ANDROID_HOME/emulator/emulator" -avd lunaxyqa -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swangle -port 5554 > emulator.log 2>&1 &
+          emu=$!
+          trap 'kill "$emu" 2>/dev/null || true' EXIT
+          timeout 120 adb -s emulator-5554 wait-for-device
+          for i in $(seq 1 150); do
+            kill -0 "$emu" || { tail -100 emulator.log; exit 1; }
+            boot="$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            [[ "$boot" == 1 ]] && break
+            sleep 2
+          done
+          [[ "$boot" == 1 ]] || { tail -100 emulator.log; exit 1; }
+          for i in $(seq 1 40); do
+            if timeout 5 adb -s emulator-5554 shell pm path android 2>/dev/null | grep -q '^package:'; then
+              ready=1; break
+            fi
+            sleep 2
+          done
+          [[ "${ready:-0}" == 1 ]] || { adb devices -l; tail -120 emulator.log; exit 1; }
+          adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+          adb -s emulator-5554 shell wm dismiss-keyguard || true
+          mkdir -p results
+          git rev-parse HEAD > results/source-sha.txt
+          bash tests/android/live-signed-launch-update.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lunaxy-Live-Signed-Update-Evidence
+          path: |
+            results/
