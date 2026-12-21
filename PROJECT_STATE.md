@@ -1,3 +1,8 @@
+# Lunaxy Stable V177 · 夜窗玻璃
+
+- [V177 发布说明](RELEASE_NOTES_V177.md) · 177-stable（1772）。新增一个可选材质，不改既有默认、播放逻辑或更新行为。
+- [Android 16 调控室验收](https://github.com/C666249/LunaxyMusic/actions/runs/50763187478)通过暗亮与窄屏减动效场景，旧材质配置保留。
+
 # Lunaxy Stable V176 · 原位收藏与播放模式笔画
 
 - [V176 发布说明](RELEASE_NOTES_V176.md) · 176-stable（1762）。保留原有播放逻辑、包名、固定签名和更新流程。
