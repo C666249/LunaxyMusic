@@ -256,13 +256,35 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
 
     private void verifyQueueToast() throws Exception {
         ui(() -> invoke(activity, "showPlaybackQueue"));
-        SystemClock.sleep(550);
+        boolean[] settled={false};
+        long till=SystemClock.uptimeMillis()+4200;
+        do {
+            ui(() -> {
+                View root=modal.getChildAt(0);
+                settled[0]=root!=null && root.isShown() && Math.abs(root.getTranslationY())<.5f
+                        && modal.getAlpha()>=.995f && named(modal,"播放列表")!=null;
+            });
+            if (!settled[0]) SystemClock.sleep(50);
+        } while (!settled[0] && SystemClock.uptimeMillis()<till);
+        check("queue entered and auxiliary hit target settled",settled[0]);
+        final int[] playbackMode={-1};
+        ui(() -> playbackMode[0]=playback.getPlayMode());
         View modeControl = desc(modal, "顺序播放");
         if (modeControl == null) modeControl = desc(modal, "列表循环");
         if (modeControl == null) modeControl = desc(modal, "单曲循环");
         if (modeControl == null) modeControl = desc(modal, "随机播放");
         tap(modeControl);
-        SystemClock.sleep(380);
+        final boolean[] visible={false};
+        till=SystemClock.uptimeMillis()+2250;
+        do {
+            ui(() -> {
+                View toast=(View) field(activity,"snackbar");
+                visible[0]=playback.getPlayMode()!=playbackMode[0] && toast.isShown()
+                           && toast.getBackground() instanceof LabLiquidGlassDrawable && toast.getAlpha()>.25f;
+            });
+            if(!visible[0]) SystemClock.sleep(35);
+        } while(!visible[0] && SystemClock.uptimeMillis()<till);
+        check("queue tap changes the playback mode and displays clear feedback before timeout",visible[0]);
         verifyClearToast("");
         screenshot("04-clear-queue-toast.png");
         pressBack();
