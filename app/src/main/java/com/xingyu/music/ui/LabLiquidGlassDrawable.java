@@ -100,6 +100,20 @@ public final class LabLiquidGlassDrawable extends Drawable {
         return new LabLiquidGlassDrawable(owner, 24f, stars, radioWall, page, player, dim, presetValues(2));
     }
 
+    /** Clear, neutral optical material for compact playback-mode feedback. */
+    public static Drawable clearModeToast(View owner, StarfieldView stars, View radioWall,
+                                          LabBackdropFrame page, LabBackdropFrame player) {
+        if (Build.VERSION.SDK_INT < 33 || Ui.isReducedTransparency())
+            return Ui.functionalGlass(18f, owner.getContext());
+        float[] clear = presetValues(0);
+        clear[0] = 10f; // compact 48dp capsule: thin optical rim and modest displacement
+        clear[2] = 8f;
+        clear[3] = 1f;
+        clear[5] = .04f;
+        clear[11] = 0f;
+        return new LabLiquidGlassDrawable(owner, 18f, stars, radioWall, page, player, null, clear);
+    }
+
     // Pixel coordinates in a padded local render node. The straight sides have nonzero
     // normals too, unlike the unmodified PC shader; stars refract along the entire rim.
     private static final String AGSL = """
