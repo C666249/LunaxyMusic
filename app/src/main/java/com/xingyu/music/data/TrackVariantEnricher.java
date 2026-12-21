@@ -29,6 +29,26 @@ public final class TrackVariantEnricher {
 
     public TrackVariantEnricher(TrackVariantStore store) { this.store = store; }
 
+    /** Search only existing catalog metadata; this does not grant playback access. */
+    boolean shouldDiscoverForPlayback(Song anchor) {
+        if (anchor == null) return false;
+        // Preserve established QQ behavior. For other catalogs only fill a genuine
+        // single-platform gap, never widen thin or alternate-edition identities.
+        if (!"tx".equals(anchor.source)) {
+            if (!("wy".equals(anchor.source) || "kw".equals(anchor.source) || "kg".equals(anchor.source))
+                    || !hasReliableMetadata(anchor) || ExactTrackMatcher.alternateRelease(anchor)
+                    || anchor.variants().stream().anyMatch(v -> !anchor.source.equals(v.source))) return false;
+        }
+        return store.shouldEnrich(anchor);
+    }
+
+    private static boolean hasReliableMetadata(Song current) {
+        String title = current.title.trim();
+        return title.codePointCount(0, title.length()) >= 2
+                && current.durationMs >= 60_000L && !current.album.trim().isEmpty()
+                && !current.artist.trim().isEmpty() && !ExactTrackMatcher.hasAlternateVersionMarker(title);
+    }
+
     public Song enrichIfNeeded(Song song, PlaybackTrace trace) {
         if (song == null) return null;
         Song current = ExactTrackMatcher.sanitizeVariants(store.enrich(song));
@@ -39,9 +59,7 @@ public final class TrackVariantEnricher {
         // for a well-described recording look up the title index, then check raw
         // artist, version and duration locally. Avoid broad one-character queries.
         String title = current.title.trim();
-        boolean focused = title.codePointCount(0, title.length()) >= 2
-                && current.durationMs >= 60_000L && !current.album.trim().isEmpty()
-                && !current.artist.trim().isEmpty() && !ExactTrackMatcher.hasAlternateVersionMarker(title);
+        boolean focused = hasReliableMetadata(current);
         String alternate = focused ? title : query;
         long kwIds = current.variants().stream().filter(v -> "kw".equals(v.source)).count();
         boolean sparse = focused && kwIds == 1 && current.variant("kg") == null

@@ -761,6 +761,31 @@ public final class PlaybackRecoveryCases {
                 require(Collections.frequency(CatalogFixture.seen,"kw:20")==1,"duplicate title lookup");
             } finally {enricher.destroy();CatalogFixture.response=""; }
         });
+        run("well described single-platform tracks can discover exact metadata without substituting recording",()->{
+            var store=new TrackVariantStore(new Context());
+            var enricher=new TrackVariantEnricher(store);
+            try {
+                List<Song> unsafe=List.of(
+                        new Song("wy","thin",ONE.title,ONE.artist,"","",ONE.durationMs),
+                        new Song("wy","alternate",ONE.title,ONE.artist,"线上演唱会LIVE全纪录","",ONE.durationMs),
+                        new Song("wy","already",ONE.title,ONE.artist,"Album","",ONE.durationMs)
+                                .withVariant(hit("kw","existing",0,ONE.artist)));
+                for(Song s:unsafe)require(!enricher.shouldDiscoverForPlayback(s),"unnecessary metadata expansion "+s.sourceId);
+                Song anchor=new Song("wy","original",ONE.title,ONE.artist,"Album","",ONE.durationMs);
+                require(enricher.shouldDiscoverForPlayback(anchor),"single-platform original not eligible");
+                CatalogFixture.active="kw";CatalogFixture.response="focused";
+                CatalogFixture.hits=List.of(hit("kw","wrong-artist",0,"different singer"),
+                        hit("kw","wrong-duration",30_000L,ONE.artist),hit("kw","same-recording",0,ONE.artist));
+                var result=ExactTrackMatcher.sanitizeVariants(enricher.enrichIfNeeded(anchor,new PlaybackTrace()));
+                require(result.key().equals(anchor.key()) && "original".equals(result.sourceId)
+                        && result.variants().size()==2 && result.variant("kw").sourceId.equals("same-recording"),
+                        "metadata discovery changed recording or used unverified metadata");
+                require(Collections.frequency(CatalogFixture.seen,"kw:20")==1
+                        && Collections.frequency(CatalogFixture.seen,"kg:20")==1 && CatalogFixture.seen.size()==2,
+                        "single-platform metadata requests exceeded bounded catalogs");
+                require(!enricher.shouldDiscoverForPlayback(anchor),"sidecar limit not respected");
+            }finally{enricher.destroy();}
+        });
         run("hash-only catalog cache keys are isolated and persistent",()->{
             String h="0123456789ABCDEF0123456789ABCDEF";
             var raw=new org.json.JSONObject().put("hash",h).put("audioId","0");

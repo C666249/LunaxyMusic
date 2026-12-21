@@ -70,7 +70,7 @@ public final class SourceCoordinator {
             Resolution cached = cachedRoute(enriched, quality, excluded, trace);
             if (cached != null) return cached;
         }
-        if ("tx".equals(song.source) && variantStore.shouldEnrich(enriched)) {
+        if (enricher.shouldDiscoverForPlayback(enriched)) {
             enriched = ExactTrackMatcher.sanitizeVariants(enricher.enrichIfNeeded(enriched, trace));
         }
         if (attempt != null) attempt.requireActive();
