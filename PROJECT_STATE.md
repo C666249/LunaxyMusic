@@ -1,3 +1,8 @@
+# Lunaxy Stable V173 · 播放详情菜单
+
+- [V173 发布说明](RELEASE_NOTES_V173.md) · 173-stable（1732）。只更新菜单样式，沿用 V172 播放逻辑和固定签名更新流程。
+- [菜单 Android 16 验收](https://github.com/C666249/LunaxyMusic/actions/runs/50728432321) 三组通过。
+
 # Lunaxy Stable V172 · 连续选歌、自动检查更新和轻雾玻璃
 
 - [V172 发布说明](RELEASE_NOTES_V172.md) · 172-stable（1722）。保留正式签名和原有升级渠道。
