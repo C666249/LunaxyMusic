@@ -270,10 +270,18 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
 
     private NowPlayingActionsSheet open() throws Exception {
         tap(desc(player, "正在播放：更多操作"));
-        SystemClock.sleep(680);
-        NowPlayingActionsSheet sheet = (NowPlayingActionsSheet) find(modal, v -> v instanceof NowPlayingActionsSheet);
-        check("production More action opens the new sheet", sheet != null && sheet.isShown());
-        return sheet;
+        final NowPlayingActionsSheet[] settled = {null};
+        long deadline = SystemClock.uptimeMillis()+4000L;
+        do {
+            ui(() -> {
+                NowPlayingActionsSheet sheet = (NowPlayingActionsSheet) find(modal, v -> v instanceof NowPlayingActionsSheet);
+                if (sheet != null && sheet.isShown() && sheet.getParent() instanceof View shell
+                        && Math.abs(shell.getTranslationY()) < .5f && modal.getAlpha() >= .995f) settled[0]=sheet;
+            });
+            if (settled[0]==null) SystemClock.sleep(50);
+        } while (settled[0]==null && SystemClock.uptimeMillis()<deadline);
+        check("production More action opens and settles the new sheet", settled[0] != null);
+        return settled[0];
     }
 
     private void checkLayout(NowPlayingActionsSheet sheet, String[] labels, boolean offline) throws Exception {
