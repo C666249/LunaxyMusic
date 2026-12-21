@@ -117,7 +117,13 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
             SystemClock.sleep(620);
             checkCapsule(toggle, false);
             pressBack();
-            check("Android Back leaves full player present", player.isShown() && !modal.isShown());
+            final boolean[] closed = {false};
+            final long backDeadline = SystemClock.uptimeMillis() + 1600L;
+            do {
+                ui(() -> closed[0] = player.isShown() && !modal.isShown());
+                if (!closed[0]) SystemClock.sleep(70);
+            } while (!closed[0] && SystemClock.uptimeMillis() < backDeadline);
+            ui(() -> check("Android Back leaves full player present (player="+player.isShown()+", modal="+modal.isShown()+", children="+modal.getChildCount()+")", closed[0]));
 
             phase("checking original callbacks");
             checkImmersiveBudget();
