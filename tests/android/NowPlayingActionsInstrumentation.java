@@ -218,6 +218,8 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
     private void checkCapsule(ViewGroup toggle, boolean immersive) throws Exception {
         ui(() -> {
             View thumb = toggle.getChildAt(0);
+            check("contrasting white capsule track", toggle.getBackground() instanceof GradientDrawable
+                    && ((GradientDrawable) toggle.getBackground()).getColor().getDefaultColor() != Color.WHITE);
             check("white selected capsule, immersive=" + immersive,
                     ((GradientDrawable) thumb.getBackground()).getColor().getDefaultColor() == Color.WHITE);
             check("mode really changed, immersive=" + immersive,
@@ -308,9 +310,11 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
         long t = SystemClock.uptimeMillis();
         MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, screen[0].centerX(), screen[0].centerY(), 0);
         MotionEvent up = MotionEvent.obtain(t, t + 45L, MotionEvent.ACTION_UP, screen[0].centerX(), screen[0].centerY(), 0);
-        sendPointerSync(down); sendPointerSync(up);
+        // Direct device injection does not wait for the player\u2019s continuously drawing backdrop.
+        check("touch down delivered", getUiAutomation().injectInputEvent(down, true));
+        check("touch up delivered", getUiAutomation().injectInputEvent(up, true));
         down.recycle(); up.recycle();
-        waitForIdleSync();
+        SystemClock.sleep(75);
     }
 
     private void screenshot(String path) throws Exception {

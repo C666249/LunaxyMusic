@@ -3539,7 +3539,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
     /** FMV-SEG-RUBBER-001: small sliding/rubber mode thumb in current-track MORE sheet. */
     private FrameLayout listeningModeCapsule() {
         final FrameLayout shell = new FrameLayout(this);
-        shell.setBackground(Ui.contentSurface(17, this));
+        // In Moonlight the track must remain distinct from the selected white material.
+        shell.setBackground(AppearanceSystem.isLight() ? Ui.round(0xffe7ebf1, 17f, this)
+                : Ui.contentSurface(17f, this));
         shell.setFocusable(true);
         shell.setContentDescription("切换常规与沉浸听歌模式");
         final int cell = Ui.dp(this, 56);

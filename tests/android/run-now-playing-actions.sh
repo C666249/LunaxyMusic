@@ -72,7 +72,7 @@ for mode in dark light narrow; do
     fi
     mkdir -p "$out/$mode"
     set +e
-    timeout 180 "${adb[@]}" shell am instrument -w -r -e mode "$mode" "$pkg/$class" 2>&1 |
+    timeout 110 "${adb[@]}" shell am instrument -w -r -e mode "$mode" "$pkg/$class" 2>&1 |
         tee "$out/$mode/instrumentation.log"
     code=${PIPESTATUS[0]}
     set -e
