@@ -346,13 +346,11 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
     private void checkFavorite() throws Exception {
         NowPlayingActionsSheet sheet = open();
         tap(desc(sheet, "收藏"));
-        SystemClock.sleep(500);
-        check("favorite closes old sheet", !modal.isShown());
+        waitSheetClosed("favorite closes old sheet");
         sheet = open();
         check("favorite view reads real saved state", desc(sheet, "取消收藏") != null && named(sheet, "已收藏") != null);
         tap(desc(sheet, "取消收藏"));
-        SystemClock.sleep(500);
-        check("favorite can be reversed", !modal.isShown());
+        waitSheetClosed("favorite can be reversed");
     }
 
     private void checkCallback(String action, String expected) throws Exception {
@@ -368,7 +366,7 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
         for (String action : new String[]{"下一首播放", "加入播放列表"}) {
             NowPlayingActionsSheet sheet = open();
             tap(desc(sheet, action));
-            SystemClock.sleep(500);
+            waitSheetClosed(action + " closes sheet");
             ui(() -> check(action + " retains the existing current song and unique queue",
                     !modal.isShown() && playback.currentSong().key().equals(song.key())
                             && playback.queueSnapshot().size() == 1));
@@ -394,6 +392,16 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
         check("destructive action still guarded by dedicated confirmation", named(modal, "从离线库移除") != null);
         pressBack();
         check("Back cancels deletion", new OfflineStore(app).get(song) != null);
+    }
+
+    private void waitSheetClosed(String label) throws Exception {
+        final boolean[] closed = {false};
+        long until = SystemClock.uptimeMillis()+3500;
+        do {
+            ui(() -> closed[0] = !modal.isShown());
+            if (!closed[0]) SystemClock.sleep(50);
+        } while (!closed[0] && SystemClock.uptimeMillis()<until);
+        check(label,closed[0]);
     }
 
     private void waitModalText(String value) throws Exception {
