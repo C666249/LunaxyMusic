@@ -205,23 +205,30 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
         });
         SystemClock.sleep(460);
         final boolean[] observedDown = {false};
-        final java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
+        final boolean[] exited = {false};
         ui(() -> {
             equalAnchors(anchors,positions);
             final View shell = modal.getChildAt(0);
+            final android.view.ViewTreeObserver observer = player.getViewTreeObserver();
+            observer.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    if (shell.getParent() != modal || !modal.isShown()) {
+                        exited[0] = true;
+                        if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+                    } else if (shell.getTranslationY() > 1f && shell.getTranslationY() < shell.getHeight()*.97f) {
+                        observedDown[0] = true;
+                    }
+                    return true;
+                }
+            });
             invoke(activity,"handleBackNavigation");
-            check("close begins with the existing panel still visible", modal.isShown());
-            android.animation.ValueAnimator anim = (android.animation.ValueAnimator) field(shell, "slide");
-            check("back owns an animated dismissal", anim != null);
-            anim.addUpdateListener(a -> {
-                if (shell.getParent() == modal && shell.getTranslationY() > 1f
-                        && a.getAnimatedFraction() < .99f) observedDown[0] = true;
-            });
-            anim.addListener(new android.animation.AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(android.animation.Animator a) { finished.countDown(); }
-            });
+            check("back owns animated dismissal", modal.isShown() && field(shell,"slide") != null);
         });
-        check("back slide settles within timeout", finished.await(3, java.util.concurrent.TimeUnit.SECONDS));
+        long deadline = SystemClock.uptimeMillis()+4000;
+        while (!exited[0] && SystemClock.uptimeMillis()<deadline) {
+            SystemClock.sleep(30);
+            ui(() -> equalAnchors(anchors,positions));
+        }
         if (!reduced) ui(() -> check("panel slides down before it is removed", observedDown[0]));
         ui(() -> {
             check("overlay is removed after the exit settles", !modal.isShown());
@@ -327,7 +334,7 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
     private void checkImmersiveBudget() throws Exception {
         NowPlayingActionsSheet sheet = open();
         click(desc(sheet, "沉浸等待时间，5 秒"));
-        SystemClock.sleep(650);
+        waitModalText("沉浸模式等待时间");
         check("budget opens existing picker", named(modal, "沉浸模式等待时间") != null);
         click(named(modal, "10 秒"));
         check("budget action writes existing preference", app.getSharedPreferences(PlaybackService.LISTENING_MODE_PREFS, 0)
@@ -351,7 +358,7 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
     private void checkCallback(String action, String expected) throws Exception {
         NowPlayingActionsSheet sheet = open();
         click(desc(sheet, action));
-        SystemClock.sleep(650);
+        waitModalText(expected);
         check(action + " opens original destination", modal.isShown() && named(modal, expected) != null
                 && find(modal, v -> v instanceof NowPlayingActionsSheet) == null);
         pressBack();
@@ -383,10 +390,21 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
         checkLayout(sheet, new String[]{QUICK[0], QUICK[1], QUICK[2], QUICK[3]}, true);
         screenshot("03-offline.png");
         click(desc(sheet, "从离线库移除"));
-        SystemClock.sleep(650);
+        waitModalText("从离线库移除");
         check("destructive action still guarded by dedicated confirmation", named(modal, "从离线库移除") != null);
         pressBack();
         check("Back cancels deletion", new OfflineStore(app).get(song) != null);
+    }
+
+    private void waitModalText(String value) throws Exception {
+        final boolean[] ready = {false};
+        long until = SystemClock.uptimeMillis()+4000;
+        do {
+            ui(() -> ready[0] = named(modal,value) != null
+                    && find(modal,v -> v instanceof NowPlayingActionsSheet) == null);
+            if (!ready[0]) SystemClock.sleep(60);
+        } while (!ready[0] && SystemClock.uptimeMillis()<until);
+        check("destination shown before deadline: "+value, ready[0]);
     }
 
     private void pressBack() {

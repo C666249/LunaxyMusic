@@ -3390,14 +3390,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     // The player and glass sample stay in window coordinates; only this sibling moves.
     private final class PlayerSheet extends FrameLayout {
-        private ValueAnimator slide;
+        private android.view.Choreographer.FrameCallback slide;
         private boolean closing;
         PlayerSheet() { super(MainActivity.this); setAlpha(0f); }
         float travel() { return getHeight() + Ui.dp(MainActivity.this, 32); }
         void stopSlide() {
-            ValueAnimator running = slide;
+            android.view.Choreographer.FrameCallback running = slide;
             slide = null;
-            if (running != null) running.cancel();
+            if (running != null) android.view.Choreographer.getInstance().removeFrameCallback(running);
         }
         void paint(float y, float shade) {
             setTranslationY(y);
@@ -3418,24 +3418,30 @@ public final class MainActivity extends Activity implements PlaybackService.List
             stopSlide();
             final float startY = getTranslationY(), startShade = modalOverlay.getAlpha();
             final float endY = dismiss ? travel() : 0f, endShade = dismiss ? 0f : 1f;
-            final ValueAnimator motion = ValueAnimator.ofFloat(0f, 1f);
-            final boolean reduced = SpringMotion.isReducedMotion();
+            final boolean reduced = SpringMotion.isReducedMotion() || !ValueAnimator.areAnimatorsEnabled();
             float portion = Math.abs(endY - startY) / Math.max(1f, travel());
-            motion.setDuration(reduced ? 90L : Math.round(110 + 250 * Math.min(1f, portion)));
-            motion.setInterpolator(SpringMotion.TAB_PAGE);
-            motion.addUpdateListener(a -> {
-                float f = (Float) a.getAnimatedValue();
-                paint(startY + (endY - startY) * f, startShade + (endShade - startShade) * f);
-            });
-            motion.addListener(new android.animation.AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(android.animation.Animator animation) {
-                    if (slide != motion || getParent() != modalOverlay) return;
-                    slide = null;
-                    if (dismiss) dismissModalNow();
+            final long duration = reduced ? 80L : Math.round(110 + 220 * Math.min(1f, portion));
+            final android.view.Choreographer choreographer = android.view.Choreographer.getInstance();
+            slide = new android.view.Choreographer.FrameCallback() {
+                long lastNanos;
+                float elapsedMs;
+                @Override public void doFrame(long nanos) {
+                    if (slide != this || getParent() != modalOverlay) return;
+                    // A late optical frame must not consume the entire reverse motion in one step.
+                    float delta = lastNanos == 0 ? 16f : (nanos - lastNanos) / 1_000_000f;
+                    lastNanos = nanos;
+                    elapsedMs += reduced ? Math.max(16f, delta) : Math.max(0f, Math.min(42f, delta));
+                    float t = Math.min(1f, elapsedMs / duration);
+                    float f = t * t * (3f - 2f * t);
+                    paint(startY + (endY - startY) * f, startShade + (endShade - startShade) * f);
+                    if (t < 1f) choreographer.postFrameCallback(this);
+                    else {
+                        slide = null;
+                        if (dismiss) dismissModalNow();
+                    }
                 }
-            });
-            slide = motion;
-            motion.start();
+            };
+            choreographer.postFrameCallback(slide);
         }
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
             return closing || super.onInterceptTouchEvent(event);
