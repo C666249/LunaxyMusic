@@ -146,7 +146,6 @@ public final class AudioProviderHub {
 
             visited++; // Only cells that can actually interrogate a provider consume the cap.
             boolean requestingUrl = false;
-            boolean shortFinalSlot = false;
             long start = System.currentTimeMillis();
             try {
                 if (!provider.supportsPlatform(variant, Math.max(0L, remainingMs(matrixStartedAt)))) {
@@ -169,9 +168,6 @@ public final class AudioProviderHub {
                 requireActive(attempt);
                 attempted++;
                 requestingUrl = true;
-                // A near-deadline attempt shorter than even the direct route slot
-                // is not a full chance. Never infer this from an HTTP response.
-                shortFinalSlot = remaining < 7_000L;
                 triedByProvider.merge(provider.id(), 1, Integer::sum);
                 if (refreshing) trace.add("matrix-revisit", provider.label() + " × " + Song.providerLabel(variant.source)
                         + " / " + quality + " · 其他记录未命中，限一次重新取址");
@@ -281,9 +277,9 @@ public final class AudioProviderHub {
                     // A discretionary refresh has a shorter timeout. It cannot
                     // disqualify unrelated IDs that have not had their first turn.
                     if (!refreshing) deadBackends.add(provider.backendGroup());
-                    boolean truncatedWait = shortFinalSlot && remainingMs(matrixStartedAt) <= 0L;
-                    if (requestingUrl && !refreshing && !truncatedWait) crossQualitySkips.add(pp);
-                    else if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")) lowerQualityMayHelp = true;
+                    // A local wait expiry has no provider response to classify. Only the current
+                    // tier stops waiting on this backend; a different supported tier is independent.
+                    if (!"128k".equalsIgnoreCase(quality) && variant.supports("128k")) lowerQualityMayHelp = true;
                     trace.add("matrix-defer", provider.label() + (requestingUrl ? " · 取址等待上限 / " : " · 尚在启动 / ")
                             + (System.currentTimeMillis()-start) + "ms");
                     continue;

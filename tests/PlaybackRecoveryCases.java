@@ -490,14 +490,19 @@ public final class PlaybackRecoveryCases {
         var trace=new PlaybackTrace();
         try{hub.resolveMatrix(song,"320k",excluded,carry,trace);throw new AssertionError("unexpected high candidate");}
         catch(ResolverFailure denied){/* lower attempt independently audited */}
-        boolean retry=kind.equals("short")||kind.equals("near");
-        if(retry)require(LxSourceRuntime.songWait==(kind.equals("short")?1300L:6100L),"budget not applied");
+        boolean retry=!Set.of("401","403","429").contains(kind);
+        if(kind.equals("short")||kind.equals("near"))
+            require(LxSourceRuntime.songWait==(kind.equals("short")?1300L:6100L),"budget not applied");
         if(kind.equals("full"))require(LxSourceRuntime.songWait==15_000L,"full wait missing");
         try{
             var candidate=hub.resolveMatrix(song,"128k",excluded,carry,trace);
             require(retry && "kw".equals(candidate.variant.source),"retried blocked route");
         }catch(ResolverFailure fail){require(!retry,"upper-tier deadline starved first chance at 128k");}
-        require(calls.contains("qdy|kw|128k")==retry,"wrong lower decision "+carry);
+        require(Collections.frequency(calls,"qdy|kw|128k")== (retry?1:0),"wrong lower decision "+carry);
+        if(retry) {
+            var health=new SourceHealthStore(c);
+            require(!health.cooling("qdy","kw","128k"),"timeout must not create a cooldown");
+        }
     }
 
     static void overlappingSignals(String kind) throws Exception {
