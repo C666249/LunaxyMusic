@@ -1,3 +1,7 @@
+# Lunaxy Stable V174 · 启动时静默检查更新
+
+- [V174 发布说明](RELEASE_NOTES_V174.md) · 174-stable（1742）。保留 V173 播放逻辑、菜单与固定签名。
+
 # Lunaxy Stable V173 · 播放详情菜单
 
 - [V173 发布说明](RELEASE_NOTES_V173.md) · 173-stable（1732）。只更新菜单样式，沿用 V172 播放逻辑和固定签名更新流程。

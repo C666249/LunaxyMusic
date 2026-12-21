@@ -1130,6 +1130,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && Intent.ACTION_MAIN.equals(intent.getAction())
+                && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && updateVisitActive) beginUpdateVisit();
         if (isPlainMediaReturn(intent)) showHomeFromMediaReturn();
         if (startupContinuationStarted) handleAgentLaunchIntent(intent);
     }
@@ -1158,20 +1160,26 @@ public final class MainActivity extends Activity implements PlaybackService.List
         renderTab();
     }
 
-    // onResume also fires for transient permissions and system dialogs.
-    // One visit spans onStart through onStop, including any such interruptions.
+    // Foreground visits are not onResume events: system prompts should not reset the visit.
     private int updateVisit;
     private boolean updateVisitActive;
+    private final Runnable startUpdateCheck = () -> {
+        int visit = updateVisit;
+        if (isUpdateVisit(visit)) com.xingyu.music.update.LabUpdater.checkAutomatically(this, visit);
+    };
+    private void beginUpdateVisit() {
+        updateVisitActive = true;
+        ++updateVisit;
+        main.removeCallbacks(startUpdateCheck);
+        main.postDelayed(startUpdateCheck, 900);
+    }
     @Override protected void onStart() {
         super.onStart();
-        updateVisitActive=true;
-        int visit=++updateVisit;
-        getWindow().getDecorView().postDelayed(()->{
-            if(isUpdateVisit(visit))com.xingyu.music.update.LabUpdater.checkAutomatically(this,visit);
-        },900);
+        beginUpdateVisit();
     }
     @Override protected void onStop() {
-        updateVisitActive=false;
+        updateVisitActive = false;
+        main.removeCallbacks(startUpdateCheck);
         super.onStop();
     }
     public boolean isUpdateVisit(int visit) {
