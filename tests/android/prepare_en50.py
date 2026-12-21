@@ -15,14 +15,14 @@ data = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
 assert data['schema'] == 1 and data['cohort'] == 'en50'
 tracks = [(t['title'], t['artist']) for t in data['tracks']]
 assert len(tracks) == len(set(tracks)) == 50 and len({f'{t} {a}' for t,a in tracks}) == 50
-assert all(re.fullmatch(r"""[A-Za-z0-9 .,'!&()-]+""", s) for pair in tracks for s in pair)
+assert all(re.fullmatch(r"""[A-Za-zÀ-ÖØ-öø-ÿ0-9 .,'!&()-]+""", s) for pair in tracks for s in pair)
 names = tuple(f'{t} {a}' for t, a in tracks)
 digests = {str(k): hashlib.sha256(('\n'.join(names[:k])+'\n').encode()).hexdigest() for k in (20,30,50)}
 
 path = root / 'tests/android/PlaybackEvidenceInstrumentation.java'
 java = path.read_text(encoding='utf-8')
 decl = re.search(r'String\[\]\[\] SONGS=\{.*?\};', java, re.S).group()
-playlist = ',\n'.join('        {' + json.dumps(t) + ',' + json.dumps(a) + '}' for t,a in tracks)
+playlist = ',\n'.join('        {' + json.dumps(t, ensure_ascii=False) + ',' + json.dumps(a, ensure_ascii=False) + '}' for t,a in tracks)
 java = replace_once(java, decl, 'String[][] SONGS={\n' + playlist + '\n    };')
 java = replace_once(java, 'if(!title.equals(candidate.title)', 'if(!title.equalsIgnoreCase(candidate.title)')
 path.write_text(java, encoding='utf-8')
