@@ -55,10 +55,11 @@ class=com.xingyu.music.qa.NowPlayingActionsInstrumentation
 build_runner "$pkg" "$class" "$root/tests/android/NowPlayingActionsInstrumentation.java"
 "${adb[@]}" install --no-incremental -t "$debug"
 "${adb[@]}" install --no-incremental -t "$work/$pkg/test.apk"
-"${adb[@]}" shell svc wifi disable
-"${adb[@]}" shell svc data disable
+timeout -k 3s 10s "${adb[@]}" shell svc wifi disable || true
+timeout -k 3s 10s "${adb[@]}" shell svc data disable || true
 overall=0
 for mode in dark light narrow; do
+    echo "Starting Android menu QA: $mode"
     "${adb[@]}" shell am force-stop com.xingyu.music
     "${adb[@]}" shell pm clear com.xingyu.music
     "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
@@ -72,7 +73,7 @@ for mode in dark light narrow; do
     fi
     mkdir -p "$out/$mode"
     set +e
-    timeout 110 "${adb[@]}" shell am instrument -w -r -e mode "$mode" "$pkg/$class" 2>&1 |
+    timeout -k 6s 110s "${adb[@]}" shell am instrument -w -r -e mode "$mode" "$pkg/$class" 2>&1 |
         tee "$out/$mode/instrumentation.log"
     code=${PIPESTATUS[0]}
     set -e

@@ -76,6 +76,7 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
                 throw new AssertionError("Debug emulator required");
             }
             fixtures();
+            phase("starting activity");
             activity = (MainActivity) startActivitySync(new Intent(app, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             long stop = SystemClock.uptimeMillis() + 15_000L;
@@ -95,7 +96,9 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
                 modal = (ViewGroup) field(activity, "modalOverlay");
             });
             SystemClock.sleep(1000);
+            phase("opening real More menu");
             NowPlayingActionsSheet sheet = open();
+            phase("checking rail and native light mist");
             checkLayout(sheet, QUICK, false);
             ViewGroup toggle = (ViewGroup) desc(sheet, "切换常规与沉浸听歌模式");
             checkCapsule(toggle, false);
@@ -110,6 +113,7 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
             pressBack();
             check("Android Back leaves full player present", player.isShown() && !modal.isShown());
 
+            phase("checking original callbacks");
             checkImmersiveBudget();
             checkFavorite();
             checkCallback("歌词显示设置", "歌词高亮");
@@ -311,10 +315,18 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
         MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, screen[0].centerX(), screen[0].centerY(), 0);
         MotionEvent up = MotionEvent.obtain(t, t + 45L, MotionEvent.ACTION_UP, screen[0].centerX(), screen[0].centerY(), 0);
         // Direct device injection does not wait for the player\u2019s continuously drawing backdrop.
+        down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
         check("touch down delivered", getUiAutomation().injectInputEvent(down, true));
         check("touch up delivered", getUiAutomation().injectInputEvent(up, true));
         down.recycle(); up.recycle();
         SystemClock.sleep(75);
+    }
+
+    private void phase(String name) {
+        Bundle phase = new Bundle();
+        phase.putString("stream", "\nPLAYER_ACTIONS_PHASE " + mode + " " + name + "\n");
+        sendStatus(1, phase);
     }
 
     private void screenshot(String path) throws Exception {
