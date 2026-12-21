@@ -204,20 +204,25 @@ public final class NowPlayingActionsInstrumentation extends Instrumentation {
             equalAnchors(anchors,positions);
         });
         SystemClock.sleep(460);
+        final boolean[] observedDown = {false};
+        final java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
         ui(() -> {
             equalAnchors(anchors,positions);
+            final View shell = modal.getChildAt(0);
             invoke(activity,"handleBackNavigation");
             check("close begins with the existing panel still visible", modal.isShown());
-        });
-        if (!reduced) {
-            SystemClock.sleep(75);
-            ui(() -> {
-                View shell = modal.getChildAt(0);
-                check("panel slides down before it is removed", shell != null && shell.getTranslationY() > 0f);
-                equalAnchors(anchors,positions);
+            android.animation.ValueAnimator anim = (android.animation.ValueAnimator) field(shell, "slide");
+            check("back owns an animated dismissal", anim != null);
+            anim.addUpdateListener(a -> {
+                if (shell.getParent() == modal && shell.getTranslationY() > 1f
+                        && a.getAnimatedFraction() < .99f) observedDown[0] = true;
             });
-        }
-        SystemClock.sleep(460);
+            anim.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator a) { finished.countDown(); }
+            });
+        });
+        check("back slide settles within timeout", finished.await(3, java.util.concurrent.TimeUnit.SECONDS));
+        if (!reduced) ui(() -> check("panel slides down before it is removed", observedDown[0]));
         ui(() -> {
             check("overlay is removed after the exit settles", !modal.isShown());
             equalAnchors(anchors,positions);
