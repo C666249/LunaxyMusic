@@ -167,6 +167,7 @@ import com.xingyu.music.ui.Starfield3DView;
 import com.xingyu.music.ui.StarfieldBackdropView;
 import com.xingyu.music.ui.SpringMotion;
 import com.xingyu.music.ui.MiniResolverStatusView;
+import com.xingyu.music.ui.NowPlayingActionsSheet;
 import com.xingyu.music.ui.ThemeRevealOverlay;
 import com.xingyu.music.ui.SourceFlowView;
 import com.xingyu.music.ui.SwipeAwareScrollView;
@@ -3539,10 +3540,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private FrameLayout listeningModeCapsule() {
         final FrameLayout shell = new FrameLayout(this);
         shell.setBackground(Ui.contentSurface(17, this));
+        shell.setFocusable(true);
         shell.setContentDescription("切换常规与沉浸听歌模式");
         final int cell = Ui.dp(this, 56);
         final FrameLayout thumb = new FrameLayout(this);
-        thumb.setBackground(Ui.round(0x7545809c, 16, this));
+        // This sheet uses a white selected capsule in both themes; the glyph remains dark.
+        thumb.setBackground(Ui.round(Color.WHITE, 16, this));
+        final int selectedInk = 0xff182332;
         FrameLayout.LayoutParams thumbLp = Ui.frame(cell, Ui.dp(this, 31), Gravity.START | Gravity.CENTER_VERTICAL);
         thumbLp.leftMargin = Ui.dp(this, 2);
         shell.addView(thumb, thumbLp);
@@ -3568,35 +3572,41 @@ public final class MainActivity extends Activity implements PlaybackService.List
             float finish = targetImmersive ? cell : 0f;
             thumb.animate().cancel();
             Object running = shell.getTag();
+            shell.setTag(null);
             if (running instanceof ValueAnimator) ((ValueAnimator)running).cancel();
             // Directional stretch + settling squash. Interruption always restarts
             // from the current position instead of snapping to an old animation.
             ValueAnimator motion = ValueAnimator.ofFloat(start, finish);
             motion.setDuration(SpringMotion.isReducedMotion() ? 90L : 330L);
             motion.setInterpolator(SpringMotion.TAB_PAGE);
+            android.animation.ArgbEvaluator colors = new android.animation.ArgbEvaluator();
             motion.addUpdateListener(a -> {
                 float t = a.getAnimatedFraction();
                 float wave = (float) Math.sin(Math.PI * t);
-                thumb.setTranslationX((Float)a.getAnimatedValue());
+                float position = (Float) a.getAnimatedValue();
+                thumb.setTranslationX(position);
+                float inkBlend = Math.max(0f, Math.min(1f, (position / cell - .36f) / .28f));
+                normal.setIconColor((int) colors.evaluate(inkBlend, selectedInk, Ui.TEXT_2));
+                immersive.setIconColor((int) colors.evaluate(inkBlend, Ui.TEXT_2, selectedInk));
                 thumb.setScaleX(SpringMotion.isReducedMotion() ? 1f : 1f + .18f * wave);
                 thumb.setScaleY(SpringMotion.isReducedMotion() ? 1f : 1f - .07f * wave);
             });
             motion.addListener(new android.animation.AnimatorListenerAdapter() {
                 @Override public void onAnimationEnd(android.animation.Animator animation) {
-                    thumb.animate().scaleX(1f).scaleY(1f).setDuration(120L).start();
+                    if (shell.getTag() != motion) return;
+                    thumb.setScaleX(1f); thumb.setScaleY(1f);
+                    shell.setTag(null);
                 }
             });
             shell.setTag(motion);
             motion.start();
-            immersive.setIconColor(targetImmersive ? Ui.CYAN : Ui.TEXT_2);
-            normal.setIconColor(targetImmersive ? Ui.TEXT_2 : Ui.CYAN);
             shell.setContentDescription(targetImmersive ? "沉浸模式，" + selectedImmersiveTimeoutSeconds() + "秒无声跳过" : "常规模式，完整检索当前歌曲");
             shell.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             // V121 explicit mode feedback: the mode thumb alone is too subtle.
             showListeningModeFeedback(targetImmersive);
         });
-        normal.setIconColor(isImmersive ? Ui.TEXT_2 : Ui.CYAN);
-        immersive.setIconColor(isImmersive ? Ui.CYAN : Ui.TEXT_2);
+        normal.setIconColor(isImmersive ? Ui.TEXT_2 : selectedInk);
+        immersive.setIconColor(isImmersive ? selectedInk : Ui.TEXT_2);
         return shell;
     }
 
@@ -3628,39 +3638,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         showGlassOptions(title, subtitle, items, action, false);
     }
 
-    private void showGlassOptions(String title, String subtitle, String[] items, OptionAction action, boolean listeningModeSelector) {
-        showGlassOptions(title, subtitle, items, action, listeningModeSelector, false);
-    }
-
-    private void showGlassOptions(String title, String subtitle, String[] items, OptionAction action,
-                                  boolean listeningModeSelector, boolean mist) {
+    private void showGlassOptions(String title, String subtitle, String[] items, OptionAction action, boolean mist) {
         LinearLayout card=modalCard(title,subtitle);
         if (mist) applyPageMistGlass(card, modalOverlay);
-        if (listeningModeSelector) {
-            // Only the full-player MORE sheet owns this tiny, independent toggle.
-            card.removeViewAt(0);
-            FrameLayout header = new FrameLayout(this);
-            TextView songName = Ui.text(this, title, 17.6f, Ui.TEXT, true);
-            songName.setGravity(Gravity.CENTER_VERTICAL);
-            songName.setSingleLine(true); songName.setEllipsize(TextUtils.TruncateAt.END);
-            FrameLayout.LayoutParams nameLp = Ui.frame(-1, Ui.dp(this, 38), Gravity.START);
-            nameLp.rightMargin = Ui.dp(this, 121);
-            header.addView(songName, nameLp);
-            FrameLayout toggle = listeningModeCapsule();
-            header.addView(toggle, Ui.frame(Ui.dp(this, 116), Ui.dp(this, 35), Gravity.END | Gravity.CENTER_VERTICAL));
-            card.addView(header, 0, Ui.lp(-1, Ui.dp(this, 38)));
-            // One setting row scoped to the full player MORE sheet, not a global control.
-            TextView budget = Ui.text(this, "沉浸等待时间  ·  " + selectedImmersiveTimeoutSeconds() + " 秒   ›", 13.5f, Ui.TEXT, true);
-            budget.setGravity(Gravity.CENTER_VERTICAL);
-            budget.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
-            budget.setBackground(Ui.glass(94, 16, 18, this));
-            Ui.applyRipple(budget, Color.TRANSPARENT);
-            budget.setContentDescription("设置沉浸模式等待时间：5、10、15、20秒");
-            LinearLayout.LayoutParams blp = Ui.lp(-1, Ui.dp(this, 48));
-            blp.topMargin = Ui.dp(this, 8);
-            card.addView(budget, blp);
-            budget.setOnClickListener(v -> { dismissModalNow(); showImmersiveTimeoutPicker(); });
-        }
         for(int i=0;i<items.length;i++){
             final int idx=i;
             TextView row=Ui.text(this,items[i],13.5f,Ui.TEXT,true); row.setGravity(Gravity.CENTER_VERTICAL);
@@ -11600,7 +11580,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         showGlassOptions("导入歌单", "选择导入方式", new String[]{"音乐平台分享链接", "Lunaxy 歌单文件"}, which -> {
             if (which == 0) showPlatformImportDialog();
             else openLunaxyPlaylistFile();
-        }, false, true);
+        }, true);
     }
 
     private void showPlatformImportDialog() { showPlatformImportDialog(""); }
@@ -13096,7 +13076,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         else rows.add("下载到离线");
         if (removableFromPlaylist) rows.add("从该歌单删除");
         String[] items = rows.toArray(new String[0]);
-        showGlassOptions(song.title, song.artist, items, which -> {
+        OptionAction dispatch = which -> {
             if (which < 0 || which >= items.length) return;
             String action = items[which];
             if (favText.equals(action)) {
@@ -13139,7 +13119,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
             } else if ("从该歌单删除".equals(action) && removableFromPlaylist) {
                 removeSongFromPlaylistSmooth(playlistId, song, sourceRow);
             }
-        }, sourceRow == playerOverlay && isCurrentSong);
+        };
+        if (!fullPlayerActionSheet) {
+            showGlassOptions(song.title, song.artist, items, dispatch);
+            return;
+        }
+        NowPlayingActionsSheet sheet = new NowPlayingActionsSheet(this, song.title, song.artist,
+                listeningModeCapsule(), selectedImmersiveTimeoutSeconds(), items,
+                () -> { dismissModalNow(); showImmersiveTimeoutPicker(); },
+                index -> { dismissModalNow(); dispatch.run(index); });
+        // presentModal installs the same light-mist preset and gesture/animation as all page panels.
+        presentModal(sheet);
     }
 
     private void showSongInfo(Song song) {
@@ -17287,6 +17277,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 "星空实验室", "这里可以切换 2D / 3D 星空，并调整运动、星光、背景与侧唱片景深。"), 260L);
         FrameLayout more = Ui.iconButton(this, IconView.Type.MORE, 42, Ui.playerControlIconColor(Ui.PURPLE), Color.TRANSPARENT);
         more.setBackground(Ui.playerIconRipple(Ui.PURPLE, 21, this));
+        more.setContentDescription("正在播放：更多操作");
         more.setOnClickListener(v -> {
             Song song = playback == null ? null : playback.currentSong();
             if (song != null) showSongActions(song, null, playerOverlay);
