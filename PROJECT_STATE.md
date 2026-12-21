@@ -1,3 +1,8 @@
+# Lunaxy Stable V175 · 播放详情浮层与清透提示
+
+- [V175 发布说明](RELEASE_NOTES_V175.md) · 175-stable（1752）。沿用 V174 启动时静默检查更新、固定签名及播放逻辑。
+- [Android 16 浮层回归](https://github.com/C666249/LunaxyMusic/actions/runs/50751012990)：验证菜单与播放列表、正常与减少动态效果的交互路径。
+
 # Lunaxy Stable V174 · 启动时静默检查更新
 
 - [V174 发布说明](RELEASE_NOTES_V174.md) · 174-stable（1742）。保留 V173 播放逻辑、菜单与固定签名。

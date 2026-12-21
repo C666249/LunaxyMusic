@@ -3169,6 +3169,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout.LayoutParams gp = Ui.frame(-1, Ui.dp(this, 30), Gravity.TOP);
         shell.addView(grab, gp);
         final float[] downY = {0f};
+        final float[] startY = {0f};
+        final float[] startShade = {1f};
         final VelocityTracker[] velocity = {null};
         grab.setOnTouchListener((v, e) -> {
             int action = e.getActionMasked();
@@ -3178,6 +3180,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 velocity[0] = VelocityTracker.obtain();
                 velocity[0].addMovement(e);
                 shell.animate().cancel();
+                if (shell instanceof PlayerSheet playerSheet) {
+                    if (playerSheet.closing) return true;
+                    playerSheet.stopSlide();
+                    startY[0] = shell.getTranslationY();
+                    startShade[0] = modalOverlay.getAlpha();
+                }
                 Object revealTag = shell.getTag();
                 if (revealTag instanceof ValueAnimator) {
                     // Clear ownership before cancel(): ValueAnimator dispatches onAnimationEnd after
@@ -3194,6 +3202,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 float dy = Math.max(0f, e.getRawY() - downY[0]);
                 float h = Math.max(1f, shell.getHeight());
                 float p = Math.min(1f, dy / h);
+                if (shell instanceof PlayerSheet playerSheet) {
+                    if (!playerSheet.closing) {
+                        playerSheet.paint(Math.max(0f, startY[0] + (e.getRawY() - downY[0]) * .88f),
+                                Math.max(0f, startShade[0] - p * .75f));
+                    }
+                    return true;
+                }
                 shell.setTranslationY(dy * .88f);
                 shell.setScaleX(1f - p * .012f);
                 shell.setScaleY(1f - p * .012f);
@@ -3211,6 +3226,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 if (shell.getParent() != null) shell.getParent().requestDisallowInterceptTouchEvent(false);
                 boolean dismiss = action == MotionEvent.ACTION_UP
                         && (dy > shell.getHeight() * .20f || vy > Ui.dp(this, 920));
+                if (shell instanceof PlayerSheet playerSheet) {
+                    if (dismiss) {
+                        modalDismissSuppressedUntil = SystemClock.uptimeMillis() + 260L;
+                        hideModal();
+                    } else if (!playerSheet.closing) playerSheet.slide(false);
+                    return true;
+                }
                 if (dismiss) {
                     modalDismissSuppressedUntil = SystemClock.uptimeMillis() + 260L;
                     shell.animate().cancel();
@@ -3230,6 +3252,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void hideModal() {
+        if (modalOverlay != null && modalOverlay.getChildCount() == 1
+                && modalOverlay.getChildAt(0) instanceof PlayerSheet playerSheet) {
+            playerSheet.slide(true);
+            return;
+        }
         playlistImportProgress = null;
         stopRingtonePreview();
         stopLocalMusicPreview(true);
@@ -3255,6 +3282,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         downloadCenterGeneration++;
         if (modalOverlay == null) return;
         modalOverlay.animate().cancel();
+        if (modalOverlay.getChildCount() == 1 && modalOverlay.getChildAt(0) instanceof PlayerSheet playerSheet) {
+            playerSheet.stopSlide();
+        }
         modalOverlay.removeAllViews();
         setQueuePlayerCapture(false);
         modalOverlay.setAlpha(1f);
@@ -3358,7 +3388,87 @@ public final class MainActivity extends Activity implements PlaybackService.List
         });
     }
 
-    private void presentModal(View card) {
+    // The player and glass sample stay in window coordinates; only this sibling moves.
+    private final class PlayerSheet extends FrameLayout {
+        private android.view.Choreographer.FrameCallback slide;
+        private Runnable afterClose;
+        private boolean closing;
+        PlayerSheet() { super(MainActivity.this); setAlpha(0f); }
+        float travel() { return getHeight() + Ui.dp(MainActivity.this, 32); }
+        void stopSlide() {
+            android.view.Choreographer.FrameCallback running = slide;
+            slide = null;
+            if (running != null) android.view.Choreographer.getInstance().removeFrameCallback(running);
+        }
+        void paint(float y, float shade) {
+            setTranslationY(y);
+            modalOverlay.setAlpha(shade);
+            if (getChildCount() > 0) getChildAt(0).invalidate(); // recrop the optical backdrop
+        }
+        void enter() {
+            post(() -> {
+                if (getParent() != modalOverlay || closing) return;
+                paint(travel(), 0f);
+                setAlpha(1f);
+                slide(false);
+            });
+        }
+        void slide(boolean dismiss) {
+            if (closing || getParent() != modalOverlay) return;
+            closing = dismiss;
+            stopSlide();
+            final float startY = getTranslationY(), startShade = modalOverlay.getAlpha();
+            final float endY = dismiss ? travel() : 0f, endShade = dismiss ? 0f : 1f;
+            final boolean reduced = SpringMotion.isReducedMotion() || !ValueAnimator.areAnimatorsEnabled();
+            float portion = Math.abs(endY - startY) / Math.max(1f, travel());
+            final long duration = reduced ? 80L : Math.round(110 + 220 * Math.min(1f, portion));
+            final android.view.Choreographer choreographer = android.view.Choreographer.getInstance();
+            slide = new android.view.Choreographer.FrameCallback() {
+                long lastNanos;
+                float elapsedMs;
+                @Override public void doFrame(long nanos) {
+                    if (slide != this || getParent() != modalOverlay) return;
+                    // A late optical frame must not consume the entire reverse motion in one step.
+                    float delta = lastNanos == 0 ? 16f : (nanos - lastNanos) / 1_000_000f;
+                    lastNanos = nanos;
+                    elapsedMs += reduced ? Math.max(16f, delta) : Math.max(0f, Math.min(42f, delta));
+                    float t = Math.min(1f, elapsedMs / duration);
+                    float f = t * t * (3f - 2f * t);
+                    paint(startY + (endY - startY) * f, startShade + (endShade - startShade) * f);
+                    if (t < 1f) choreographer.postFrameCallback(this);
+                    else {
+                        slide = null;
+                        if (dismiss) {
+                            final Runnable action = afterClose;
+                            afterClose = null;
+                            dismissModalNow();
+                            if (action != null) action.run();
+                        }
+                    }
+                }
+            };
+            choreographer.postFrameCallback(slide);
+        }
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            return closing || super.onInterceptTouchEvent(event);
+        }
+        @Override protected void onDetachedFromWindow() { stopSlide(); super.onDetachedFromWindow(); }
+    }
+
+    private void closePlayerSheetThen(Runnable completion) {
+        if (modalOverlay.getChildCount() == 1 && modalOverlay.getChildAt(0) instanceof PlayerSheet playerSheet) {
+            if (playerSheet.closing) return;
+            playerSheet.afterClose = completion;
+            hideModal();
+        } else {
+            dismissModalNow();
+            completion.run();
+        }
+    }
+
+    private void presentModal(View card) { presentModal(card, false); }
+
+    private void presentModal(View card, boolean playerPanel) {
         prepareModalGlass(card);
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
@@ -3368,13 +3478,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
         installModalOutsideDismiss();
         card.setOnClickListener(v -> {});
 
-        FrameLayout shell = new FrameLayout(this);
+        FrameLayout shell = playerPanel ? new PlayerSheet() : new FrameLayout(this);
         shell.setClipChildren(false); shell.setClipToPadding(false);
         shell.addView(card, Ui.frame(-1, -2, Gravity.BOTTOM));
         installFractionSheetDrag(shell);
         FrameLayout.LayoutParams cp = Ui.frame(-1, -2, Gravity.BOTTOM);
         Ui.margins(cp, 14, 0, 14, 16, this);
         modalOverlay.addView(shell, cp);
+        if (shell instanceof PlayerSheet playerSheet) { playerSheet.enter(); return; }
         modalOverlay.animate().alpha(1f).setDuration(SpringMotion.fadeDuration()).start();
         startBottomSheetReveal(shell);
     }
@@ -3424,6 +3535,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void presentFractionModal(View card, float fraction, boolean growFromBottom) {
+        presentFractionModal(card, fraction, growFromBottom, false);
+    }
+
+    private void presentFractionModal(View card, float fraction, boolean growFromBottom, boolean playerPanel) {
         prepareModalGlass(card);
         modalOverlay.removeAllViews();
         modalOverlay.setVisibility(View.VISIBLE);
@@ -3434,7 +3549,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         int available = Math.max(Ui.dp(this, 320), getResources().getDisplayMetrics().heightPixels - systemTopInset - systemBottomInset);
         int height = Math.max(Ui.dp(this, 300), Math.round(available * Math.max(.35f, Math.min(.90f, fraction))));
 
-        FrameLayout shell = new FrameLayout(this);
+        FrameLayout shell = playerPanel ? new PlayerSheet() : new FrameLayout(this);
         shell.setClipChildren(false); shell.setClipToPadding(false);
         shell.addView(card, Ui.frame(-1, -1, Gravity.FILL));
         installFractionSheetDrag(shell);
@@ -3442,6 +3557,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         FrameLayout.LayoutParams cp = Ui.frame(-1, height, Gravity.BOTTOM);
         Ui.margins(cp, 10, 0, 10, 8, this);
         modalOverlay.addView(shell, cp);
+        if (shell instanceof PlayerSheet playerSheet) { playerSheet.enter(); return; }
         modalOverlay.animate().alpha(1f).setDuration(SpringMotion.fadeDuration()).start();
 
         // V92.9.21: all bottom-origin Sheets now share the same staged physical reveal. The legacy
@@ -13136,10 +13252,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         NowPlayingActionsSheet sheet = new NowPlayingActionsSheet(this, song.title, song.artist,
                 listeningModeCapsule(), selectedImmersiveTimeoutSeconds(), items,
-                () -> { dismissModalNow(); showImmersiveTimeoutPicker(); },
-                index -> { dismissModalNow(); dispatch.run(index); });
-        // presentModal installs the same light-mist preset and gesture/animation as all page panels.
-        presentModal(sheet);
+                () -> closePlayerSheetThen(this::showImmersiveTimeoutPicker),
+                index -> closePlayerSheetThen(() -> dispatch.run(index)));
+        presentModal(sheet, true);
     }
 
     private void showSongInfo(Song song) {
@@ -14257,7 +14372,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void syncPlayerBackdropCapture() {
         if (playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame backdrop) {
-            backdrop.setRecordingEnabled(queuePlayerCapture ||
+            backdrop.setRecordingEnabled(queuePlayerCapture || modeToastCapturesPlayer ||
                     (miniResolverStatus != null && miniResolverStatus.needsDetailBackdrop()));
         }
     }
@@ -14358,7 +14473,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         lp.topMargin = Ui.dp(this, 8);
         card.addView(list, lp);
 
-        presentFractionModal(card, .50f, true);
+        presentFractionModal(card, .50f, true, playerOverlay != null && playerOverlay.isShown());
         setQueuePlayerCapture(true);
         list.post(() -> {
             if (playback == null || adapter.getCount() == 0) return;
@@ -18956,7 +19071,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void toast(String s) {
         if (snackbar == null) return;
-        snackbar.animate().cancel();
+        cancelToastMotion();
         snackbar.bringToFront();
         applyPanelGlass(snackbar, null);
         snackbar.setText(s == null ? "" : s);
@@ -18965,8 +19080,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         snackbar.setAlpha(0f);
         snackbar.setTranslationY(-Ui.dp(this, 8));
         snackbar.animate().alpha(1f).translationY(0f).setDuration(SpringMotion.fadeDuration()).start();
-        snackbar.postDelayed(() -> snackbar.animate().alpha(0f).translationY(-Ui.dp(this, 8)).setDuration(SpringMotion.fadeDuration())
-                .withEndAction(() -> snackbar.setVisibility(View.GONE)).start(), 2400);
+        deferToastDismiss(2400);
     }
 
     /** A single low-interruption toast for UI and Agent listening-mode switches. */
@@ -18975,24 +19089,46 @@ public final class MainActivity extends Activity implements PlaybackService.List
         showModeToast(label, immersive ? Ui.CYAN : Ui.PURPLE);
     }
 
-    private Runnable listeningModeToastDismiss;
+    private Runnable topToastDismiss;
+    private boolean modeToastCapturesPlayer;
+
+    private void cancelToastMotion() {
+        if (topToastDismiss != null) snackbar.removeCallbacks(topToastDismiss);
+        topToastDismiss = null;
+        snackbar.animate().cancel();
+        snackbar.setScaleX(1f);
+        snackbar.setScaleY(1f);
+        modeToastCapturesPlayer = false;
+        syncPlayerBackdropCapture();
+    }
+
+    private void deferToastDismiss(long delay) {
+        topToastDismiss = () -> snackbar.animate().alpha(0f).translationY(-Ui.dp(this, 8))
+                .setDuration(SpringMotion.fadeDuration()).withEndAction(() -> {
+                    snackbar.setVisibility(View.GONE);
+                    topToastDismiss = null;
+                    modeToastCapturesPlayer = false;
+                    syncPlayerBackdropCapture();
+                }).start();
+        snackbar.postDelayed(topToastDismiss, delay);
+    }
 
     private void showModeToast(String label, int accent) {
         if (snackbar == null) return;
-        if (listeningModeToastDismiss != null) snackbar.removeCallbacks(listeningModeToastDismiss);
-        snackbar.animate().cancel();
+        cancelToastMotion();
+        modeToastCapturesPlayer = playerOverlay != null && playerOverlay.isShown();
+        syncPlayerBackdropCapture();
         snackbar.bringToFront();
-        snackbar.setText("  " + (label == null ? "播放模式" : label));
-        snackbar.setTextColor(Color.rgb(12, 12, 18));
-        snackbar.setBackground(Ui.primaryFill(accent, 18, this));
+        snackbar.setText(label == null ? "播放模式" : label);
+        snackbar.setTextColor(Ui.TEXT);
+        snackbar.setBackground(LabLiquidGlassDrawable.clearModeToast(snackbar, stars, privateRadioDiscoveryBackdrop,
+                pageHost instanceof com.xingyu.music.ui.LabBackdropFrame page ? page : null,
+                playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame player ? player : null));
         snackbar.setVisibility(View.VISIBLE);
         snackbar.setAlpha(0f);
-        snackbar.setTranslationY(-Ui.dp(this, 10));
-        snackbar.setScaleX(.96f); snackbar.setScaleY(.96f);
-        snackbar.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(165).start();
-        listeningModeToastDismiss = () -> snackbar.animate().alpha(0f).translationY(-Ui.dp(this, 8)).setDuration(170)
-                .withEndAction(() -> snackbar.setVisibility(View.GONE)).start();
-        snackbar.postDelayed(listeningModeToastDismiss, 1800);
+        snackbar.setTranslationY(-Ui.dp(this, 8));
+        snackbar.animate().alpha(1f).translationY(0f).setDuration(SpringMotion.fadeDuration()).start();
+        deferToastDismiss(1800);
     }
 
     private static String safeMessage(Exception e) {
