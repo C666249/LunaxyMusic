@@ -65,8 +65,8 @@ public final class LabLiquidGlassDrawable extends Drawable {
     }
     public static void reset(Context c) { c.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().clear().apply(); }
 
-    public static final String[] PRESET_NAMES={"清透液态","经典厚边","轻雾玻璃","磨砂晶体","雾面亚克力","烟晶玻璃","冰蓝晶体"};
-    public static final String[] PRESET_NOTES={"现有清透折射，薄高光","Lab 2 风格，较宽光边","轻微柔化背景文字","中度雾化，保留光学边缘","强雾化与更高染色","深色染色，低反光","冷蓝色调与晶体光边"};
+    public static final String[] PRESET_NAMES={"清透液态","经典厚边","轻雾玻璃","磨砂晶体","雾面亚克力","烟晶玻璃","冰蓝晶体","夜窗玻璃"};
+    public static final String[] PRESET_NOTES={"现有清透折射，薄高光","Lab 2 风格，较宽光边","轻微柔化背景文字","中度雾化，保留光学边缘","强雾化与更高染色","深色染色，低反光","冷蓝色调与晶体光边","背景轻雾，细亮上沿，保留场景的冷暖"};
     // These are parameter presets of the same renderer, not independent material engines.
     public static void applyPreset(Context c,int preset) {
         applyPreset(c, Surface.NAVIGATION, preset);
@@ -86,6 +86,13 @@ public final class LabLiquidGlassDrawable extends Drawable {
             case 4:v[15]=22f;v[5]=.48f;v[3]=1.5f;v[4]=.16f;v[6]=1.8f;v[7]=.035f;break;
             case 5:v[15]=4f;v[5]=.37f;v[11]=.08f;v[4]=.20f;v[7]=.04f;break;
             case 6:v[15]=3f;v[10]=202f;v[11]=.68f;v[5]=.24f;v[4]=.42f;v[6]=3.2f;break;
+            case 7:
+                // Night Window: transmit the scene's own warm/cool hues; not a blue surface fill.
+                v[0]=13f;v[1]=1.36f;v[2]=8f;v[3]=1.5f;
+                v[4]=.29f;v[5]=.065f;v[6]=1.15f;v[7]=.029f;
+                v[8]=270f;v[9]=.19f;v[10]=211f;v[11]=.10f;
+                v[12]=.22f;v[13]=.28f;v[14]=.18f;v[15]=7f;
+                break;
         }
         return v;
     }
