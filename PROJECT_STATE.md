@@ -1,3 +1,8 @@
+# Lunaxy Stable V176 · 原位收藏与播放模式笔画
+
+- [V176 发布说明](RELEASE_NOTES_V176.md) · 176-stable（1762）。保留原有播放逻辑、包名、固定签名和更新流程。
+- [Android 16 回归](https://github.com/C666249/LunaxyMusic/actions/runs/50759179938)：暗色、浅色、窄屏减少动态效果三组通过。
+
 # Lunaxy Stable V175 · 播放详情浮层与清透提示
 
 - [V175 发布说明](RELEASE_NOTES_V175.md) · 175-stable（1752）。沿用 V174 启动时静默检查更新、固定签名及播放逻辑。

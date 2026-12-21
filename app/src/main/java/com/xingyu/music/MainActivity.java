@@ -168,6 +168,7 @@ import com.xingyu.music.ui.StarfieldBackdropView;
 import com.xingyu.music.ui.SpringMotion;
 import com.xingyu.music.ui.MiniResolverStatusView;
 import com.xingyu.music.ui.NowPlayingActionsSheet;
+import com.xingyu.music.ui.QueueModeInkView;
 import com.xingyu.music.ui.ThemeRevealOverlay;
 import com.xingyu.music.ui.SourceFlowView;
 import com.xingyu.music.ui.SwipeAwareScrollView;
@@ -1608,7 +1609,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 ? Color.argb(88, 30, 34, 44) : Color.argb(175, 0, 0, 0));
         if (snackbar != null) {
             snackbar.setTextColor(Ui.TEXT);
-            applyPanelGlass(snackbar, null);
+            if (compactTopToast) applyClearToastSurface();
+            else applyPanelGlass(snackbar, null);
         }
     }
 
@@ -13207,9 +13209,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             String action = items[which];
             if (favText.equals(action)) {
                 if (store == null) { toast("收藏正在读取"); return; }
-                favorites = store.toggleFavorite(song);
-                if (tab == 3) renderTab();
-                toast(isFavorite(song) ? "已收藏" : "已取消收藏");
+                toggleSongMenuFavorite(song);
             } else if ("歌词显示设置".equals(action)) {
                 showLyricStylePicker();
             } else if ("下一首播放".equals(action)) {
@@ -13253,8 +13253,19 @@ public final class MainActivity extends Activity implements PlaybackService.List
         NowPlayingActionsSheet sheet = new NowPlayingActionsSheet(this, song.title, song.artist,
                 listeningModeCapsule(), selectedImmersiveTimeoutSeconds(), items,
                 () -> closePlayerSheetThen(this::showImmersiveTimeoutPicker),
+                () -> toggleSongMenuFavorite(song),
                 index -> closePlayerSheetThen(() -> dispatch.run(index)));
         presentModal(sheet, true);
+    }
+
+    /** Persist first, then render the confirmed state without closing the player menu. */
+    private boolean toggleSongMenuFavorite(Song song) {
+        if (store == null) { showClearTopToast("收藏正在读取", 1800L); return isFavorite(song); }
+        favorites = store.toggleFavorite(song);
+        if (tab == 3) renderTab();
+        boolean marked = isFavorite(song);
+        showClearTopToast(marked ? "已收藏" : "已取消收藏", 1800L);
+        return marked;
     }
 
     private void showSongInfo(Song song) {
@@ -14409,24 +14420,20 @@ public final class MainActivity extends Activity implements PlaybackService.List
         header.addView(titles, new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1f));
 
         int mode = playback.getPlayMode();
-        int queueModeAccent = playModeAccent(mode);
-        FrameLayout modeButton = Ui.iconButton(this, playModeIcon(mode), 44, Ui.playerControlIconColor(queueModeAccent), Color.TRANSPARENT);
-        modeButton.setBackground(Ui.playerControlSurface(queueModeAccent, 22, this));
-        IconView modeIcon = (IconView) modeButton.getChildAt(0);
+        QueueModeInkView modeButton = new QueueModeInkView(this);
+        modeButton.showMode(mode, Ui.TEXT, false);
         modeButton.setContentDescription(playModeLabel(mode));
         modeButton.setOnClickListener(v -> {
             if (playback == null) return;
             int nextMode = playback.cyclePlayMode();
-            modeIcon.setType(playModeIcon(nextMode));
             int accent = playModeAccent(nextMode);
-            modeIcon.setIconColor(Ui.playerControlIconColor(accent));
-            modeButton.setBackground(Ui.playerControlSurface(accent, 22, this));
+            modeButton.showMode(nextMode, Ui.TEXT, true);
             modeButton.setContentDescription(playModeLabel(nextMode));
             if (nowModeIcon != null) { nowModeIcon.setImageResource(nowModeDrawable(nextMode)); nowModeIcon.setColorFilter(Ui.playerControlIconColor(accent)); }
             if (nowModeButton != null) nowModeButton.setBackground(Ui.playerIconRipple(accent, 23, this));
             showModeToast(playModeLabel(nextMode), accent);
         });
-        header.addView(modeButton, Ui.lp(Ui.dp(this, 44), Ui.dp(this, 44)));
+        header.addView(modeButton, Ui.lp(Ui.dp(this, 48), Ui.dp(this, 48)));
         card.addView(header, Ui.lp(-1, Ui.dp(this, 52)));
 
         ListView list = new com.xingyu.music.ui.VelocityListView(this);
@@ -19072,6 +19079,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void toast(String s) {
         if (snackbar == null) return;
         cancelToastMotion();
+        configureTopToast(false);
         snackbar.bringToFront();
         applyPanelGlass(snackbar, null);
         snackbar.setText(s == null ? "" : s);
@@ -19091,6 +19099,27 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private Runnable topToastDismiss;
     private boolean modeToastCapturesPlayer;
+    private boolean compactTopToast;
+
+    private void configureTopToast(boolean compact) {
+        if (compactTopToast == compact) return;
+        compactTopToast = compact;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) snackbar.getLayoutParams();
+        lp.width = compact ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
+        lp.height = compact ? ViewGroup.LayoutParams.WRAP_CONTENT : Ui.dp(this, 48);
+        lp.gravity = compact ? Gravity.TOP | Gravity.CENTER_HORIZONTAL : Gravity.TOP;
+        snackbar.setGravity(compact ? Gravity.CENTER : Gravity.CENTER_VERTICAL);
+        snackbar.setMinimumHeight(compact ? Ui.dp(this, 38) : 0);
+        snackbar.setPadding(Ui.dp(this, 16), compact ? Ui.dp(this, 5) : 0,
+                Ui.dp(this, 16), compact ? Ui.dp(this, 5) : 0);
+        snackbar.setLayoutParams(lp);
+    }
+
+    private void applyClearToastSurface() {
+        snackbar.setBackground(LabLiquidGlassDrawable.clearModeToast(snackbar, stars, privateRadioDiscoveryBackdrop,
+                pageHost instanceof com.xingyu.music.ui.LabBackdropFrame page ? page : null,
+                playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame player ? player : null));
+    }
 
     private void cancelToastMotion() {
         if (topToastDismiss != null) snackbar.removeCallbacks(topToastDismiss);
@@ -19114,21 +19143,24 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void showModeToast(String label, int accent) {
+        showClearTopToast(label == null ? "播放模式" : label, 1800L);
+    }
+
+    private void showClearTopToast(String label, long hold) {
         if (snackbar == null) return;
         cancelToastMotion();
+        configureTopToast(true);
         modeToastCapturesPlayer = playerOverlay != null && playerOverlay.isShown();
         syncPlayerBackdropCapture();
         snackbar.bringToFront();
-        snackbar.setText(label == null ? "播放模式" : label);
+        snackbar.setText(label);
         snackbar.setTextColor(Ui.TEXT);
-        snackbar.setBackground(LabLiquidGlassDrawable.clearModeToast(snackbar, stars, privateRadioDiscoveryBackdrop,
-                pageHost instanceof com.xingyu.music.ui.LabBackdropFrame page ? page : null,
-                playerOverlay instanceof com.xingyu.music.ui.LabBackdropFrame player ? player : null));
+        applyClearToastSurface();
         snackbar.setVisibility(View.VISIBLE);
         snackbar.setAlpha(0f);
         snackbar.setTranslationY(-Ui.dp(this, 8));
         snackbar.animate().alpha(1f).translationY(0f).setDuration(SpringMotion.fadeDuration()).start();
-        deferToastDismiss(1800);
+        deferToastDismiss(hold);
     }
 
     private static String safeMessage(Exception e) {

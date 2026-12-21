@@ -16,6 +16,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.function.IntConsumer;
+import java.util.function.BooleanSupplier;
 
 /** Full-player More menu. Only groups the host's actions; it cannot perform a playback operation. */
 public final class NowPlayingActionsSheet extends LinearLayout {
@@ -23,7 +24,7 @@ public final class NowPlayingActionsSheet extends LinearLayout {
 
     public NowPlayingActionsSheet(Context context, String title, String artist, View listeningToggle,
                                   int immersiveSeconds, String[] actions, Runnable openImmersiveBudget,
-                                  IntConsumer select) {
+                                  BooleanSupplier toggleFavorite, IntConsumer select) {
         super(context);
         this.context = context;
         setOrientation(VERTICAL);
@@ -75,8 +76,11 @@ public final class NowPlayingActionsSheet extends LinearLayout {
             Style style = style(actions[index]);
             if (style.shortcut != null) {
                 quickCount++;
-                quick.addView(shortcut(actions[index], style, () -> select.accept(index)),
-                        new LayoutParams(0, -1, 1f));
+                ActionButton action=shortcut(actions[index], style, () -> select.accept(index));
+                if (style == Style.FAVORITE || style == Style.UNFAVORITE) {
+                    action.setOnClickListener(v -> syncFavorite(action, toggleFavorite.getAsBoolean(), true));
+                }
+                quick.addView(action, new LayoutParams(0, -1, 1f));
             }
         }
         // Equal widths at ordinary accessibility sizes; large text can scroll instead of shrinking
@@ -140,6 +144,17 @@ public final class NowPlayingActionsSheet extends LinearLayout {
         caption.topMargin = dp(5);
         button.addView(title, caption);
         return button;
+    }
+
+    private void syncFavorite(ActionButton button, boolean saved, boolean animate) {
+        IconView icon=(IconView)button.getChildAt(0);
+        TextView title=(TextView)button.getChildAt(1);
+        int ink=saved ? Ui.PINK : Ui.TEXT;
+        button.setContentDescription(saved ? "取消收藏" : "收藏");
+        title.setText(saved ? "已收藏" : "收藏");
+        title.setTextColor(ink);
+        icon.setIconColor(ink);
+        icon.setFavoriteState(saved, animate);
     }
 
     private ActionButton listRow(String text, String value, IconView.Type type, int ink, Runnable activate) {
