@@ -3437,7 +3437,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             slide = motion;
             motion.start();
         }
-        @Override protected boolean onInterceptTouchEvent(MotionEvent event) {
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
             return closing || super.onInterceptTouchEvent(event);
         }
         @Override protected void onDetachedFromWindow() { stopSlide(); super.onDetachedFromWindow(); }
