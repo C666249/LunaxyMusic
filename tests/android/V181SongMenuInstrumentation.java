@@ -171,6 +171,21 @@ public final class V181SongMenuInstrumentation extends Instrumentation {
     }
     private void open(Song target) throws Exception {
         await(() -> visibleRowMore(target.title)!=null,"playlist more "+target.title);
+        // On a short display the floating mini-player can cover a row without changing its
+        // view-visible rectangle. Bring the actual row above that overlay before the real tap.
+        ui(() -> {
+            View hit=visibleRowMore(target.title);
+            View mini=(View)read(activity,"miniBar");
+            android.widget.ScrollView scroll=(android.widget.ScrollView)read(activity,"activePlaylistScroll");
+            if(hit!=null && mini!=null && mini.isShown() && scroll!=null){
+                int[] h=new int[2],m=new int[2];hit.getLocationOnScreen(h);mini.getLocationOnScreen(m);
+                int clearance=Math.round(24*activity.getResources().getDisplayMetrics().density);
+                int shift=h[1]+hit.getHeight()-m[1]+clearance;
+                if(shift>0)scroll.scrollBy(0,shift);
+            }
+            return null;
+        });
+        SystemClock.sleep(250);
         tapView(ui(() -> visibleRowMore(target.title)));
         await(this::settled,"slide settled "+target.title);
     }
