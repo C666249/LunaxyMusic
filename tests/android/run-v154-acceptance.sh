@@ -69,7 +69,8 @@ if [[ "${LUNAXY_V181_SONG_MENU:-0}" == 1 ]]; then
         fi
         timeout 260 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e reduced_motion "$reduced" "$pkg/$class" | tee "$out/$mode/run.log"
         for shot in v181-list-menu.png v181-current-menu.png v181-generic-menu.png v181-failure.png; do
-            "${adb[@]}" exec-out run-as com.xingyu.music cat "files/$shot" > "$out/$mode/$shot" || rm -f "$out/$mode/$shot"
+            "${adb[@]}" exec-out run-as com.xingyu.music cat "files/$shot" > "$out/$mode/$shot" || true
+            file "$out/$mode/$shot" | grep -q 'PNG image' || rm -f "$out/$mode/$shot"
         done
         grep -F 'song_menu=REAL_ANDROID_PLAYLIST_ROW_QUICK_ACTIONS_GLASS_SCOPE_PERSISTENCE_AND_BACK' "$out/$mode/run.log"
         grep -F 'INSTRUMENTATION_CODE: -1' "$out/$mode/run.log"

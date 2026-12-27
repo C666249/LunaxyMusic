@@ -53,6 +53,11 @@ public final class V181SongMenuInstrumentation extends Instrumentation {
             need(isolated && (Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")), "Disposable emulator required");
             Context context = getTargetContext();
             context.getSharedPreferences("lunaxy_onboarding", Context.MODE_PRIVATE).edit().putBoolean("first_run_guide_v1_done", true).commit();
+            android.content.SharedPreferences.Editor coach = context.getSharedPreferences("lunaxy_context_coach_v1", 0).edit();
+            for (Field f : MainActivity.class.getDeclaredFields()) if (f.getName().startsWith("COACH_") && f.getType()==String.class) {
+                f.setAccessible(true); coach.putBoolean((String)f.get(null),true);
+            }
+            coach.commit();
             ActivityMonitor monitor = addMonitor(MainActivity.class.getName(), null, false);
             context.startActivity(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             activity = (MainActivity) waitForMonitorWithTimeout(monitor, 60000);
@@ -191,7 +196,7 @@ public final class V181SongMenuInstrumentation extends Instrumentation {
             TextView title=text(card,isCurrent?current.title:song.title);
             need(title!=null&&title.getLayout()!=null,"title actually measured");
             need(title.getLineCount()<=3&&title.getHeight()>=title.getLayout().getHeight(),"title not clipped");
-            Rect bounds=new Rect(); need(card.getGlobalVisibleRect(bounds)&&bounds.height()>=Math.min(card.getHeight(),bounds.height()),"panel on screen");
+            Rect bounds=new Rect(); need(card.getGlobalVisibleRect(bounds)&&bounds.height()>=card.getHeight()-2,"panel on screen");
             return null;
         });
     }
