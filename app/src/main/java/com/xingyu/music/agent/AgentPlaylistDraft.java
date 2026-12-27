@@ -84,10 +84,10 @@ final class AgentPlaylistDraft {
     private AgentResultPlaylist resultSource;
     private AgentSelection.Display snapshot;
     boolean fromResults(){return resultSource!=null;}
-    static AgentPlaylistDraft fromResults(AgentResultPlaylist request,AgentSelection.Display prior){
+    static AgentPlaylistDraft fromResults(AgentResultPlaylist request,AgentSelection.Display prior)throws Exception{
         AgentPlaylistDraft draft=new AgentPlaylistDraft(request.name(),true,0);
         draft.resultSource=request;
-        draft.snapshot=prior;
+        draft.snapshot=request.source(prior);
         return draft;
     }
     /** Resolve every recording before creating anything. Never silently shrink
@@ -111,6 +111,8 @@ final class AgentPlaylistDraft {
         return resultSource.existing()?"选择要加入的歌单":"已有同名歌单，要把这 "+picked.size()+" 首加入其中吗？";
     }
     boolean freshResults(){return !fromResults()||snapshot!=null&&snapshot.fresh();}
+    boolean suggestedName(){return fromResults()&&resultSource.suggested();}
+    String suggestion(){return "新建《"+name+"》并添加这 "+picked.size()+" 首歌";}
     boolean contextualPool(){return contextualPool;}
 
     /** A proposed plan never owns a native ID. BIND is existing-only, and

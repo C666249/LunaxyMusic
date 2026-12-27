@@ -35,13 +35,14 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
     volatile boolean queue161, playlist161;
     volatile boolean recommendationsRun;
     volatile int recommendationReads;
-    boolean continuation178;
+    boolean continuation178,batches179;
+    volatile List<Song> continuationRows;
     volatile boolean playlistRun;
     volatile int newPlaylistWrites, newSongWrites, catalogSearches;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);continuation178=args!=null&&"1".equals(args.getString("v178_continuation"));allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));reported161Only=args!=null&&"1".equals(args.getString("v161_reported"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);batches179=args!=null&&"1".equals(args.getString("v179_batches"));continuation178=args!=null&&"1".equals(args.getString("v178_continuation"));allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));reported161Only=args!=null&&"1".equals(args.getString("v161_reported"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -63,6 +64,7 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 if(recommendationsRun){
                     switch(m.getName()){
                         case "agentRecommendations":
+                            if(continuationRows!=null){recommendationReads++;return continuationRows;}
                             if(args==null||args.length!=3||!"daily".equals(args[0])||!Integer.valueOf(5).equals(args[1])
                                     ||!"R&B".equalsIgnoreCase(String.valueOf(args[2])))
                                 throw new AssertionError("Recommendation did not preserve exact style and count: "+Arrays.toString(args));
@@ -133,6 +135,10 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 panel=(AgentPanel)read(main,"agentPanel");original=(AgentRuntime)read(main,"agentRuntime");
                 AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
                 test=new AgentRuntime(c,config,new AgentToolRegistry(c,env));field(main,"agentRuntime").set(main,test);return null;});
+            if(batches179){
+                verifyBatches179();
+                result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(continuation178){
                 verifyContinuation178();
                 result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
@@ -309,6 +315,35 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
         List<String> result=new ArrayList<>();
         for(Song song:songs)result.add(song.key());
         return result;
+    }
+    private void verifyBatches179()throws Exception{
+        playlistRun=true;
+        recommendationsRun=true;
+        List<Song> dozen=new ArrayList<>();
+        for(int i=1;i<=12;i++)dozen.add(recommendation("batch"+i,"测试曲目 "+i));
+        continuationRows=dozen;
+        ask("推荐十二首歌");waitForDone();
+        recommendationsRun=false;
+        ask("把这些新建歌单，名叫推荐");waitForDone();
+        var twelve=freshLists().stream().filter(p->p.name.equals("推荐")).findFirst().orElseThrow();
+        check(songKeys(twelve.songs).equals(songKeys(dozen))&&recommendationReads==1,"12 visible tracks in stored order");
+        waitUntil(()->read(panel,"revealingAnswer")==null&&read(panel,"activeTrace")==null);
+        screenshot("179-twelve.png");
+        recommendationsRun=true;
+        var together=List.of(recommendation("first","初次相遇"),recommendation("more1","夏日轻风"),recommendation("more2","纸飞机"));
+        continuationRows=together.subList(0,1);
+        ask("推荐一首歌");waitForDone();
+        continuationRows=List.of();ask("再推两首");waitForDone();
+        continuationRows=together;ask("再推两首");waitForDone();
+        recommendationsRun=false;
+        ask("把你上面的这三首新建一个歌单，叫做Agent推荐");waitForDone();
+        var three=freshLists().stream().filter(p->p.name.equals("Agent推荐")).findFirst().orElseThrow();
+        check(songKeys(three.songs).equals(songKeys(together))&&recommendationReads==4&&newPlaylistWrites==2
+                &&newSongWrites==2&&catalogSearches==0,"1 + empty + 2 in stored order without rediscovery");
+        waitUntil(()->read(panel,"revealingAnswer")==null&&read(panel,"activeTrace")==null);
+        screenshot("179-three.png");
+        continuationRows=null;
+        // Keep both lists. The independent V178 scenario uses its own fresh emulator.
     }
     private void verifyContinuation178()throws Exception{
         final String screen="把你上面的这几首新建一个歌单，叫做Agent推荐，然后把这几首歌放进去";

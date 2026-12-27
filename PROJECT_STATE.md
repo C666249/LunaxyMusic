@@ -1,3 +1,8 @@
+# Lunaxy Stable V179 · 连续推荐与建单
+
+- [V179 发布说明](RELEASE_NOTES_V179.md) · 179-stable（1792），沿用固定签名和 Stable 更新通道。
+- [回归记录](dev-logs/V179-agent.md)覆盖「名叫推荐」、跨空结果的连续推荐及确认边界。
+
 # Lunaxy Stable V178 · 推荐续办与选择卡片
 
 - [V178 发布说明](RELEASE_NOTES_V178.md) · 178-stable（1782），延续 V177 Stable 的包名、签名、存储和更新渠道。

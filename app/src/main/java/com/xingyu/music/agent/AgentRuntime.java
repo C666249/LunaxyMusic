@@ -229,6 +229,8 @@ public final class AgentRuntime {
         if(Clarification.REVIEW.name().equals(clarification))
             return "上面有 "+displayed.rows.length()+" 首歌。排队或收藏前，我会先让你核对曲目。";
         if(!clarification.isEmpty())return "暂时无法确定歌曲或目标。可以先查看列表，或编辑原话，当前没有写入。";
+        if(task.draft!=null&&task.draft.suggestedName()&&!task.draft.choosingTarget())
+            return "可以先用《"+task.draft.name+"》这个名字。确认后按刚才的顺序保存，想换名字可以编辑原话。";
         if(task.draft!=null&&task.draft.fromResults())return "找到同名歌单。确认后只会补上缺少的歌曲，原有曲目保留。";
         return next.form.title+(next.form.title.endsWith("？")?"":"。")+"请在下方选择，也可以编辑原话。";
     }
@@ -333,7 +335,7 @@ public final class AgentRuntime {
                 if(task.draft!=null){
                     AgentPlaylistDraft draft=task.draft;
                     boolean target=draft.choosingTarget();
-                    if(!target)draft.approve(selected,tools);
+                    if(!target&&!draft.suggestedName())draft.approve(selected,tools);
                     if(!draft.bind(tools,target?selected[0]:-1)){
                         offerChoice(new PendingChoice(task,"选择要加入的本地歌单",false,
                                 draft.targetOptions(),null,null,null,workingGeneration),listener);
@@ -561,6 +563,7 @@ public final class AgentRuntime {
             workingProvider=new ProviderStamp(provider);
             client.beginTurn(this::checkActive);
             task=new AgentTask(input,previous==null?displayed:null,previous!=null&&previous.getJSONObject("in_flight").has("favorites"));
+            if(previous==null&&task.recommendation!=null)task.recommendation.continueFrom(input,displayed);
             if(previous==null&&ambiguousSet(input)){
                 clarify(task,listener,"你想怎么处理这组歌曲？");return;
             }
@@ -627,6 +630,11 @@ public final class AgentRuntime {
                     }
                     if(draft.needsDestination()){
                         offerChoice(new PendingChoice(task,draft.destinationTitle(),false,draft.targetOptions(),null,null,null,workingGeneration),listener);
+                        return;
+                    }
+                    if(draft.suggestedName()){
+                        offerChoice(new PendingChoice(task,"要用这个歌单名吗？",false,
+                                new JSONArray().put(new JSONObject().put("label",draft.suggestion())),null,null,null,workingGeneration),listener);
                         return;
                     }
                     if(!draft.bind(tools,-1))throw new IllegalStateException("请重新确认歌单");
@@ -1138,7 +1146,7 @@ public final class AgentRuntime {
     private void end(AgentTask task,Listener listener,String answer)throws Exception{
         checkActive();
         if(task.recommendation!=null&&task.recommendation.attempted()){
-            displayed=task.recommendation.hasRows()?task.recommendation.display():null;
+            displayed=task.recommendation.hasRows()?task.recommendation.display():task.recommendation.previousBatch();
             answer=task.recommendation.render();
             if(task.state.has("reason"))answer+="\n"+task.state.optString("reason");
         }else if(task.displayed!=null&&task.complete()&&!task.hasWrites()){
@@ -1146,6 +1154,7 @@ public final class AgentRuntime {
             // an arbitrary assistant-written list to the provider's hidden retrieval order.
             if(task.required.size()==1||task.catalogAnswer()){
                 displayed=task.displayed;
+                if(task.catalogAnswer())displayed.publishRecommendation(null);
                 answer=displayed.render(displayed.rows.length(),task.currentIndex);
                 if(task.profileSummary!=null)answer=task.profileSummary+"\n"+answer;
                 else if(task.catalogAnswer()&&task.required.contains(AgentTask.HISTORY))
@@ -1157,10 +1166,11 @@ public final class AgentRuntime {
         localState.checkpoint(task.state.put("phase","completed".equals(status)?"done":status));
         // Publish only a freshly bound read-only result, never model prose or a prior numbered list.
         boolean recommendation=task.recommendation!=null&&task.recommendation.attempted();
-        boolean nativeRows=recommendation||task.displayed!=null&&task.displayed==displayed
+        boolean nativeRows=recommendation?task.recommendation.hasRows():task.displayed!=null&&task.displayed==displayed
                 &&task.verified.contains(AgentTask.DISCOVER);
         AgentTasteFeedback.Offer offer=tools.finishFeedback(nativeRows&&displayed!=null?displayed.rows:null);
-        if(listener!=null&&offer!=null&&nativeRows)listener.onRecommendations(offer);
+        // A blocked category still owns an empty feedback card. It never receives earlier rows.
+        if(listener!=null&&offer!=null&&(nativeRows||recommendation))listener.onRecommendations(offer);
         if(listener!=null)listener.onTaskOutcome(status);
         finishAnswer(task.state.optString("choice_reply",task.goal),answer,listener);
     }

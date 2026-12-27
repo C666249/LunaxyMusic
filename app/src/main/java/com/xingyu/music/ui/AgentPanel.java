@@ -151,6 +151,7 @@ public final class AgentPanel extends FrameLayout {
             focusInput();
         },this::syncChoicePosition);
         choicePanel=handle[0];subtitle.setText("等待选择 · 请点选下方选项");
+        updateLatestJumpVisibility();
         applyMistGlass(choicePanel, null);
         bottomDock.addView(choicePanel,0,Ui.lp(-1,-2));
         choicePanel.enter(continuity);
@@ -1220,6 +1221,9 @@ public final class AgentPanel extends FrameLayout {
         if (scroll.getPaddingTop() != paddingTop || scroll.getPaddingBottom() != paddingBottom)
             scroll.setPadding(0, paddingTop, 0, paddingBottom);
         AgentChoicePanel visibleChoice=choicePanel!=null?choicePanel:retiringChoicePanel;
+        // The first animation tick can precede this padding change. Catch up
+        // before drawing the glass instead of waiting for another vsync.
+        if(visibleChoice!=null)syncChoicePosition();
         // The card owns its own light-mist backdrop. Don't resize the edge
         // blur to cover the same pixels or capture a second full-height layer.
         updateFogBounds(paddingTop,visibleChoice==null?dockClearAt:dockClearAt-visibleChoice.getHeight()

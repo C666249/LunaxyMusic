@@ -32,6 +32,19 @@ final class AgentRecommendation {
     private int matched, tagged;
     private String category="";
     private boolean read, lookedUp, muted;
+    private AgentSelection.Display earlier;
+    private int excluded;
+
+    void continueFrom(String goal,AgentSelection.Display prior){
+        if(prior==null||!prior.recommended()||!goal.replaceAll("\\s+","")
+                .matches("(?:请|麻烦|帮我|给我|为我|请你){0,3}再(?:给我|帮我|为我)?(?:推|来|找|挑|选|列).*"))return;
+        earlier=prior;
+        prior.rememberIdentities(identities);
+        excluded=identities.size();
+    }
+    // A mute is a deliberate boundary, not a transient empty catalog.
+    AgentSelection.Display previousBatch(){return muted?null:earlier;}
+    private int pool(){return Math.min(20,limit()+excluded);}
 
     private AgentRecommendation(String style,int count){this.style=style;this.count=count;}
 
@@ -78,12 +91,16 @@ final class AgentRecommendation {
     boolean enough(){return matched>0&&(count==0||matched>=count);}
     boolean hasRows(){return rows.length()>0;}
     boolean needsCatalog(){return read&&!muted&&!lookedUp&&!style.isEmpty()&&!enough();}
-    AgentSelection.Display display(){return new AgentSelection.Display(AgentSelection.Source.RESULTS,rows);}
+    AgentSelection.Display display(){
+        var visible=new AgentSelection.Display(AgentSelection.Source.RESULTS,rows);
+        visible.publishRecommendation(earlier);
+        return visible;
+    }
 
     AgentGoalLoop.Call next(String stage)throws Exception{
         if(!AgentTask.DISCOVER.equals(stage)||!inRange())return null;
         if(!read)return new AgentGoalLoop.Call(AgentTask.REC,new JSONObject()
-                .put("mode",style.isEmpty()?"private":"daily").put("style",style).put("limit",limit()));
+                .put("mode",style.isEmpty()?"private":"daily").put("style",style).put("limit",pool()));
         if(needsCatalog())return new AgentGoalLoop.Call(AgentTask.LOOKUP,new JSONObject()
                 .put("query",style).put("limit",Math.min(15,limit()+3)));
         return null;
@@ -92,7 +109,7 @@ final class AgentRecommendation {
     String validate(String name,JSONObject args){
         if(AgentTask.REC.equals(name)&&!read&&inRange()){
             if(!direct()&&args.optString("style","").isEmpty())return "";
-            if(args.optInt("limit",-1)==limit()&&style.equals(args.optString("style",""))
+            if(args.optInt("limit",-1)==pool()&&style.equals(args.optString("style",""))
                     &&(style.isEmpty()?"private":"daily").equals(args.optString("mode","")))return "";
         }
         if(AgentTask.LOOKUP.equals(name)&&needsCatalog()&&style.equals(args.optString("query",""))

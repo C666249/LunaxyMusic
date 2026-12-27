@@ -149,8 +149,91 @@ final class AgentContinuation178 {
             t.check(t.tools.equals(WRITE)&&bodies.isEmpty(),"analysis → list → create");
         }finally{t.runtime.shutdown();}
     }
+    static final String TWELVE="把这些新建歌单，名叫推荐";
+    static final String THREE="把你上面的这三首新建一个歌单，叫做Agent推荐";
+    static void examples179()throws Exception{
+        var first=new PlaylistCreation158();
+        var second=new PlaylistCreation158();
+        try{
+            reset();
+            var expected=new java.util.ArrayList<String>();
+            first.env.discoveries.clear();
+            for(int i=1;i<=12;i++){
+                expected.add("track"+i);
+                first.env.discoveries.add(FakeMusicEnv.song("track"+i));
+            }
+            first.turn("推荐十二首歌");
+            first.check(first.answer.contains("12. **track12**"),"12 visible rows");
+            for(int i=0;i<6;i++)PlaylistCreation158.noCall();
+            first.turn(TWELVE);
+            boolean twelve=first.tools.equals(WRITE)&&"completed".equals(first.status)&&bodies.isEmpty()
+                    &&first.env.recommendations==1&&first.env.agentPlaylists().get(0).name.equals("推荐")
+                    &&keys(first.env.agentPlaylists().get(0)).equals(expected);
+            System.out.println("179 12 rows: "+first.tools+" "+first.status+" "+first.answer);
+            reset();
+            second.turn("推荐一首歌");
+            second.check(second.answer.contains("1. **X**"),"first recommendation");
+            second.env.discoveries.clear();second.turn("再推两首");
+            second.check(!second.status.equals("completed"),"empty batch");
+            second.env.discoveries.addAll(List.of(FakeMusicEnv.song("Y"),FakeMusicEnv.song("Z")));
+            second.turn("再推两首");
+            second.check(second.answer.contains("2. **Z**"),"second batch");
+            second.turn(THREE);
+            System.out.println("179 1 + empty + 2: "+second.tools+" "+second.status+" "+second.answer);
+            second.check(second.tools.equals(WRITE)&&"completed".equals(second.status)&&bodies.isEmpty()
+                    &&keys(second.env.agentPlaylists().get(0)).equals(List.of("X","Y","Z"))
+                    &&second.env.agentPlaylists().get(0).name.equals("Agent推荐"),"continuation over empty batch");
+            first.check(twelve,"名叫推荐 is an opaque title");
+        }finally{first.runtime.shutdown();second.runtime.shutdown();}
+    }
+    static void boundaries179()throws Exception{
+        for(String q:List.of("把刚刚推荐给我的歌曲新建一个歌单，名叫推荐","把这些建个歌单取名为推荐",
+                "把你刚才推荐的歌放到新建的叫推荐的歌单里","把这些做成歌单，名称叫做推荐",
+                "把它刚刚推荐给我的歌曲新建一个歌单，名叫推荐，把刚刚推荐的歌曲添加进去")){
+            var r=AgentResultPlaylist.parse(q);
+            expect(r!=null&&r.name().equals("推荐")&&!r.existing(),"name and reference "+q);
+        }
+        var t=new PlaylistCreation158();
+        try{
+            reset();t.turn("推荐一首歌");t.turn("再推两首");
+            t.check(t.answer.contains("1. **Y**")&&t.answer.contains("2. **Z**"),"do not recommend X again");
+            t.turn("把这些新建歌单，名叫推荐");
+            t.check(keys(t.env.agentPlaylists().get(0)).equals(List.of("Y","Z")),"unqualified these is latest batch");
+            t.turn("推荐一首歌");t.turn("推荐两首歌");t.turn(THREE);
+            t.check(t.form!=null&&t.env.creates==1,"unrelated requests cannot be combined");
+            t.choose((int[])null);
+            t.turn("推荐两首歌");t.turn("再推两首");t.turn(THREE);
+            t.check(t.form!=null&&t.env.creates==1,"cannot cut older batch in half");
+            t.choose((int[])null);
+            t.turn("推荐一首歌");t.turn("再推两首");t.runtime.restoreConversation(new JSONArray());t.turn(THREE);
+            t.check(t.form!=null&&t.env.creates==1,"session must not leak a merged set");
+            t.choose((int[])null);
+            t.turn("推荐一首歌");t.turn("再推两首");t.turn("再推一首");
+            t.turn("把上面这四首新建一个歌单，叫做合集");
+            t.check(t.tools.equals(WRITE)&&keys(t.env.agentPlaylists().stream().filter(p->p.name.equals("合集")).findFirst().orElseThrow())
+                    .equals(List.of("X","Y","Z","W")),"three batches");
+            t.turn("推荐两首歌");t.turn("把刚刚推荐给我的歌曲新建一个歌单，把刚刚推荐的歌曲添加进去");
+            t.check(t.form!=null&&t.form.labels.get(0).contains("Agent推荐")&&t.env.creates==2,"missing name must preview");
+            t.choose(0);
+            t.check(t.env.creates==3&&t.status.equals("completed")&&bodies.isEmpty(),"approved default name");
+            System.out.println("PASS 179 context boundaries, duplicate filtering, proposal, three batches");
+        }finally{t.runtime.shutdown();}
+        var catalog=new PlaylistCreation158();
+        try{
+            reset();
+            response(false,"history",AgentTask.RECENT,"{}");
+            response(false,"first",AgentTask.REC,"{\"mode\":\"private\",\"limit\":1}");
+            catalog.turn("根据最近常听推荐一首新歌");
+            catalog.check(catalog.answer.contains("1. **X**")&&bodies.size()==2,"first turn via model catalog");
+            reset();catalog.turn("再推两首");catalog.turn(THREE);
+            catalog.check(catalog.tools.equals(WRITE)&&bodies.isEmpty()&&
+                    keys(catalog.env.agentPlaylists().get(0)).equals(List.of("X","Y","Z")),"model catalog → native continuation");
+        }finally{catalog.runtime.shutdown();}
+    }
     public static void main(String[] args)throws Exception{
         fakeHttps();
+        examples179();
+        boundaries179();
         AgentTask before=new AgentTask(SCREEN);
         System.out.println("178 screenshot plan without context: "+before.required);
         multi(false);multi(true);guarded();clarification();variants();seeds();

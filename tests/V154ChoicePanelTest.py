@@ -23,6 +23,8 @@ assert all(x in native for x in ('setOnItemClickListener','settled=true;','submi
 assert 'agentRuntime.choose(form,indices,listener)' in activity and 'agentRuntime.ownsChoice(next)' in activity
 assert '其他' in native and 'edit.run()' in native
 assert 'setInputText(form.originalRequest)' in choice and 'callbacks.onChoiceSurfaceClosed()' in choice
+assert 'updateLatestJumpVisibility()' in choice
+assert 'syncChoicePosition()' in panel.split('private void syncKeyboardInset()',1)[1].split('updateFogBounds(paddingTop',1)[0]
 assert 'choiceOffset' in panel and 'setPadding(' not in native.split('void applyReveal(',1)[1].split('void enter(',1)[0]
 assert 'waiting_confirmation' in panel.split('public void appendAssistant(',1)[1].split('private void revealAssistantAnswer(',1)[0]
 print('PASS choice surface contract: identical updater lens preset/fallback, nonrecursive Agent backdrop, sharp foreground, inert option toggles, composer, native typed callbacks; not a pixel test')

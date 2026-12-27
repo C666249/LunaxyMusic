@@ -24,9 +24,54 @@ final class AgentSelection {
     static final class Display {
         final Source source;
         final JSONArray rows;
-        final long created=System.nanoTime();
-        Display(Source source,JSONArray rows){this.source=source;this.rows=rows;}
-        boolean fresh(){return System.nanoTime()-created<20L*60*1_000_000_000L;}
+        final long created;
+        private record Batch(JSONArray rows,long created){}
+        // Old batches carry only native rows. Never retain a linked chain of Displays.
+        private final java.util.List<Batch> recommendations=new java.util.ArrayList<>();
+        Display(Source source,JSONArray rows){this(source,rows,System.nanoTime());}
+        private Display(Source source,JSONArray rows,long created){this.source=source;this.rows=rows;this.created=created;}
+        boolean recommended(){return fresh()&&!recommendations.isEmpty();}
+        void publishRecommendation(Display earlier){
+            if(source!=Source.RESULTS||rows.length()==0||rows.length()>20||!recommendations.isEmpty())return;
+            recommendations.add(new Batch(rows,created));
+            int count=rows.length();
+            if(earlier!=null)for(Batch batch:earlier.recommendations){
+                count+=batch.rows.length();
+                if(count>20||!fresh(batch.created))break;
+                recommendations.add(batch);
+            }
+        }
+        // Only a whole suffix of explicitly continued batches can satisfy “这 N 首”.
+        // Keep the oldest timestamp so confirmation never extends a recording's lifetime.
+        Display wholeBatches(int wanted)throws Exception{
+            if(wanted<=rows.length()||wanted>20)return this;
+            int total=0;
+            for(int i=0;i<recommendations.size();i++){
+                Batch batch=recommendations.get(i);
+                if(!fresh(batch.created))break;
+                total+=batch.rows.length();
+                if(total>wanted)break;
+                if(total!=wanted)continue;
+                JSONArray combined=new JSONArray();
+                for(int j=i;j>=0;j--){
+                    JSONArray group=recommendations.get(j).rows;
+                    for(int k=0;k<group.length();k++)combined.put(group.getJSONObject(k));
+                }
+                return new Display(Source.RESULTS,combined,batch.created);
+            }
+            return this;
+        }
+        void rememberIdentities(Set<String> seen){
+            for(Batch batch:recommendations){
+                if(!fresh(batch.created))break;
+                for(int i=0;i<batch.rows.length();i++){
+                    JSONObject s=batch.rows.optJSONObject(i);
+                    if(s!=null)seen.add(com.xingyu.music.data.DiscoveryIdentity.key(s.optString("title"),s.optString("artist")));
+                }
+            }
+        }
+        private static boolean fresh(long stamp){return System.nanoTime()-stamp<20L*60*1_000_000_000L;}
+        boolean fresh(){return fresh(created);}
         String render(int total,int current){
             String label=switch(source){
                 case QUEUE -> "当前播放队列";

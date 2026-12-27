@@ -60,6 +60,11 @@ final class AgentTaste162 implements AgentRuntime.Listener {
         expect(offer!=null&&offer.items().size()==3&&offer.items().get(0).artist().equals("甲")
                 &&offer.items().get(0).style().equals("R&B")&&store.rules().isEmpty(),"initial offer");
         Item seed=offer.items().get(0);
+        store.add(seed,Action.MUTE,Scope.NEXT);
+        turn("再推两首R&B");
+        expect(offer!=null&&offer.filtered()&&offer.items().isEmpty()&&store.rules().isEmpty(),"muted continuation needs an empty feedback card");
+        turn("播放刚推荐的第1首");
+        expect(env.playbackChanges==0,"muted continuation revived earlier play authority");
         store.add(seed,Action.MORE,Scope.NEXT);
         turn("查看当前播放队列");
         expect(offer==null&&store.rules().size()==1,"queue view consumed the request or forged a card");
