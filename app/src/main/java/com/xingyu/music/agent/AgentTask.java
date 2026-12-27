@@ -31,6 +31,7 @@ final class AgentTask {
     final AgentPlaylistDraft draft;
     final AgentRecommendation recommendation;
     AgentSelection.Display displayed;
+    String profileSummary;
     int currentIndex=-1;
     final JSONObject state;
     final Set<String> required=new LinkedHashSet<>(), verified=new LinkedHashSet<>();
@@ -40,6 +41,24 @@ final class AgentTask {
     private final JSONArray events=new JSONArray();
     private final Set<String> availableRefs=new LinkedHashSet<>(), candidates=new LinkedHashSet<>();
     private final Set<String> knownQueue=new LinkedHashSet<>();
+    private final java.util.LinkedHashMap<String,JSONObject> discovered=new java.util.LinkedHashMap<>();
+    // Only homogeneous, read-only discovery can replace a free-form summary.
+    // Aggregate all verified seeds in order, not just the last tool response.
+    boolean catalogAnswer(){
+        if(selection!=null||draft!=null||recommendation!=null||!required.contains(DISCOVER))return false;
+        for(String key:required)if(!HISTORY.equals(key)&&!ANALYZE.equals(key)&&!DISCOVER.equals(key))return false;
+        return true;
+    }
+    private void collectResults(JSONArray rows)throws Exception{
+        int cap=desiredCount>0?Math.min(20,desiredCount):20;
+        for(int i=0;i<rows.length()&&discovered.size()<cap;i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null||row.optString("key").isEmpty()||row.optString("song_ref").isEmpty()
+                    ||row.optString("title").trim().isEmpty())continue;
+            discovered.putIfAbsent(row.getString("key"),new JSONObject(row.toString()));
+        }
+        if(!discovered.isEmpty())displayed=new AgentSelection.Display(AgentSelection.Source.RESULTS,new JSONArray(discovered.values()));
+    }
     boolean awaiting, rejected, failed, resumed;
     private boolean hasExplicitFollowUp;
     private String sourceRef;
@@ -59,10 +78,12 @@ final class AgentTask {
     private AgentTask(String input,AgentSelection.Display previous,boolean reconcileFavorites,AgentPlaylistDraft proposed,
                       AgentSelection bound)throws Exception{
         queuePositionCheck=proposed==null&&!reconcileFavorites&&AgentQueuePlacement.asksPosition(input);
-        AgentPlaylistDraft parsed=proposed!=null?proposed:queuePositionCheck||reconcileFavorites?null:AgentPlaylistDraft.parse(input);
+        AgentResultPlaylist reference=proposed!=null||bound!=null||queuePositionCheck||reconcileFavorites?null:AgentResultPlaylist.parse(input);
+        AgentPlaylistDraft parsed=reference!=null?AgentPlaylistDraft.fromResults(reference,previous):
+                proposed!=null?proposed:queuePositionCheck||reconcileFavorites?null:AgentPlaylistDraft.parse(input);
         // A grounded composite carries a style, explicit picker and independent
         // timer. Do not drop any of those slots by routing it as an ordinal.
-        selection=bound!=null?bound:proposed!=null||queuePositionCheck||parsed!=null&&parsed.timed()?null:
+        selection=bound!=null?bound:proposed!=null||queuePositionCheck||reference!=null||parsed!=null&&parsed.timed()?null:
                 reconcileFavorites?AgentSelection.reconcileFavorites():AgentSelection.parse(input,previous);
         this.goal=input;
         draft=selection==null?parsed:null;
@@ -76,13 +97,13 @@ final class AgentTask {
         if(draft!=null){
             if(draft.name.isEmpty()&&!draft.unnamed()){awaiting=true;need("确认歌单名");}
             else {
-                if(draft.themed){
+                if(draft.themed&&!draft.fromResults()){
                     need(LOOKUP_TRACK);enable(REC);
                     if(draft.discovery==null)enable(LOOKUP);
                 }
                 need(draft.targetStep(),LOOKUP_TRACK);
                 enable(AgentPlaylistDraft.GET);
-                if(draft.discovery==null)enable(AgentPlaylistDraft.CREATE);
+                if(AgentPlaylistDraft.CREATE.equals(draft.targetStep()))enable(AgentPlaylistDraft.CREATE);
                 if(draft.themed){
                     need(AgentPlaylistDraft.ADD,draft.targetStep());
                     enable(AgentPlaylistDraft.ADD);
@@ -531,12 +552,15 @@ final class AgentTask {
                 if(name.equals(QUEUE)){
                     displayed=new AgentSelection.Display(AgentSelection.Source.QUEUE,result.getJSONArray("queue"));
                     currentIndex=result.getJSONObject("playback").optInt("queue_index",-1);
-                }else if((DISCOVER.equals(k)||LOOKUP_TRACK.equals(k))&&result.has("tracks"))
+                }else if(catalogAnswer()&&DISCOVER.equals(k)&&result.optJSONArray("tracks")!=null)
+                    collectResults(result.getJSONArray("tracks"));
+                else if((DISCOVER.equals(k)||LOOKUP_TRACK.equals(k))&&result.has("tracks"))
                     displayed=new AgentSelection.Display(AgentSelection.Source.RESULTS,result.getJSONArray("tracks"));
             }
             track(result.optJSONArray("queue"),knownQueue);
             track(result.optJSONArray("tracks"),availableRefs);
             if(DISCOVER.equals(k))track(result.optJSONArray("tracks"),candidates);
+            if(catalogAnswer()&&DISCOVER.equals(k)&&discovered.size()<Math.max(1,desiredCount))confirmed=false;
             JSONObject p=result.optJSONObject("playlist");
             if(p!=null)track(p.optJSONArray("tracks"),availableRefs);
             if(draft!=null&&LOOKUP_TRACK.equals(k)&&!draft.enough())confirmed=false;
@@ -647,7 +671,7 @@ final class AgentTask {
             }
         }
         if(draft!=null&&state.has("draft_proof")&&verified.contains(draft.targetStep())){
-            if(draft.themed&&"verified".equals(prior.getJSONObject("steps").getJSONObject(LOOKUP_TRACK).optString("state"))){
+            if(required.contains(LOOKUP_TRACK)&&"verified".equals(prior.getJSONObject("steps").getJSONObject(LOOKUP_TRACK).optString("state"))){
                 verified.add(LOOKUP_TRACK);
                 steps.put(LOOKUP_TRACK,prior.getJSONObject("steps").getJSONObject(LOOKUP_TRACK));
             }

@@ -31,25 +31,35 @@ final class AgentChoicePanel extends LinearLayout {
     private int motionGeneration;
     private final Rect revealClip = new Rect();
     private static final PathInterpolator DRAWER_EASE = new PathInterpolator(.20f,.76f,.23f,1f);
-    AgentChoicePanel(Context c,AgentRuntime.ChoiceForm form,Submit submit){
+    private final Runnable onFraction;
+    private final Runnable edit;
+    AgentChoicePanel(Context c,AgentRuntime.ChoiceForm form,Submit submit,Runnable edit,Runnable onFraction){
         super(c);setOrientation(VERTICAL);
-        int pad=Ui.dp(c,12);setPadding(pad,Ui.dp(c,6),pad,Ui.dp(c,2));setBackground(Ui.functionalGlass(16,c));
+        this.edit=edit;this.onFraction=onFraction;
+        int pad=Ui.dp(c,14);setPadding(pad,Ui.dp(c,13),pad,Ui.dp(c,8));
         if(form.queueBefore!=null){
             buildPreview(c,form,submit);
             addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob)->applyReveal(revealFraction));
             return;
         }
-        TextView heading=Ui.text(c,form.title+(form.multiple?" · 按点选顺序":""),14,Ui.TEXT,true);
+        TextView heading=Ui.text(c,form.title,15,Ui.TEXT,true);
+        heading.setPadding(Ui.dp(c,4),0,Ui.dp(c,4),Ui.dp(c,5));
         if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);
         addView(heading,Ui.lp(-1,-2));
+        if(form.multiple){
+            TextView hint=Ui.text(c,"按点选顺序排列，点第二次取消选择",12,Ui.TEXT_2,false);
+            hint.setPadding(Ui.dp(c,4),0,0,Ui.dp(c,4));addView(hint,Ui.lp(-1,-2));
+        }
         ListView list=new ListView(c);
-        list.setDivider(null);list.setFocusableInTouchMode(false);list.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
+        list.setDivider(new android.graphics.drawable.ColorDrawable(0x20839bb5));list.setDividerHeight(1);
+        list.setFocusableInTouchMode(false);list.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
         int rowH=Ui.dp(c,48);
         // Scroll candidates, not the entire conversation/composer. Never measure all queue rows.
-        addView(list,Ui.lp(-1,Math.min(rowH*form.labels.size(),Math.max(rowH,Math.min(rowH*3,c.getResources().getDisplayMetrics().heightPixels/5)))));
+        int visible=Math.min(form.labels.size(),c.getResources().getDisplayMetrics().heightPixels<Ui.dp(c,600)?2:3);
+        addView(list,Ui.lp(-1,rowH*visible+visible-1));
         LinearLayout actions=Ui.row(c);addView(actions,Ui.lp(-1,-2));
         TextView cancel=action(c,"取消"),apply=action(c,"确认选择");
-        actions.addView(cancel,new LinearLayout.LayoutParams(0,rowH,1));actions.addView(apply,new LinearLayout.LayoutParams(0,rowH,1));
+        addActions(c,actions,cancel,apply);
         int cap=form.multiple?(form.expectedCount>0?Math.min(form.expectedCount,20):20):1;
         apply.setTextColor(Ui.CYAN);
         apply.setMaxLines(1);
@@ -104,14 +114,25 @@ final class AgentChoicePanel extends LinearLayout {
         LinearLayout actions=Ui.row(c);
         TextView cancel=action(c,"取消"),apply=action(c,"确认排队");
         apply.setTextColor(Ui.CYAN);
-        actions.addView(cancel,new LinearLayout.LayoutParams(0,rowH,1));
-        actions.addView(apply,new LinearLayout.LayoutParams(0,rowH,1));
+        addActions(c,actions,cancel,apply);
         addView(actions,Ui.lp(-1,-2));
         cancel.setOnClickListener(v->{if(!settled){settled=true;submit.send(null,"取消预览");}});
         apply.setOnClickListener(v->{
             if(settled||editor.busy())return;
             settled=true;submit.send(editor.indices(),"确认按预览顺序排队（"+count+" 首）");
         });
+    }
+
+    private void addActions(Context c,LinearLayout actions,TextView cancel,TextView apply){
+        TextView other=action(c,"其他 · 编辑");
+        other.setContentDescription("其他，编辑原话后重新发送");
+        other.setOnClickListener(v->{if(!settled){settled=true;edit.run();}});
+        actions.setPadding(0,Ui.dp(c,6),0,0);
+        int h=Ui.dp(c,48);
+        actions.addView(cancel,new LinearLayout.LayoutParams(0,h,.65f));
+        actions.addView(other,new LinearLayout.LayoutParams(0,h,1.1f));
+        apply.setBackground(Ui.stroke(0x243faada,18f,0x4858c9fd,c));
+        actions.addView(apply,new LinearLayout.LayoutParams(0,h,1.35f));
     }
 
     private boolean validCount(AgentRuntime.ChoiceForm form) {
@@ -142,6 +163,7 @@ final class AgentChoicePanel extends LinearLayout {
     // the composer edge without scaling text, moving the IME or remeasuring at each frame.
     private void applyReveal(float fraction) {
         revealFraction=Math.max(0f,Math.min(1f,fraction));
+        onFraction.run();
         if(revealFraction>=.999f){setClipBounds(null);return;}
         int width=getWidth(), height=getHeight();
         int top=height-Math.round(height*revealFraction);
@@ -191,18 +213,21 @@ final class AgentChoicePanel extends LinearLayout {
 
     @Override protected void onDetachedFromWindow(){stopDrawer();super.onDetachedFromWindow();}
     private static TextView action(Context c,String label){
-        TextView t=Ui.text(c,label,13,Ui.TEXT_2,true);t.setGravity(Gravity.CENTER);
+        TextView t=Ui.text(c,label,13,Ui.TEXT_2,true);t.setGravity(Gravity.CENTER);t.setMaxLines(1);
+        t.setAutoSizeTextTypeUniformWithConfiguration(10,13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         t.setFocusable(true);t.setFocusableInTouchMode(false);Ui.applyRipple(t,0x3375aadf);return t;
     }
     private static final class Row extends LinearLayout{
         final TextView label,rank;final Mark mark;int position;
         Row(Context c){super(c);setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(Ui.dp(c,6),0,Ui.dp(c,6),0);
             setLayoutParams(new android.widget.AbsListView.LayoutParams(-1,Ui.dp(c,48)));
             label=Ui.text(c,"",13,Ui.TEXT,false);label.setMaxLines(2);label.setEllipsize(TextUtils.TruncateAt.END);
-            mark=new Mark(c);addView(label,new LinearLayout.LayoutParams(0,-2,1));
+            mark=new Mark(c);addView(mark,Ui.lp(Ui.dp(c,26),Ui.dp(c,26)));
+            label.setPadding(Ui.dp(c,9),0,0,0);addView(label,new LinearLayout.LayoutParams(0,-2,1));
             rank=Ui.text(c,"",12,Ui.CYAN,true);rank.setGravity(Gravity.CENTER);
             rank.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addView(rank,Ui.lp(Ui.dp(c,24),-2));addView(mark,Ui.lp(Ui.dp(c,26),Ui.dp(c,26)));
+            addView(rank,Ui.lp(Ui.dp(c,24),-2));
         }
         void bind(int i,String text,int order,boolean multiple,boolean animate){
             position=i;
@@ -211,6 +236,8 @@ final class AgentChoicePanel extends LinearLayout {
             rank.setVisibility(multiple?VISIBLE:GONE);
             rank.setText(chosen&&multiple?Integer.toString(order):"");
             setActivated(chosen);
+            label.setTextColor(chosen?Ui.CYAN:Ui.TEXT);
+            setBackground(chosen?Ui.round(0x1857c2ff,13,getContext()):null);
             setContentDescription(text+(!chosen?"，未选":multiple?"，已选，第 "+order+" 首":"，已选"));
             mark.drawTo(chosen,animate);
         }

@@ -81,6 +81,36 @@ final class AgentPlaylistDraft {
     private String targetId="",targetName="",before="",after="";
     private boolean reused,newOnly,choosingTarget;
     private boolean contextualPool,modelProposal;
+    private AgentResultPlaylist resultSource;
+    private AgentSelection.Display snapshot;
+    boolean fromResults(){return resultSource!=null;}
+    static AgentPlaylistDraft fromResults(AgentResultPlaylist request,AgentSelection.Display prior){
+        AgentPlaylistDraft draft=new AgentPlaylistDraft(request.name(),true,0);
+        draft.resultSource=request;
+        draft.snapshot=prior;
+        return draft;
+    }
+    /** Resolve every recording before creating anything. Never silently shrink
+     * the displayed set after expiry, a ref eviction or a duplicate key. */
+    boolean prepareResults(AgentToolRegistry tools)throws Exception{
+        JSONArray rows=resultSource.rows(snapshot);
+        if(rows==null)return false;
+        collect(rows);
+        if(candidates.size()!=rows.length())return false;
+        int[] selectedRows=new int[rows.length()];
+        for(int i=0;i<rows.length();i++)selectedRows[i]=i;
+        approve(selectedRows,tools);
+        preview(tools);
+        return !resultSource.existing()||!targets.isEmpty();
+    }
+    boolean needsDestination(){
+        choosingTarget=fromResults()&&!targets.isEmpty()&&(!resultSource.existing()||targets.size()>1);
+        return choosingTarget;
+    }
+    String destinationTitle(){
+        return resultSource.existing()?"选择要加入的歌单":"已有同名歌单，要把这 "+picked.size()+" 首加入其中吗？";
+    }
+    boolean freshResults(){return !fromResults()||snapshot!=null&&snapshot.fresh();}
     boolean contextualPool(){return contextualPool;}
 
     /** A proposed plan never owns a native ID. BIND is existing-only, and
@@ -105,7 +135,7 @@ final class AgentPlaylistDraft {
     }
     boolean unnamed(){return discovery!=null&&name.isEmpty();}
     boolean timed(){return timerMinutes>0;}
-    String targetStep(){return discovery==null?CREATE:BIND;}
+    String targetStep(){return discovery!=null||fromResults()&&resultSource.existing()?BIND:CREATE;}
 
     // When another recommendation/selection phrasing falls outside the native
     // route, the generic model must not replace a required user decision.
@@ -293,10 +323,12 @@ final class AgentPlaylistDraft {
      * disappeared target into a fresh create, or silently adopt a replacement. */
     boolean bind(AgentToolRegistry tools,int choice)throws Exception{
         if(!themed)return true;
+        if(!freshResults())throw new IllegalArgumentException("原歌曲列表已过期，请重新查看。");
         if(!approved())throw new IllegalStateException("尚未选择歌曲");
         List<ImportedPlaylist> live=newOnly?new ArrayList<>():tools.draftTargets(name);
         boolean stable=targets.size()==live.size();
         for(int i=0;stable&&i<live.size();i++)stable=same(targets.get(i),live.get(i));
+        if(fromResults()&&!stable)throw new IllegalArgumentException("目标歌单已变化，请重新确认，未写入。");
         if(live.isEmpty()&&(discovery!=null||!stable))throw new IllegalArgumentException("原歌单已变化或删除，未另建或写入");
         targets=live;
         if(!stable||(unnamed()||live.size()>1)&&choice<0){
@@ -351,7 +383,7 @@ final class AgentPlaylistDraft {
                 return "候选检索必须限定在用户指定的歌单主题或曲风内";
             if(sources.size()>=2||enough()||!sources.add(key(tool,raw)))return "候选检索已完成或达到本次检索上限";
         }else if(CREATE.equals(tool)){
-            if(discovery!=null||name.isEmpty()||!name.equals(args.optString("name"))||!targetId.isEmpty()||themed&&!approved())
+            if(!CREATE.equals(targetStep())||name.isEmpty()||!name.equals(args.optString("name"))||!targetId.isEmpty()||themed&&!approved())
                 return "未确认创建该歌单，或名称与本轮要求不符";
         }else if(GET.equals(tool)||ADD.equals(tool)){
             if(targetId.isEmpty()||!targetId.equals(args.optString("playlist")))return "只能读取或修改本轮已核对的歌单 ID";

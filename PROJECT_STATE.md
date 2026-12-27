@@ -1,3 +1,8 @@
+# Lunaxy Stable V178 · 推荐续办与选择卡片
+
+- [V178 发布说明](RELEASE_NOTES_V178.md) · 178-stable（1782），延续 V177 Stable 的包名、签名、存储和更新渠道。
+- [Agent 审核与验证](dev-logs/V178-agent.md)记录跨轮结果绑定、冲突处理、轻雾卡片和测试边界。
+
 # Lunaxy Stable V177 · 夜窗玻璃
 
 - [V177 发布说明](RELEASE_NOTES_V177.md) · 177-stable（1772）。新增一个可选材质，不改既有默认、播放逻辑或更新行为。

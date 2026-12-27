@@ -54,14 +54,16 @@ public final class AgentRuntime {
      * stay on the serial worker. Neither a model string nor an archived bubble is a button. */
     public static final class ChoiceForm {
         public final String title;
+        public final String originalRequest;
         public final java.util.List<String> labels;
         public final boolean multiple;
         public final int expectedCount;
         /** The UI only receives captions, never queue capabilities or model IDs. */
         public final String queueBefore,queueAfter;
         public final int firstUpcoming;
-        private ChoiceForm(String title,java.util.List<String> labels,boolean multiple,int expectedCount,
+        private ChoiceForm(String originalRequest,String title,java.util.List<String> labels,boolean multiple,int expectedCount,
                            AgentToolRegistry.Destination target){
+            this.originalRequest=originalRequest;
             queueBefore=target==null?null:target.beforeLabel;queueAfter=target==null?null:target.afterLabel;
             firstUpcoming=target==null?0:target.firstUpcoming;
             this.expectedCount=expectedCount;
@@ -126,6 +128,8 @@ public final class AgentRuntime {
             String name=call.getJSONObject("function").getString("name");
             if(result.optBoolean("success",false)){
                 String candidate=fallbackFromTool(name,result);
+                if(task.catalogAnswer()&&AgentTask.PROFILE.equals(name)&&task.verified.contains(AgentTask.ANALYZE))
+                    task.profileSummary=candidate!=null?candidate:"已核对听歌画像，暂时没有突出的歌手。";
                 if(candidate!=null)fallback=candidate;
                 String args=call.getJSONObject("function").optString("arguments","{}");
                 usefulRead|=!AgentToolRegistry.isMutation(name,new JSONObject())&&!task.required.isEmpty()
@@ -161,7 +165,7 @@ public final class AgentRuntime {
             if(labels.isEmpty())throw new IllegalArgumentException("没有可供选择的有效目标");
             boolean reorder=kind==AgentToolRegistry.ChoiceKind.PREVIEW;
             int required=reorder?labels.size():!multi?1:task.draft!=null?task.draft.count:task.selection!=null?task.selection.exactPickCount:0;
-            form=new ChoiceForm(title+(multi&&required>0?" · 请选择 "+required+" 首":""),labels,multi||reorder,required,target);
+            form=new ChoiceForm(task.state.optString("edit_request",task.goal),title+(multi&&required>0?" · 请选择 "+required+" 首":""),labels,multi||reorder,required,target);
         }
     }
     private final java.util.concurrent.atomic.AtomicLong generation=new java.util.concurrent.atomic.AtomicLong();
@@ -172,17 +176,69 @@ public final class AgentRuntime {
         PendingChoice p=pendingChoice;return p!=null&&p.form==form&&p.generation==generation.get()
                 &&System.nanoTime()-p.created<5L*60*1_000_000_000L;
     }
+    // Captions are never commands. A clarification admits a read or an inert
+    // preview, never an implicit retry of the original write.
+    private enum Clarification {
+        RECOMMEND("重新推荐 5 首，只看结果","给我 5 首歌"),
+        LISTS("查看我的歌单","查看我的歌单"),
+        QUEUE("查看当前播放队列","查看播放队列"),
+        REVIEW("再看一遍上面的歌",""),
+        PREVIEW_NEXT("排在当前歌曲后面",""),
+        PREVIEW_FAVORITES("添加到我的收藏","");
+        final String label,request;
+        Clarification(String label,String request){this.label=label;this.request=request;}
+    }
+    private static boolean ambiguousSet(String goal){
+        return goal.matches("(?:请|帮我|给我)?(?:把|将)?(?:上面|刚才推荐的)?(?:这些歌|这几首歌?|它们|这组歌)(?:帮我)?(?:安排一下|处理一下|安排下|弄一下|怎么办)[。!！?？]?");
+    }
+    private void clarify(AgentTask task,Listener listener,String title)throws Exception{
+        JSONArray options=new JSONArray();
+        boolean scope=ambiguousSet(task.goal)&&displayed!=null&&displayed.fresh()&&displayed.source==AgentSelection.Source.RESULTS
+                &&displayed.rows.length()>0&&displayed.rows.length()<=20;
+        Clarification[] choices=scope?new Clarification[]{Clarification.REVIEW,Clarification.PREVIEW_NEXT,Clarification.PREVIEW_FAVORITES}:
+                new Clarification[]{Clarification.RECOMMEND,Clarification.LISTS,Clarification.QUEUE};
+        for(Clarification item:choices)options.put(new JSONObject().put("label",item.label).put("clarify",item.name()));
+        offerChoice(new PendingChoice(task,title,false,options,null,null,null,workingGeneration),listener);
+    }
+    private void resolveClarification(Clarification action,AgentTask original,Listener listener,AgentConfigStore.Provider provider)throws Exception{
+        if(!action.request.isEmpty()){runTurn(action.request,listener,provider,null);return;}
+        if(displayed==null||!displayed.fresh())throw new IllegalArgumentException("原列表已过期，请重新查看歌曲。");
+        int size=displayed.rows.length();
+        String detail=displayed.render(size,-1);
+        if(action==Clarification.REVIEW){
+            original.state.put("answered",true).put("resumable",false);
+            end(original,listener,detail);return;
+        }
+        int[] order=new int[size];
+        for(int i=0;i<size;i++)order[i]=i;
+        boolean next=action==Clarification.PREVIEW_NEXT;
+        AgentSelection selection=AgentSelection.proposal(next?AgentSelection.Operation.PLACE:AgentSelection.Operation.SAVE,displayed,order);
+        String caption="将这 "+size+" 首"+(next?"加入接下来播放":"加入收藏");
+        AgentTask task=AgentTask.bound(caption,selection);
+        task.state.put("proposed",true).put("semantic_preview","\n"+detail).put("edit_request",original.goal);
+        tools.beginMusicTurn(task.goal);
+        offerChoice(new PendingChoice(task,"确认"+caption,false,new JSONArray().put(new JSONObject().put("label",caption)),null,null,null,workingGeneration),listener);
+    }
+    private String choicePrompt(PendingChoice next)throws Exception{
+        AgentTask task=next.task;
+        if(task.state.has("semantic_preview"))
+            return next.form.title+task.state.getString("semantic_preview")+"\n确认前不会修改歌曲或播放器。";
+        if(next.kind==AgentToolRegistry.ChoiceKind.PREVIEW)
+            return (next.form.expectedCount>1?"请核对待播顺序，拖动右侧把手可调整。":"请核对待播位置。")+"确认前不会更改队列。";
+        String clarification=next.options.getJSONObject(0).optString("clarify");
+        if(Clarification.REVIEW.name().equals(clarification))
+            return "上面有 "+displayed.rows.length()+" 首歌。排队或收藏前，我会先让你核对曲目。";
+        if(!clarification.isEmpty())return "暂时无法确定歌曲或目标。可以先查看列表，或编辑原话，当前没有写入。";
+        if(task.draft!=null&&task.draft.fromResults())return "找到同名歌单。确认后只会补上缺少的歌曲，原有曲目保留。";
+        return next.form.title+(next.form.title.endsWith("？")?"":"。")+"请在下方选择，也可以编辑原话。";
+    }
     private void offerChoice(PendingChoice next,Listener listener)throws Exception{
         checkActive();
         AgentTask task=next.task;
         task.awaiting=true;task.state.put("resumable",false).put("choice_pending",true);
         pendingChoice=next;
         try{
-            end(task,listener,task.state.has("semantic_preview")?
-                    "请确认："+next.form.title+task.state.getString("semantic_preview")+"\n确认前不会修改歌曲或播放器。":
-                    next.kind==AgentToolRegistry.ChoiceKind.PREVIEW?
-                    (next.form.expectedCount>1?"请核对待播顺序，拖动右侧把手可调整。":"请核对待播位置。")+"确认前不会更改队列。":
-                    next.form.title+"。请在输入框上方选择，尚未执行这项操作。");
+            end(task,listener,choicePrompt(next));
             if(listener!=null&&ownsChoice(next.form))listener.onChoice(next.form);
         }catch(Exception error){
             if(pendingChoice==next)pendingChoice=null;
@@ -270,6 +326,10 @@ public final class AgentRuntime {
                 AgentConfigStore.Provider provider=config.snapshot();
                 if(workingProvider==null||!workingProvider.matches(provider))
                     throw new IllegalArgumentException("模型账户或配置已变化，未向新服务发送旧任务");
+                if(p.options.getJSONObject(selected[0]).has("clarify")){
+                    resolveClarification(Clarification.valueOf(p.options.getJSONObject(selected[0]).getString("clarify")),task,listener,provider);
+                    return;
+                }
                 if(task.draft!=null){
                     AgentPlaylistDraft draft=task.draft;
                     boolean target=draft.choosingTarget();
@@ -430,7 +490,7 @@ public final class AgentRuntime {
         if(goal==null)return false;
         String clean=goal.trim();
         if(clean.equals("查看上次任务")||clean.equals("查看任务进度")||isResume(clean)
-                ||AgentPlaylistDraft.parse(clean)!=null||AgentRecommendation.parse(clean)!=null)return true;
+                ||ambiguousSet(clean)||AgentResultPlaylist.parse(clean)!=null||AgentPlaylistDraft.parse(clean)!=null||AgentRecommendation.parse(clean)!=null)return true;
         if(AgentQueuePlacement.asksPosition(clean)||AgentSelection.nativeAnchor(clean))return true;
         AgentSelection s=AgentSelection.parse(clean,null);
         return !directTool(clean).isEmpty()||s!=null&&(s.queuedDiscovery!=null||s.op==AgentSelection.Operation.ASK||s.op==AgentSelection.Operation.CHECK||
@@ -501,6 +561,9 @@ public final class AgentRuntime {
             workingProvider=new ProviderStamp(provider);
             client.beginTurn(this::checkActive);
             task=new AgentTask(input,previous==null?displayed:null,previous!=null&&previous.getJSONObject("in_flight").has("favorites"));
+            if(previous==null&&ambiguousSet(input)){
+                clarify(task,listener,"你想怎么处理这组歌曲？");return;
+            }
             if(previous!=null&&previous.has(AgentPlaylistPlanner.CHECKPOINT)){
                 task=AgentPlaylistPlanner.restore(task,previous);
             }else if(previous==null){
@@ -521,7 +584,10 @@ public final class AgentRuntime {
                 AgentSemanticPlan current=new AgentSemanticPlan(displayed);
                 if(current.followUp(task)||semantic!=null)semantic=current;
             }
-            if(task.selection==null||task.selection.queuedDiscovery!=null){displayed=null;lastFavoriteKeys=null;}
+            if(task.selection==null||task.selection.queuedDiscovery!=null){
+                if(task.draft==null||!task.draft.fromResults())displayed=null;
+                lastFavoriteKeys=null;
+            }
             if(!task.queuePositionCheck)lastPlacement=null;
             tools.beginMusicTurn(input);
             if(previous!=null)task.resume(previous);
@@ -548,6 +614,23 @@ public final class AgentRuntime {
                     }
                     task.state.put("resumable",false);
                     end(task,listener,"原选曲已失效，未重复创建或写入。请重新选择要加入的歌曲。");return;
+                }
+                if(task.draft.fromResults()){
+                    AgentPlaylistDraft draft=task.draft;
+                    if(previous!=null){
+                        task.awaiting=true;task.state.put("resumable",false);
+                        end(task,listener,"原列表已失效，未重复创建或加歌。请重新查看歌曲。");return;
+                    }
+                    if(!draft.prepareResults(tools)){
+                        clarify(task,listener,draft.name.isEmpty()?"还没确定歌单和曲目，先看哪一项？":
+                                "无法核对原列表或目标歌单，先看哪一项？");return;
+                    }
+                    if(draft.needsDestination()){
+                        offerChoice(new PendingChoice(task,draft.destinationTitle(),false,draft.targetOptions(),null,null,null,workingGeneration),listener);
+                        return;
+                    }
+                    if(!draft.bind(tools,-1))throw new IllegalStateException("请重新确认歌单");
+                    commitDraft(task,listener);return;
                 }
                 if(task.draft.name.isEmpty()&&!task.draft.unnamed()){
                     task.awaiting=true;task.state.put("resumable",false);
@@ -920,6 +1003,9 @@ public final class AgentRuntime {
                 end(task,listener,task.complete()&&f.fallback!=null?f.fallback:nativeAnswer(task));return;
             }
             if(task.complete()&&task.hasWrites()){end(task,listener,nativeAnswer(task));return;}
+            if(task.catalogAnswer()&&task.complete()&&task.displayed!=null){
+                end(task,listener,nativeAnswer(task));return;
+            }
             if(f.summarize||task.required.isEmpty()){
                 if(f.fallback!=null&&task.complete()){end(task,listener,f.fallback);return;}
                 if(task.required.isEmpty())task.markReadFailure();
@@ -961,11 +1047,14 @@ public final class AgentRuntime {
         if(plan==null){
             original.awaiting=true;
             original.state.put("resumable",false);
-            end(original,listener,"没能核对要操作的歌曲或动作，请说明具体序号和目标。未作更改。");return;
+            if(calls==null||calls.length()==0)clarify(original,listener,"没能核对歌曲或动作，你想先看什么？");
+            else end(original,listener,"选曲方案与原列表或请求不符，请重新说明序号和目标。未作更改。");
+            return;
         }
         AgentTask next=plan.task();
         next.state.put("choice_reply",original.goal);
         if(next.hasWrites()){
+            next.state.put("edit_request",original.goal);
             next.state.put("semantic_preview",plan.detail());
             JSONArray choices=new JSONArray().put(new JSONObject().put("label",plan.caption()));
             offerChoice(new PendingChoice(next,"确认"+plan.caption(),false,choices,null,null,null,workingGeneration),listener);
@@ -1055,9 +1144,12 @@ public final class AgentRuntime {
         }else if(task.displayed!=null&&task.complete()&&!task.hasWrites()){
             // Publish exactly the ordered rows that a future ordinal will address. Never bind
             // an arbitrary assistant-written list to the provider's hidden retrieval order.
-            if(task.required.size()==1){
+            if(task.required.size()==1||task.catalogAnswer()){
                 displayed=task.displayed;
                 answer=displayed.render(displayed.rows.length(),task.currentIndex);
+                if(task.profileSummary!=null)answer=task.profileSummary+"\n"+answer;
+                else if(task.catalogAnswer()&&task.required.contains(AgentTask.HISTORY))
+                    answer="已核对最近常听记录，以下是本次推荐。\n"+answer;
             }
         }
         String status=task.outcome();
@@ -1066,13 +1158,18 @@ public final class AgentRuntime {
         // Publish only a freshly bound read-only result, never model prose or a prior numbered list.
         boolean recommendation=task.recommendation!=null&&task.recommendation.attempted();
         boolean nativeRows=recommendation||task.displayed!=null&&task.displayed==displayed
-                &&task.required.size()==1&&task.verified.contains(AgentTask.DISCOVER);
+                &&task.verified.contains(AgentTask.DISCOVER);
         AgentTasteFeedback.Offer offer=tools.finishFeedback(nativeRows&&displayed!=null?displayed.rows:null);
         if(listener!=null&&offer!=null&&nativeRows)listener.onRecommendations(offer);
         if(listener!=null)listener.onTaskOutcome(status);
         finishAnswer(task.state.optString("choice_reply",task.goal),answer,listener);
     }
     private static String nativeAnswer(AgentTask task){
+        if(task.draft!=null&&task.draft.fromResults()&&task.complete()&&task.verified.contains(AgentPlaylistDraft.CHECK)){
+            JSONObject proof=task.state.optJSONObject("draft_proof");
+            if(proof!=null)return (task.draft.reused()?"已核对":"已新建")+"《"+task.draft.boundName()+"》，新增 "
+                    +proof.optInt("added")+" 首，共 "+proof.optInt("size")+" 首。已核对歌曲和顺序。";
+        }
         java.util.List<String> receipts=task.receipts;
         java.util.Set<String> required=task.required, verified=task.verified;
         StringBuilder out=new StringBuilder();

@@ -23,6 +23,8 @@ public class PersonalizationStore {
  public static final int PLAYLIST_REMOVE=0,PLAYLIST_ADD=1,FAVORITE_REMOVE=2,FAVORITE_ADD=3;
  public void recordLibraryEvent(com.xingyu.music.model.Song song,int kind){}
 }''')
+    sources.append(ROOT/'tests/AgentContinuation178.java')
+    run(d,sources,jar,'com.xingyu.music.agent.AgentContinuation178')
     run(d,sources,jar,'com.xingyu.music.agent.PlaylistCreation158')
     sources.extend([AGENT.parent/'data/AgentGenreCatalog.java', AGENT/'AgentFollowUpAuthorization.java', ROOT/'tests/AgentRecommendation160.java'])
     run(d,sources,jar,'com.xingyu.music.agent.AgentRecommendation160')

@@ -133,6 +133,7 @@ public final class AgentPanel extends FrameLayout {
     private AgentChoicePanel choicePanel, retiringChoicePanel;
     public interface ChoiceSubmit { void send(int[] indices,String label); }
     public void showChoice(com.xingyu.music.agent.AgentRuntime.ChoiceForm form,ChoiceSubmit send){
+        stopAnswerReveal(true);
         AgentChoicePanel previous=choicePanel!=null?choicePanel:retiringChoicePanel;
         float continuity=previous==null?0f:previous.visibleFraction();
         removeChoiceLayers(false);
@@ -141,7 +142,14 @@ public final class AgentPanel extends FrameLayout {
         handle[0]=new AgentChoicePanel(getContext(),form,(indices,label)->{
             if(choicePanel!=handle[0])return;
             clearChoice();send.send(indices,label);
-        });
+        },()->{
+            if(choicePanel!=handle[0])return;
+            if(callbacks!=null)callbacks.onChoiceSurfaceClosed();
+            clearChoice();
+            if(inputText().trim().isEmpty())setInputText(form.originalRequest);
+            subtitle.setText("编辑后点发送");
+            focusInput();
+        },this::syncChoicePosition);
         choicePanel=handle[0];subtitle.setText("等待选择 · 请点选下方选项");
         applyMistGlass(choicePanel, null);
         bottomDock.addView(choicePanel,0,Ui.lp(-1,-2));
@@ -167,6 +175,23 @@ public final class AgentPanel extends FrameLayout {
         if(choicePanel==null&&retiringChoicePanel==null&&lastKeyboardInset<=0){
             suggestions.setTranslationY(0);suggestions.setAlpha(1f);suggestions.setVisibility(VISIBLE);
         }
+        scheduleKeyboardSync();
+    }
+    // Reserve one final scroll range. Traverse it in sync with the visible
+    // glass edge instead of jumping by the full panel height on its first frame.
+    private int choiceOffset(){
+        AgentChoicePanel panel=choicePanel!=null?choicePanel:retiringChoicePanel;
+        if(panel==null)return 0;
+        int delta=Math.max(0,panel.getHeight()-(lastKeyboardInset>0?0:Ui.dp(getContext(),44)));
+        // During the first layout the scroll range may still belong to the
+        // previous dock. Never subtract height that hasn't been reserved yet.
+        int base=bottomDock.getHeight()+Ui.dp(getContext(),8)-delta+Math.round(-lastDockTargetY);
+        int reserved=Math.max(0,Math.min(delta,scroll.getPaddingBottom()-base));
+        return Math.max(0,reserved-Math.round(delta*panel.visibleFraction()));
+    }
+    private void syncChoicePosition(){
+        if(followLatest&&!trackingTranscriptDrag&&scroll.getHeight()>0)
+            scroll.scrollTo(0,Math.max(0,latestScrollY()-choiceOffset()));
     }
     private View pendingPermissionCard;
     private Runnable pendingPermissionAction;
@@ -566,8 +591,12 @@ public final class AgentPanel extends FrameLayout {
     }
 
     public void appendAssistant(String text) {
+        boolean waiting="waiting_confirmation".equals(taskOutcome);
         finishTaskTrace(false, null);
-        revealAssistantAnswer(text);
+        // One layout for a pending decision. A typewriter animation would
+        // reflow the transcript underneath the glass during the reveal.
+        if(waiting){addBubble(text,false,false);finishAnswerReveal();}
+        else revealAssistantAnswer(text);
         subtitle.setText("Listen · Discover · Act");
         orb.setPhase(AgentOrbView.Phase.SPEAKING);
         postDelayed(() -> orb.setPhase(AgentOrbView.Phase.IDLE), 680L);
@@ -805,7 +834,7 @@ public final class AgentPanel extends FrameLayout {
         scroll.postOnAnimation(() -> {
             scrollFollowScheduled = false;
             if (!followLatest || !isAttachedToWindow()) { updateLatestJumpVisibility(); return; }
-            scroll.scrollTo(0, latestScrollY());
+            syncChoicePosition();
             updateLatestJumpVisibility();
         });
     }
@@ -813,7 +842,7 @@ public final class AgentPanel extends FrameLayout {
     private void updateLatestJumpVisibility() {
         if (latestJump == null) return;
         // Never mask the conversation drawer, and never cover text while already at the edge.
-        boolean away = !followLatest && distanceFromLatest() > Ui.dp(getContext(), 22);
+        boolean away = choicePanel==null&&retiringChoicePanel==null&&!followLatest && distanceFromLatest() > Ui.dp(getContext(), 22);
         if (away) {
             latestJump.setVisibility(VISIBLE);
             latestJump.setRunning(agentRunning);
@@ -1190,7 +1219,11 @@ public final class AgentPanel extends FrameLayout {
         int paddingBottom = dockClearAt + Math.round(overlap);
         if (scroll.getPaddingTop() != paddingTop || scroll.getPaddingBottom() != paddingBottom)
             scroll.setPadding(0, paddingTop, 0, paddingBottom);
-        updateFogBounds(paddingTop, dockClearAt);
+        AgentChoicePanel visibleChoice=choicePanel!=null?choicePanel:retiringChoicePanel;
+        // The card owns its own light-mist backdrop. Don't resize the edge
+        // blur to cover the same pixels or capture a second full-height layer.
+        updateFogBounds(paddingTop,visibleChoice==null?dockClearAt:dockClearAt-visibleChoice.getHeight()
+                +(keyboard>0?0:Ui.dp(getContext(),44)));
         if (followLatest) scheduleFollowLatest();
         else updateLatestJumpVisibility();
     }

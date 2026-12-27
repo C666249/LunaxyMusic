@@ -35,12 +35,13 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
     volatile boolean queue161, playlist161;
     volatile boolean recommendationsRun;
     volatile int recommendationReads;
+    boolean continuation178;
     volatile boolean playlistRun;
     volatile int newPlaylistWrites, newSongWrites, catalogSearches;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));reported161Only=args!=null&&"1".equals(args.getString("v161_reported"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);continuation178=args!=null&&"1".equals(args.getString("v178_continuation"));allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));reported161Only=args!=null&&"1".equals(args.getString("v161_reported"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -132,6 +133,10 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 panel=(AgentPanel)read(main,"agentPanel");original=(AgentRuntime)read(main,"agentRuntime");
                 AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
                 test=new AgentRuntime(c,config,new AgentToolRegistry(c,env));field(main,"agentRuntime").set(main,test);return null;});
+            if(continuation178){
+                verifyContinuation178();
+                result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(reported161Only){
                 verifyReported161();
                 result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
@@ -305,6 +310,39 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
         for(Song song:songs)result.add(song.key());
         return result;
     }
+    private void verifyContinuation178()throws Exception{
+        final String screen="把你上面的这几首新建一个歌单，叫做Agent推荐，然后把这几首歌放进去";
+        recommendationsRun=true;
+        ask("给我 5 首 R&B");waitForDone();
+        check(recommendationReads==1,"native results");
+        recommendationsRun=false;playlistRun=true;
+        ask(screen);waitForDone();
+        check(newPlaylistWrites==1&&newSongWrites==1&&catalogSearches==0,"exact continuation, no new search");
+        var list=freshLists().stream().filter(p->p.name.equals("Agent推荐")).findFirst().orElseThrow();
+        check(list.songs.stream().map(s->s.sourceId).collect(java.util.stream.Collectors.toList())
+                .equals(List.of("qa-rnb-a","qa-rnb-b","qa-rnb-c","qa-rnb-d","qa-rnb-e")),"stored tracks in order");
+        screenshot("178-receipt.png");
+        ask(screen);waitForSettledChoice();verifyDrawer();
+        screenshot("178-conflict.png");
+        click("取消");waitForDone();
+        String vague="把这几首安排一下";
+        ask(vague);waitForSettledChoice();verifyDrawer();
+        ui(()->{
+            View card=(View)read(panel,"choicePanel");
+            check(options(card).getCount()==3&&read(panel,"answerRevealAnimator")==null,"three choices and stable prompt");
+            check(card.getBackground().getClass().getSimpleName().equals("LabLiquidGlassDrawable"),"light mist shader");
+            return null;
+        });
+        pickOption(1);screenshot("178-choices.png");
+        click("其他 · 编辑");waitForDone();
+        waitUntil(()->vague.equals(panel.inputText())&&((View)read(panel,"input")).hasFocus());
+        screenshot("178-edit.png");
+        check(newPlaylistWrites==1&&newSongWrites==1&&queueWrites==0,"edit returned original text without sending");
+        ask("把这几首安排一下");waitForSettledChoice();
+        pickOption(0);click("确认选择");waitForDone();
+        check(newPlaylistWrites==1&&newSongWrites==1&&queueWrites==0&&recommendationReads==1,"review is read-only");
+    }
+
     private void verifyRecommendationChip()throws Exception{
         recommendationsRun=true;
         // startupComplete and the playback service bind are independent; do
