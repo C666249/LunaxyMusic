@@ -50,6 +50,32 @@ XML
     "$bt/zipalign" -f 4 "$dir/raw.apk" "$dir/aligned.apk"
     "$bt/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$dir/test.apk" "$dir/aligned.apk"
 }
+if [[ "${LUNAXY_V181_SONG_MENU:-0}" == 1 ]]; then
+    pkg=com.xingyu.music.songmenuqa
+    class=com.xingyu.music.qa.V181SongMenuInstrumentation
+    build_runner "$pkg" "$class" "$root/tests/android/V181SongMenuInstrumentation.java"
+    "${adb[@]}" install --no-incremental -t "$debug"
+    "${adb[@]}" install --no-incremental -r -t "$work/$pkg/test.apk"
+    "${adb[@]}" shell pm grant com.xingyu.music android.permission.POST_NOTIFICATIONS || true
+    for mode in normal reduced; do
+        mkdir -p "$out/$mode"
+        reduced=0
+        if [[ "$mode" == reduced ]]; then
+            reduced=1
+            "${adb[@]}" shell am force-stop com.xingyu.music
+            "${adb[@]}" shell pm clear com.xingyu.music
+            "${adb[@]}" shell wm size 640x1280
+            "${adb[@]}" shell wm density 320
+        fi
+        timeout 260 "${adb[@]}" shell am instrument -w -r -e isolated_emulator 1 -e reduced_motion "$reduced" "$pkg/$class" | tee "$out/$mode/run.log"
+        for shot in v181-list-menu.png v181-current-menu.png v181-generic-menu.png v181-failure.png; do
+            "${adb[@]}" exec-out run-as com.xingyu.music cat "files/$shot" > "$out/$mode/$shot" || rm -f "$out/$mode/$shot"
+        done
+        grep -F 'song_menu=REAL_ANDROID_PLAYLIST_ROW_QUICK_ACTIONS_GLASS_SCOPE_PERSISTENCE_AND_BACK' "$out/$mode/run.log"
+        grep -F 'INSTRUMENTATION_CODE: -1' "$out/$mode/run.log"
+    done
+    exit 0
+fi
 if [[ "${LUNAXY_MIST_IMPORT:-0}" == 1 ]]; then
     pkg=com.xingyu.music.mistimportqa
     class=com.xingyu.music.qa.PlaylistImportMistInstrumentation

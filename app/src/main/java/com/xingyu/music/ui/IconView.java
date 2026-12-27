@@ -10,7 +10,7 @@ import android.view.View;
 
 /** Small dependency-free line icon renderer so the UI does not rely on emoji glyphs. */
 public final class IconView extends View {
-    public enum Type { HOME, SEARCH, PLAYLIST, HEART, PLAY, PAUSE, NEXT, PREV, PLUS, BACK, MUSIC, MORE, CLOSE, DELETE, DRAG, SHUFFLE, REPEAT, REPEAT_ONE, LAYERS, PALETTE, WEATHER, DOWNLOAD, LOCK, UNLOCK, LOCATE, BELL, SCAN, MIC, TUNE, GRID, SPARK, REFRESH }
+    public enum Type { HOME, SEARCH, PLAYLIST, HEART, PLAY, PAUSE, NEXT, PREV, PLUS, BACK, MUSIC, MORE, CLOSE, DELETE, DRAG, SHUFFLE, REPEAT, REPEAT_ONE, LAYERS, PALETTE, WEATHER, DOWNLOAD, LOCK, UNLOCK, LOCATE, BELL, SCAN, MIC, TUNE, GRID, SPARK, REFRESH, INFO }
 
     private static final float[][] PLAY_LEFT = {
             {-0.145f,-0.205f},{0.022f,-0.105f},{0.022f,0.105f},{-0.145f,0.205f}
@@ -255,6 +255,13 @@ public final class IconView extends View {
                 c.drawLine(cx + s * .12f, cy - s * .28f, cx - s * .12f, cy - s * .22f, paint);
                 c.drawCircle(cx - s * .20f, cy + s * .18f, s * .10f, paint);
                 c.drawCircle(cx + s * .04f, cy + s * .12f, s * .10f, paint);
+                break;
+            }
+            case INFO: {
+                c.drawCircle(cx, cy, s * .27f, paint);
+                c.drawLine(cx, cy - s * .015f, cx, cy + s * .145f, paint);
+                paint.setStyle(Paint.Style.FILL);
+                c.drawCircle(cx, cy - s * .13f, s * .035f, paint);
                 break;
             }
             case MORE: {

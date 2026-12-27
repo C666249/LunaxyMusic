@@ -18,19 +18,34 @@ import android.widget.TextView;
 import java.util.function.IntConsumer;
 import java.util.function.BooleanSupplier;
 
-/** Full-player More menu. Only groups the host's actions; it cannot perform a playback operation. */
+/** Shared song-action menu. Only groups host actions; it never owns playback or library state. */
 public final class NowPlayingActionsSheet extends LinearLayout {
     private final Context context;
+    private final boolean playerScope;
 
     public NowPlayingActionsSheet(Context context, String title, String artist, View listeningToggle,
                                   int immersiveSeconds, String[] actions, Runnable openImmersiveBudget,
                                   BooleanSupplier toggleFavorite, IntConsumer select) {
+        this(context, title, artist, listeningToggle, immersiveSeconds, actions,
+                openImmersiveBudget, toggleFavorite, select, true);
+    }
+
+    /** Library/playlist/search surface: same glass grammar, no player-only header or budget. */
+    public NowPlayingActionsSheet(Context context, String title, String artist, String[] actions,
+                                  BooleanSupplier toggleFavorite, IntConsumer select) {
+        this(context, title, artist, null, 0, actions, null, toggleFavorite, select, false);
+    }
+
+    private NowPlayingActionsSheet(Context context, String title, String artist, View listeningToggle,
+                                   int immersiveSeconds, String[] actions, Runnable openImmersiveBudget,
+                                   BooleanSupplier toggleFavorite, IntConsumer select, boolean playerScope) {
         super(context);
         this.context = context;
+        this.playerScope = playerScope;
         setOrientation(VERTICAL);
         setPadding(dp(16), dp(8), dp(16), dp(11));
         setElevation(dp(10));
-        if (android.os.Build.VERSION.SDK_INT >= 28) setAccessibilityPaneTitle("正在播放菜单");
+        if (android.os.Build.VERSION.SDK_INT >= 28) setAccessibilityPaneTitle(playerScope ? "正在播放菜单" : "歌曲操作菜单");
 
         View handle = new View(context);
         handle.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -44,8 +59,13 @@ public final class NowPlayingActionsSheet extends LinearLayout {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(4), dp(3), 0, dp(4));
         LinearLayout identity = Ui.column(context);
-        identity.setPadding(0, 0, dp(10), 0);
+        identity.setPadding(0, 0, playerScope ? dp(10) : 0, 0);
         TextView song = label(title, 18f, Ui.TEXT, true);
+        if (!playerScope) {
+            song.setSingleLine(false);
+            song.setMaxLines(3);
+            song.setEllipsize(TextUtils.TruncateAt.END);
+        }
         if (android.os.Build.VERSION.SDK_INT >= 28) song.setAccessibilityHeading(true);
         identity.addView(song, new LayoutParams(-1, -2));
         if (artist != null && !artist.isEmpty()) {
@@ -55,9 +75,11 @@ public final class NowPlayingActionsSheet extends LinearLayout {
             identity.addView(artistLabel, artistBounds);
         }
         header.addView(identity, new LayoutParams(0, -2, 1f));
-        FrameLayout toggleTarget = new FrameLayout(context);
-        toggleTarget.addView(listeningToggle, Ui.frame(-1, -1, Gravity.CENTER));
-        header.addView(toggleTarget, new LayoutParams(dp(116), dp(44)));
+        if (playerScope) {
+            FrameLayout toggleTarget = new FrameLayout(context);
+            toggleTarget.addView(listeningToggle, Ui.frame(-1, -1, Gravity.CENTER));
+            header.addView(toggleTarget, new LayoutParams(dp(116), dp(44)));
+        }
         addView(header, new LayoutParams(-1, -2));
 
         ScrollView scroller = new ScrollView(context);
@@ -74,7 +96,7 @@ public final class NowPlayingActionsSheet extends LinearLayout {
         for (int i = 0; i < actions.length; i++) {
             final int index = i;
             Style style = style(actions[index]);
-            if (style.shortcut != null) {
+            if (isShortcut(style)) {
                 quickCount++;
                 ActionButton action=shortcut(actions[index], style, () -> select.accept(index));
                 if (style == Style.FAVORITE || style == Style.UNFAVORITE) {
@@ -100,14 +122,21 @@ public final class NowPlayingActionsSheet extends LinearLayout {
             final int index = i;
             String text = actions[index];
             Style style = style(text);
-            if (style.shortcut != null) continue;
+            if (isShortcut(style)) continue;
             if (style == Style.REMOVE) rule(body, 5, 5);
-            body.addView(listRow(text, null, style.icon, style == Style.REMOVE ? Ui.PINK : Ui.TEXT,
+            IconView.Type icon = !playerScope && style == Style.INFO ? IconView.Type.INFO : style.icon;
+            body.addView(listRow(text, null, icon, style == Style.REMOVE ? Ui.PINK : Ui.TEXT,
                     () -> select.accept(index)), new LayoutParams(-1, -2));
         }
-        rule(body, 5, 4);
-        body.addView(listRow("沉浸等待时间", immersiveSeconds + " 秒", IconView.Type.TUNE, Ui.TEXT,
-                openImmersiveBudget), new LayoutParams(-1, -2));
+        if (playerScope) {
+            rule(body, 5, 4);
+            body.addView(listRow("沉浸等待时间", immersiveSeconds + " 秒", IconView.Type.TUNE, Ui.TEXT,
+                    openImmersiveBudget), new LayoutParams(-1, -2));
+        }
+    }
+
+    private boolean isShortcut(Style style) {
+        return style.shortcut != null && (playerScope || (style != Style.DOWNLOAD && style != Style.CANCEL));
     }
 
     private int dp(float value) { return Ui.dp(context, value); }

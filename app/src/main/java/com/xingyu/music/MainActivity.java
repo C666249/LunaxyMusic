@@ -13247,7 +13247,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
             }
         };
         if (!fullPlayerActionSheet) {
-            showGlassOptions(song.title, song.artist, items, dispatch);
+            NowPlayingActionsSheet sheet = new NowPlayingActionsSheet(this, song.title, song.artist, items,
+                    () -> toggleSongMenuFavorite(song),
+                    index -> closePlayerSheetThen(() -> dispatch.run(index)));
+            presentModal(sheet, true);
             return;
         }
         NowPlayingActionsSheet sheet = new NowPlayingActionsSheet(this, song.title, song.artist,
