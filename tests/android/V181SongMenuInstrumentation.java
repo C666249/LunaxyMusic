@@ -40,6 +40,7 @@ public final class V181SongMenuInstrumentation extends Instrumentation {
     private final Song tail = new Song("local", "v181-tail", "队列尾部测试", "合成测试资料", "", "", 60000L);
     private final String sourceId = "local:v181-source";
     private final String destId = "local:v181-destination";
+    private final String currentId = "local:v181-current-menu";
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -77,6 +78,7 @@ public final class V181SongMenuInstrumentation extends Instrumentation {
                 field(service,"index").setInt(service,0);
                 LibraryStore store = store();
                 store.savePlaylist(new ImportedPlaylist(sourceId,"测试源歌单","local",List.of(song,current)));
+                store.savePlaylist(new ImportedPlaylist(currentId,"当前歌曲测试歌单","local",List.of(current)));
                 List<ImportedPlaylist> all = store.savePlaylist(new ImportedPlaylist(destId,"测试目标歌单","local",List.of()));
                 field(activity,"playlists").set(activity,all);
                 field(activity,"tab").setInt(activity,2);
@@ -108,12 +110,14 @@ public final class V181SongMenuInstrumentation extends Instrumentation {
             await(() -> text(overlay(),"知道了")!=null,"song info dialog");
             tapView(ui(() -> text(overlay(),"知道了")));
             await(() -> !overlay().isShown(),"info returned");
+            if (reduced) displayPlaylist(currentId);
             open(current);
             verifySheet(true,true);
             screenshot("v181-current-menu.png");
             // The current-only controls appear but no player-only toggle or budget.
             back();
             await(() -> !overlay().isShown(), "system Back closes only menu");
+            if (reduced) displayPlaylist(sourceId);
             open(song);
             // The destructive action retains its original scoped removal semantics.
             tap("从该歌单删除");
@@ -135,6 +139,15 @@ public final class V181SongMenuInstrumentation extends Instrumentation {
         }
     }
 
+    private void displayPlaylist(String id) throws Exception {
+        ui(() -> {
+            field(activity,"openPlaylist").set(activity,findPlaylist(id));
+            field(activity,"suppressNextPageAnimation").setBoolean(activity,true);
+            method("renderTab").invoke(activity);
+            return null;
+        });
+        SystemClock.sleep(500);
+    }
     private LibraryStore store() throws Exception {return (LibraryStore)read(activity,"store");}
     private ImportedPlaylist findPlaylist(String id) throws Exception {
         for(ImportedPlaylist p:store().playlists()) if(id.equals(p.id)) return p;
