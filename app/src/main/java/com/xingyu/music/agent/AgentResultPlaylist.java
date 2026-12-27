@@ -16,7 +16,9 @@ record AgentResultPlaylist(String name, String scope, boolean existing,boolean s
             +"(?:你)?(?:新)?(?:推荐|推|列出|列|找到|搜到)?(?:给我)?(?:的)?";
     private static final String ORD="(?:倒数)?第"+N+"首";
     private static final String SCOPE="(?:(?:这|那)(?:些|组|批|几首|"+N+"首)|它们|全部|所有|前"+N+"首|"+ORD+"(?:[和、与]"+ORD+"){0,19})";
-    private static final String IMPLICIT="(?:你|它)?(?:(?:刚才|刚刚|刚|上轮|上一轮|上面)(?:你)?(?:新)?(?:推荐|推|列出|找到)?|新(?:推荐|推))(?:给我)?的?(?:几首)?(?:歌曲|歌|曲目)";
+    private static final String WHEN="(?:刚才|刚刚|刚|上轮|上一轮|上面)";
+    private static final String IMPLICIT="(?:你|它)?(?:(?:"+WHEN+"(?:你)?(?:新)?(?:推荐|推|列出|找到)?|新(?:推荐|推))"
+            +"(?:给我)?的?(?:几首)?(?:歌曲|歌|曲目)|(?:"+WHEN+"(?:你)?)?(?:新)?(?:推荐|推)(?:给我)?的(?:歌曲|歌|曲目)?)";
     private static final String SOURCE="(?:把|将|用)?(?:"+IMPLICIT+"|"+POINTER+"(?<scope>"+SCOPE+")(?:推荐的)?(?:歌曲|歌|曲目|音乐)?)(?:都|全部|全都|一起|按顺序)?";
     private static final String VERB="(?:放到|放进|放入|存入|存到|加入|加到|加进|添加到|收进|整理成|做成|建成|保存到|保存为)";
     private static final String INTO="(?:放进去|放进去吧|放进来|放入其中|加进去|加入其中|加进来|添加进去|放到里面|加到里面|放进歌单|加入歌单|添加到里面)";
@@ -28,9 +30,15 @@ record AgentResultPlaylist(String name, String scope, boolean existing,boolean s
     private static final String ADD="(?:"+THEN+"(?:把|将)?(?<repeat>"+IMPLICIT+"|这几首|这些|它们|这"+N+"首)?(?:歌曲|歌)?(?:都|全部)?"+INTO+")?";
     private static final Pattern FIRST=Pattern.compile(BUILD+TARGET+ADD);
     private static final Pattern UNNAMED=Pattern.compile(BUILD+"歌单"+ADD);
-    private static final Pattern LAST=Pattern.compile(CREATE+TARGET+THEN+SOURCE+INTO);
-    private static final Pattern EXISTING=Pattern.compile(SOURCE+VERB+"(?:我的)?(?:已有的?|本地)?"+TARGET);
-    private static final Pattern RAW_NAME=Pattern.compile(NAMING+"\\s*([^,，。;；!！?？《》「」“”\"\\r\\n]{1,64})");
+    private static final Pattern LAST=Pattern.compile(CREATE+"(?:"+TARGET+"|歌单)"+THEN+"(?:"+SOURCE+")?"+INTO);
+    // The visible recommendation is a complete source. A missing destination is
+    // a local picker, never a missing track selection or a new discovery request.
+    private static final String TRANSFER="(?:(?:"+SOURCE+")[,，]?)?(?:都|全部|一起)?"
+            +"(?<verb>加入到?|加到|加进|添加到?|添加至|放到|放入|放进|收进|存入|存到|保存到|加)(?:\\k<verb>)?"
+            +"(?:我的)?(?:已有的?|本地|现有的?)?";
+    private static final Pattern EXISTING=Pattern.compile(TRANSFER+"(?:"+TARGET+"|歌单[里中]?)");
+    private static final Pattern BARE_TARGET=Pattern.compile(TRANSFER+"(?:(?<before>[^,，。；;！!？?@]{1,64}?)的?歌单|歌单[:：]?(?<after>[^,，。；;！!？?@]{1,64}?))[里中]?");
+    private static final Pattern RAW_NAME=Pattern.compile(NAMING+"\\s*([^,，。;；!！?？《》「」“”\"\\r\\n]{1,64}?)(?=然后|[,，。;；!！?？]|$)");
     private static final Pattern COUNT=Pattern.compile("[这那前]("+N+")首");
 
     static AgentResultPlaylist parse(String input){
@@ -54,9 +62,32 @@ record AgentResultPlaylist(String name, String scope, boolean existing,boolean s
             }
         }
         if(name.length()>64||name.matches("(?s).*[\\p{Cntrl}《》「」“”\"].*"))return null;
-        String q=masked.replaceAll("\\s+","").replaceFirst("^(?:请|麻烦|帮我|给我|替我|为我|请你|先){0,4}","")
+        String compact=masked.replaceAll("\\s+","");
+        String q=compact.replaceFirst("^(?:请|麻烦|帮我|给我|替我|为我|请你|先){0,4}","")
                 .replaceFirst("(?:吧)?[。!！]?$","");
         if(AgentEvidence.blocked(q)||AgentEvidence.any(q,"不要","别","不许","禁止","如果","怎么","如何","吗","?","？","举例","假设"))return null;
+        Matcher existing=EXISTING.matcher(q);
+        if(existing.matches()&&(!name.isEmpty()||!q.contains("@")))
+            return new AgentResultPlaylist(name,existing.group("scope"),true);
+        if(name.isEmpty()){
+            Matcher bare=BARE_TARGET.matcher(q);
+            if(bare.matches()){
+                String group=bare.group("before")!=null?"before":"after";
+                String title=bare.group(group);
+                if(!AgentEvidence.any(title,"播放","队列","待播","接下来","下一首","收藏","新建","创建","然后","再","删除",
+                        "移除","清空","分享","定时","并","不要","取消","排序","下载","修改","改名","歌单","刚才","选","指定","一个","其中","任意","后","之前","加入","添加")){
+                    // Recover the exact original spelling. “路上 1” and “路上1” can both exist.
+                    int start=compact.indexOf(q)+bare.start(group);
+                    Matcher token=Pattern.compile("\\S").matcher(input);
+                    for(int i=0;i<=start;i++)if(!token.find())return null;
+                    int first=token.start();
+                    for(int i=1;i<title.length();i++)if(!token.find())return null;
+                    String original=input.substring(first,token.end());
+                    if(original.length()<=64&&!original.matches("(?s).*[\\p{Cntrl}《》「」“”\"].*"))
+                        return new AgentResultPlaylist(original,bare.group("scope"),true);
+                }
+            }
+        }
         if(!name.isEmpty()||!q.contains("@")){
             Matcher first=(name.isEmpty()?UNNAMED:FIRST).matcher(q);
             if(first.matches()){
@@ -65,9 +96,7 @@ record AgentResultPlaylist(String name, String scope, boolean existing,boolean s
                 return new AgentResultPlaylist(name.isEmpty()?"Agent推荐":name,first.group("scope"),false,name.isEmpty());
             }
             Matcher last=LAST.matcher(q);
-            if(last.matches())return new AgentResultPlaylist(name,last.group("scope"),false);
-            Matcher existing=EXISTING.matcher(q);
-            if(existing.matches()&&!q.matches(".*(?:第|前)"+N+"首.*"))return new AgentResultPlaylist(name,existing.group("scope"),true);
+            if(last.matches())return new AgentResultPlaylist(name.isEmpty()?"Agent推荐":name,last.group("scope"),false,name.isEmpty());
         }
         if(q.matches(SOURCE+VERB+"(?:我的)?歌单")||
                 AgentEvidence.any(q,"新建","创建","建立")&&AgentEvidence.any(q,"上面","刚推荐","刚才","刚刚","这几首","这些","那些","它们","那几首","这批","那批","上轮"))
@@ -86,7 +115,7 @@ record AgentResultPlaylist(String name, String scope, boolean existing,boolean s
 
     /** A demonstrative count must match the list. Only 前N authorizes a prefix. */
     JSONArray rows(AgentSelection.Display prior)throws Exception{
-        if(prior==null||prior.source!=AgentSelection.Source.RESULTS||!prior.fresh()||name.isEmpty())return null;
+        if(prior==null||prior.source!=AgentSelection.Source.RESULTS||!prior.fresh()||name.isEmpty()&&!existing)return null;
         int size=prior.rows.length();
         String selector=scope==null?"全部":scope;
         Matcher count=COUNT.matcher(selector);

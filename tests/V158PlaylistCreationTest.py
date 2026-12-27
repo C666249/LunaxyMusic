@@ -24,6 +24,8 @@ public class PersonalizationStore {
  public void recordLibraryEvent(com.xingyu.music.model.Song song,int kind){}
 }''')
     sources.append(ROOT/'tests/AgentContinuation178.java')
+    sources.append(ROOT/'tests/AgentDestinations180.java')
+    run(d,sources,jar,'com.xingyu.music.agent.AgentDestinations180')
     run(d,sources,jar,'com.xingyu.music.agent.AgentContinuation178')
     run(d,sources,jar,'com.xingyu.music.agent.PlaylistCreation158')
     sources.extend([AGENT.parent/'data/AgentGenreCatalog.java', AGENT/'AgentFollowUpAuthorization.java', ROOT/'tests/AgentRecommendation160.java'])

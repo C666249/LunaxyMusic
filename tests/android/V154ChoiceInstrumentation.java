@@ -35,14 +35,14 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
     volatile boolean queue161, playlist161;
     volatile boolean recommendationsRun;
     volatile int recommendationReads;
-    boolean continuation178,batches179;
+    boolean continuation178,batches179,destinations180;
     volatile List<Song> continuationRows;
     volatile boolean playlistRun;
     volatile int newPlaylistWrites, newSongWrites, catalogSearches;
     final List<Song> queue=new ArrayList<>();final List<Song> saved=new ArrayList<>();
     final List<ImportedPlaylist> lists=new ArrayList<>();
     int writes,playlistWrites,queueWrites,timerMinutes,cursor;final StringBuilder report=new StringBuilder();
-    @Override public void onCreate(Bundle args){super.onCreate(args);batches179=args!=null&&"1".equals(args.getString("v179_batches"));continuation178=args!=null&&"1".equals(args.getString("v178_continuation"));allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));reported161Only=args!=null&&"1".equals(args.getString("v161_reported"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);destinations180=args!=null&&"1".equals(args.getString("v180_destinations"));batches179=args!=null&&"1".equals(args.getString("v179_batches"));continuation178=args!=null&&"1".equals(args.getString("v178_continuation"));allowed=args!=null&&"1".equals(args.getString("isolated_emulator"));verifyDrawerMotion=args!=null&&"1".equals(args.getString("v155_motion"));verifyUnifiedChoices=args!=null&&"1".equals(args.getString("v155_choices"));verifyReportedLanguage=args!=null&&"1".equals(args.getString("v156_language"));verifyShortQueue=args!=null&&"1".equals(args.getString("v157_short_queue"));verifyPlaylist=args!=null&&"1".equals(args.getString("v158_playlist"));recommendationsOnly=args!=null&&"1".equals(args.getString("v160_recommend"));reported161Only=args!=null&&"1".equals(args.getString("v161_reported"));start();}
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -135,6 +135,10 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
                 panel=(AgentPanel)read(main,"agentPanel");original=(AgentRuntime)read(main,"agentRuntime");
                 AgentConfigStore config=(AgentConfigStore)read(main,"agentConfig");
                 test=new AgentRuntime(c,config,new AgentToolRegistry(c,env));field(main,"agentRuntime").set(main,test);return null;});
+            if(destinations180){
+                verifyDestinations180();
+                result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
+            }
             if(batches179){
                 verifyBatches179();
                 result.putString("checks",report.toString());finish(Activity.RESULT_OK,result);return;
@@ -315,6 +319,49 @@ public final class V154ChoiceInstrumentation extends Instrumentation {
         List<String> result=new ArrayList<>();
         for(Song song:songs)result.add(song.key());
         return result;
+    }
+    private void chooseDestination180(String label)throws Exception{
+        int row=ui(()->optionByPrefix((View)read(panel,"choicePanel"),label));
+        pickOption(row);click("确认选择");waitForDone();
+    }
+    private List<String> saved180(String title){
+        return songKeys(freshLists().stream().filter(p->p.name.equals(title)).findFirst().orElseThrow().songs);
+    }
+    private void verifyDestinations180()throws Exception{
+        check(((AgentConfigStore)read(main,"agentConfig")).apiKey().isEmpty()&&freshLists().isEmpty(),
+                "empty emulator with no API key");
+        playlistRun=true;
+        ui(()->main.agentCreatePlaylist("推荐"));
+        SystemClock.sleep(10); // LibraryStore allocates IDs from wall clock milliseconds.
+        ui(()->main.agentCreatePlaylist("通勤"));
+        check(freshLists().size()==2,"two distinct destination IDs");
+        ask("把刚刚推荐的歌曲新建歌单，名叫测试");waitForSettledChoice();
+        recommendationsRun=true;
+        var five=List.of(recommendation("c","雨后"),recommendation("x","海边的信"),recommendation("b","远行"),
+                recommendation("q","春日"),recommendation("e","未读情书"));
+        continuationRows=five;
+        chooseDestination180("重新推荐 5 首");
+        recommendationsRun=false;
+        ask("加入歌单");waitForSettledChoice();verifyDrawer();
+        check(newSongWrites==0&&newPlaylistWrites==0&&recommendationReads==1,"no edits while picking a destination");
+        screenshot("180-picker.png");
+        chooseDestination180("通勤 ·");
+        check(saved180("通勤").equals(songKeys(five))&&saved180("推荐").isEmpty(),"only selected list gets five in order");
+        var two=List.of(recommendation("p","夜航"),recommendation("n","小岛"));
+        recommendationsRun=true;continuationRows=two;
+        ask("给我两首歌");waitForDone();
+        recommendationsRun=false;
+        ask("把这几首加入加入歌单，名叫推荐");waitForDone();
+        check(saved180("推荐").equals(songKeys(two))&&newSongWrites==2,"direct named write without extra chooser");
+        waitUntil(()->read(panel,"revealingAnswer")==null&&read(panel,"activeTrace")==null);
+        screenshot("180-named.png");
+        ask("这两首歌加入歌单");waitForSettledChoice();
+        chooseDestination180("通勤 ·");
+        var combined=new ArrayList<>(two);combined.addAll(five);
+        check(saved180("通勤").equals(songKeys(combined)),"same two after retry plus previous five");
+        ask("新建一个歌单，叫做旅途，然后把这两首歌放进去");waitForDone();
+        check(saved180("旅途").equals(songKeys(two))&&newPlaylistWrites==1&&newSongWrites==4&&
+                catalogSearches==0&&recommendationReads==2&&queueWrites==0,"create and fill, no rediscovery or queue edits");
     }
     private void verifyBatches179()throws Exception{
         playlistRun=true;

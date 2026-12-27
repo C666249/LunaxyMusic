@@ -1,3 +1,8 @@
+# Lunaxy Stable V180 · 把刚推荐的歌加入歌单
+
+- [V180 发布说明](RELEASE_NOTES_V180.md) · 180-stable（1802），沿用固定签名和 Stable 更新通道。
+- [回归记录](dev-logs/V180-agent.md)覆盖推荐后直接选歌单、按名称写入、创建后添加和失败后改口。
+
 # Lunaxy Stable V179 · 连续推荐与建单
 
 - [V179 发布说明](RELEASE_NOTES_V179.md) · 179-stable（1792），沿用固定签名和 Stable 更新通道。

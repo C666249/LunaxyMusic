@@ -812,7 +812,7 @@ public final class AgentToolRegistry {
             throw new IllegalArgumentException("歌单名称与其他歌单标识冲突，未修改");
         if(!result.isEmpty()){
             result.removeIf(p->!"local".equals(p.source)||p.name.trim().isEmpty());
-            if(result.isEmpty())throw new IllegalArgumentException("同名歌单不是本地创建的，未向导入歌单写入");
+            if(result.isEmpty()&&!name.isEmpty())throw new IllegalArgumentException("同名歌单不是本地创建的，未向导入歌单写入");
         }
         return result;
     }

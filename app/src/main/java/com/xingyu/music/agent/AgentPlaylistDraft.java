@@ -101,14 +101,20 @@ final class AgentPlaylistDraft {
         for(int i=0;i<rows.length();i++)selectedRows[i]=i;
         approve(selectedRows,tools);
         preview(tools);
-        return !resultSource.existing()||!targets.isEmpty();
+        return true;
+    }
+    boolean noDestination(){return fromResults()&&resultSource.existing()&&targets.isEmpty();}
+    AgentPlaylistDraft proposeCreation()throws Exception{
+        if(!noDestination())throw new IllegalStateException("已有可选目标");
+        return fromResults(new AgentResultPlaylist(unnamed()?"Agent推荐":name,resultSource.scope(),false,true),snapshot);
     }
     boolean needsDestination(){
-        choosingTarget=fromResults()&&!targets.isEmpty()&&(!resultSource.existing()||targets.size()>1);
+        choosingTarget=fromResults()&&!targets.isEmpty()&&(unnamed()||!resultSource.existing()||targets.size()>1);
         return choosingTarget;
     }
     String destinationTitle(){
-        return resultSource.existing()?"选择要加入的歌单":"已有同名歌单，要把这 "+picked.size()+" 首加入其中吗？";
+        if(unnamed())return "将这 "+picked.size()+" 首加入哪个歌单？";
+        return resultSource.existing()?"选择要加入的同名歌单":"已有同名歌单，要把这 "+picked.size()+" 首加入其中吗？";
     }
     boolean freshResults(){return !fromResults()||snapshot!=null&&snapshot.fresh();}
     boolean suggestedName(){return fromResults()&&resultSource.suggested();}
@@ -135,7 +141,7 @@ final class AgentPlaylistDraft {
         this.timerMinutes=timerMinutes;
         this.name=name;this.themed=themed;this.count=count;this.discovery=discovery;this.scene=scene;
     }
-    boolean unnamed(){return discovery!=null&&name.isEmpty();}
+    boolean unnamed(){return name.isEmpty()&&(discovery!=null||fromResults()&&resultSource.existing());}
     boolean timed(){return timerMinutes>0;}
     String targetStep(){return discovery!=null||fromResults()&&resultSource.existing()?BIND:CREATE;}
 
@@ -304,7 +310,7 @@ final class AgentPlaylistDraft {
     }
     void preview(AgentToolRegistry tools){
         if(themed&&!newOnly)targets=tools.draftTargets(name);
-        if(unnamed()&&targets.isEmpty())throw new IllegalArgumentException("还没有可添加的本地歌单，未写入或设置定时。");
+        if(unnamed()&&!fromResults()&&targets.isEmpty())throw new IllegalArgumentException("还没有可添加的本地歌单，未写入或设置定时。");
         if(discovery!=null&&targets.isEmpty())
             throw new IllegalArgumentException("没找到本地歌单《"+name+"》，未新建或添加歌曲。请核对歌单名。");
     }
@@ -331,7 +337,7 @@ final class AgentPlaylistDraft {
         boolean stable=targets.size()==live.size();
         for(int i=0;stable&&i<live.size();i++)stable=same(targets.get(i),live.get(i));
         if(fromResults()&&!stable)throw new IllegalArgumentException("目标歌单已变化，请重新确认，未写入。");
-        if(live.isEmpty()&&(discovery!=null||!stable))throw new IllegalArgumentException("原歌单已变化或删除，未另建或写入");
+        if(live.isEmpty()&&(discovery!=null||fromResults()&&resultSource.existing()||!stable))throw new IllegalArgumentException("原歌单已变化或删除，未另建或写入");
         targets=live;
         if(!stable||(unnamed()||live.size()>1)&&choice<0){
             choosingTarget=true;

@@ -229,6 +229,9 @@ public final class AgentRuntime {
         if(Clarification.REVIEW.name().equals(clarification))
             return "上面有 "+displayed.rows.length()+" 首歌。排队或收藏前，我会先让你核对曲目。";
         if(!clarification.isEmpty())return "暂时无法确定歌曲或目标。可以先查看列表，或编辑原话，当前没有写入。";
+        if(task.draft!=null&&task.draft.unnamed()&&task.draft.fromResults())
+            return "已保留刚才的歌曲和顺序。选好歌单后点「确认选择」，已有的歌曲会跳过。";
+        if(task.state.has("missing_destination"))return task.state.getString("missing_destination")+"确认后会新建歌单并添加刚才的歌曲。";
         if(task.draft!=null&&task.draft.suggestedName()&&!task.draft.choosingTarget())
             return "可以先用《"+task.draft.name+"》这个名字。确认后按刚才的顺序保存，想换名字可以编辑原话。";
         if(task.draft!=null&&task.draft.fromResults())return "找到同名歌单。确认后只会补上缺少的歌曲，原有曲目保留。";
@@ -627,6 +630,17 @@ public final class AgentRuntime {
                     if(!draft.prepareResults(tools)){
                         clarify(task,listener,draft.name.isEmpty()?"还没确定歌单和曲目，先看哪一项？":
                                 "无法核对原列表或目标歌单，先看哪一项？");return;
+                    }
+                    if(draft.noDestination()){
+                        String reason=draft.unnamed()?"还没有可选的本地歌单。":"没有找到《"+draft.name+"》。";
+                        // Recompile a distinct creation goal only for explicit confirmation.
+                        // The original existing-only task never receives create permission.
+                        draft=draft.proposeCreation();
+                        if(!draft.prepareResults(tools)||draft.needsDestination())
+                            throw new IllegalStateException("歌单列表有变化，请重新选择。");
+                        task=new AgentTask(input,draft);
+                        task.state.put("missing_destination",reason);
+                        progress(task,listener);
                     }
                     if(draft.needsDestination()){
                         offerChoice(new PendingChoice(task,draft.destinationTitle(),false,draft.targetOptions(),null,null,null,workingGeneration),listener);
@@ -1053,6 +1067,8 @@ public final class AgentRuntime {
             }
         }
         if(plan==null){
+            // A rejected transfer proposal did not replace the visible song list.
+            if(frame.semantic.source!=null&&original.goal.contains("歌单"))displayed=frame.semantic.source;
             original.awaiting=true;
             original.state.put("resumable",false);
             if(calls==null||calls.length()==0)clarify(original,listener,"没能核对歌曲或动作，你想先看什么？");
