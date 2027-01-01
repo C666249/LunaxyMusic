@@ -43,11 +43,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.xingyu.music"
+        applicationId = "com.xingyu.music.ambient"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1812
-        versionName = "181-stable"
+        versionCode = 1
+        versionName = "0.1-ambient-experiment"
+        testInstrumentationRunner = "com.xingyu.music.ambient.AmbientInstrumentation"
     }
 
     buildTypes {
@@ -73,7 +74,7 @@ dependencies {
 
 // Keep AGP's internal APK name intact for Android Studio install/run tasks, then export a
 // traceable share-ready copy after assembly. Android Studio remains the supported build path.
-val stableArtifactLabel = "LunaxyMusic-V${android.defaultConfig.versionName?.substringBefore('-')}-Stable"
+val stableArtifactLabel = "Lunaxy-Ambient-Experiment"
 tasks.matching { it.name == "assembleDebug" }.configureEach {
     doLast {
         val apkDir = project.layout.buildDirectory.dir("outputs/apk/debug").get().asFile

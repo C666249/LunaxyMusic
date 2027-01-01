@@ -1,0 +1,93 @@
+name: Lunaxy Ambient experiment build and UI QA
+on:
+  push:
+    branches: [experiment-cover-ambient-ui]
+permissions:
+  contents: read
+jobs:
+  android:
+    if: github.repository == 'C666249/LunaxyMusic' && github.ref == 'refs/heads/experiment-cover-ambient-ui'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Verify unchanged core and palette
+        run: |
+          python3 tests/PlaybackChainLockTest.py
+          mkdir -p /tmp/palette
+          javac --release 17 -d /tmp/palette app/src/main/java/com/xingyu/music/ambient/AmbientPalette.java tests/ambient/AmbientPaletteTest.java
+          java -cp /tmp/palette AmbientPaletteTest
+      - name: Build independent experimental APK and synthetic local QA fixtures
+        run: |
+          set -euo pipefail
+          sdkmanager 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'system-images;android-36;default;x86_64'
+          sed -i 's#mavenCentral()#maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }#' settings.gradle.kts
+          mkdir -p app/src/androidTest/assets
+          # Isolated test tones; no external music, no downloaded media.
+          ffmpeg -loglevel error -f lavfi -i 'color=c=0xDB551C:s=384x384' -frames:v 1 /tmp/ambient-red.jpg
+          ffmpeg -loglevel error -f lavfi -i 'sine=frequency=330:duration=22' -i /tmp/ambient-red.jpg -map 0:a -map 1:v -c:a libmp3lame -c:v mjpeg -disposition:v attached_pic -id3v2_version 3 -metadata title='Morning Light' -metadata artist='Synthetic test tone' app/src/androidTest/assets/tone-0.mp3
+          ffmpeg -loglevel error -f lavfi -i 'color=c=0x205BBF:s=384x384' -frames:v 1 /tmp/ambient-blue.jpg
+          ffmpeg -loglevel error -f lavfi -i 'sine=frequency=440:duration=22' -i /tmp/ambient-blue.jpg -map 0:a -map 1:v -c:a libmp3lame -c:v mjpeg -disposition:v attached_pic -id3v2_version 3 -metadata title='Blue Hour' -metadata artist='Synthetic test tone' app/src/androidTest/assets/tone-1.mp3
+          gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk > ambient-badging.txt
+          grep -m 1 -F "name='com.xingyu.music.ambient'" ambient-badging.txt
+      - name: Real Android interaction and playback
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/ambient-avd"
+          mkdir -p "$ANDROID_AVD_HOME/ambient.avd"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$ANDROID_AVD_HOME/ambient.avd" > "$ANDROID_AVD_HOME/ambient.ini"
+          cat > "$ANDROID_AVD_HOME/ambient.avd/config.ini" <<'AVD'
+          AvdId=ambient
+          avd.ini.displayname=Ambient test
+          abi.type=x86_64
+          hw.cpu.arch=x86_64
+          hw.cpu.ncore=2
+          hw.ramSize=2048
+          hw.lcd.width=720
+          hw.lcd.height=1600
+          hw.lcd.density=320
+          hw.keyboard=yes
+          image.sysdir.1=system-images/android-36/default/x86_64/
+          tag.id=default
+          disk.dataPartition.size=4G
+          AVD
+          "$ANDROID_HOME/emulator/emulator" -avd ambient -no-window -no-audio -no-snapshot -no-boot-anim -no-metrics -gpu swangle -port 5554 > emulator.log 2>&1 &
+          emu=$!
+          trap 'kill "$emu" 2>/dev/null || true' EXIT
+          timeout 120 adb -s emulator-5554 wait-for-device
+          for i in $(seq 1 160); do
+            kill -0 "$emu" || { tail -100 emulator.log; exit 1; }
+            boot="$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            [[ "$boot" == 1 ]] && break
+            sleep 2
+          done
+          [[ "$boot" == 1 ]]
+          adb shell input keyevent 82
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell am instrument -w com.xingyu.music.ambient.test/com.xingyu.music.ambient.AmbientInstrumentation | tee ambient-qa.log
+          mkdir -p ambient-qa
+          for file in home.png detail.png detail-next.png mini.png; do adb exec-out run-as com.xingyu.music.ambient cat files/$file > ambient-qa/$file || true; done
+          adb logcat -d -s AndroidRuntime System.out > ambient-qa/android.log
+          grep -Fx AMBIENT_UI_PASS ambient-qa.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lunaxy-Ambient-Experiment
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            ambient-qa/
+            ambient-qa.log
+          if-no-files-found: warn

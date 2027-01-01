@@ -28,26 +28,28 @@
         android:name=".LunaxyApplication"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
-        android:icon="@drawable/icon_stardust"
-        android:roundIcon="@drawable/icon_stardust"
+        android:icon="@drawable/ambient_launcher"
+        android:roundIcon="@drawable/ambient_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.XingyuMusic"
         android:usesCleartextTraffic="true">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".AmbientActivity"
             android:launchMode="singleTask"
             android:exported="true"
             android:screenOrientation="portrait" />
+
+        <activity-alias android:name="com.xingyu.music.MainActivity" android:exported="false" android:targetActivity=".AmbientActivity" />
 
         <activity-alias
             android:name="com.xingyu.music.LauncherStarNote"
             android:enabled="true"
             android:exported="true"
-            android:icon="@drawable/icon_stardust"
+            android:icon="@drawable/ambient_launcher"
             android:label="@string/app_name"
-            android:targetActivity=".MainActivity">
+            android:targetActivity=".AmbientActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -58,9 +60,9 @@
             android:name="com.xingyu.music.LauncherXM"
             android:enabled="false"
             android:exported="true"
-            android:icon="@drawable/icon_stardust"
+            android:icon="@drawable/ambient_launcher"
             android:label="@string/app_name"
-            android:targetActivity=".MainActivity">
+            android:targetActivity=".AmbientActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
