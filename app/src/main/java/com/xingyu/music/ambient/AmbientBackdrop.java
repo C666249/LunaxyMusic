@@ -11,13 +11,13 @@ public final class AmbientBackdrop extends View {
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Matrix matrix=new Matrix();
     private final RadialGradient[] blobs=new RadialGradient[3];
-    private int[] current=AmbientPalette.fromPixels(null,38).colors, start=current.clone(), target=current.clone();
+    private int[] current=new int[]{0xff355f58,0xff353256,0xff2b4c63}, start=current.clone(), target=current.clone();
     private long changed=0, phaseOrigin=SystemClock.uptimeMillis();
-    private float strength=.42f;
+    private float strength=.26f;
     private boolean active, reduced;
     public AmbientBackdrop(Context context){super(context);setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);setClickable(false);}
     public void setActive(boolean active){this.active=active;reduced=!ValueAnimator.areAnimatorsEnabled();invalidate();}
-    public void setStrength(float value){strength=.42f+.58f*Math.max(0,Math.min(1,value));invalidate();}
+    public void setStrength(float value){strength=.26f+.74f*Math.max(0,Math.min(1,value));invalidate();}
     public void setPalette(AmbientPalette palette){syncColors(SystemClock.uptimeMillis());start=current.clone();target=palette.colors.clone();changed=SystemClock.uptimeMillis();invalidate();}
     private void syncColors(long now){
         float t=reduced?1:Math.min(1,(now-changed)/950f);t=t*t*(3-2*t);

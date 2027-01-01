@@ -90,7 +90,7 @@ public final class AmbientActivity extends Activity implements PlaybackService.L
         nav.removeAllViews();String[] names={"首页","搜索","资料库"};String[] icons={"home","search","library"};
         for(int i=0;i<3;i++){final int j=i;LinearLayout n=vertical();n.setGravity(Gravity.CENTER);
             Glyph g=new Glyph(icons[i],names[i],()->showTab(j));g.tint=i==tab?white:muted;
-            n.addView(g,new LinearLayout.LayoutParams(dp(38),dp(30)));TextView t=text(names[i],10,i==tab?white:muted,i==tab);n.addView(t);n.setContentDescription(names[i]);n.setOnClickListener(v->showTab(j));
+            n.addView(g,new LinearLayout.LayoutParams(dp(38),dp(30)));TextView t=text(names[i],10,i==tab?white:muted,i==tab);t.setGravity(Gravity.CENTER);n.addView(t,new LinearLayout.LayoutParams(-1,-2));n.setContentDescription(names[i]);n.setOnClickListener(v->showTab(j));
             nav.addView(n,new LinearLayout.LayoutParams(0,-1,1));
         }
         renderBody();
@@ -236,7 +236,7 @@ public final class AmbientActivity extends Activity implements PlaybackService.L
         @Override protected void onLayout(boolean changed,int l,int t,int r,int b){int w=getWidth(),h=getHeight(),margin=dp(22),miniY=h-dp(130),miniArt=dp(49);int fullArt=Math.max(dp(104),Math.min(w-dp(52),h-dp(384)));int ax=(w-fullArt)/2,ay=dp(70);int textY=ay+fullArt+dp(27),smallX=margin+miniArt+dp(16),smallW=Math.max(dp(60),w-smallX-dp(80));
             int artSize=lerp(miniArt,fullArt);at(cover,lerp(margin+dp(9),ax),lerp(miniY+dp(8),ay),artSize,artSize);
             int tx=lerp(smallX,margin),ty=lerp(miniY+dp(10),textY),tw=lerp(smallW,w-2*margin);
-            at(title,tx,ty,tw,dp(36));title.setTextSize(15+9*fraction);at(artist,tx,lerp(miniY+dp(34),textY+dp(37)),tw,dp(24));artist.setTextSize(11+4*fraction);
+            title.setTextSize(15+9*fraction);at(title,tx,ty,tw,dp(36));artist.setTextSize(11+4*fraction);at(artist,tx,lerp(miniY+dp(34),textY+dp(37)),tw,dp(24));
             int controlY=Math.min(h-dp(132),textY+dp(135));int button=lerp(dp(48),dp(78));at(play,lerp(w-margin-dp(53),(w-button)/2),lerp(miniY+dp(8),controlY),button,button);
             extra(close,margin,dp(8),dp(48),dp(48));extra(eyebrow,w/2-dp(88),dp(26),dp(176),dp(20));extra(seek,margin-dp(7),textY+dp(78),w-2*margin+dp(14),dp(38));extra(start,margin,textY+dp(112),dp(64),dp(20));extra(end,w-margin-dp(64),textY+dp(112),dp(64),dp(20));end.setGravity(Gravity.RIGHT);
             extra(prev,w/2-dp(113),controlY+dp(9),dp(61),dp(61));extra(next,w/2+dp(52),controlY+dp(9),dp(61),dp(61));extra(mode,margin,Math.min(h-dp(52),controlY+dp(86)),dp(44),dp(44));extra(queue,w-margin-dp(44),Math.min(h-dp(52),controlY+dp(86)),dp(44),dp(44));status.setGravity(Gravity.CENTER);extra(status,margin,Math.min(h-dp(25),controlY+dp(106)),w-2*margin,dp(22));}
