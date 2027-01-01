@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   android:
-    if: github.repository == 'C666249/LunaxyMusic' && github.ref == 'refs/heads/experiment-cover-ambient-ui'
+    if: github.repository == 'C666249/LunaxyMusic' && github.ref == 'refs/heads/experiment-cover-ambient-ui' && github.event.head_commit.message != 'Publish verified Ambient 0.1 preview asset'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -92,3 +92,26 @@ jobs:
             ambient-qa/
             ambient-qa.log
           if-no-files-found: warn
+
+  publish_verified_preview:
+    if: github.repository == 'C666249/LunaxyMusic' && github.ref == 'refs/heads/experiment-cover-ambient-ui' && github.event.head_commit.message == 'Publish verified Ambient 0.1 preview asset'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish exactly the tested preview APK (not Stable)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: C666249/LunaxyMusic
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/C666249/LunaxyMusic/actions/runs/53117991711 --jq '.conclusion')" = success
+          test "$(gh api repos/C666249/LunaxyMusic/actions/runs/53117991711 --jq '.head_sha')" = 0691734d2f5c615bdc0164fd21a722a03ab168de
+          gh run download 53117991711 --name Lunaxy-Ambient-Experiment --dir verified
+          apk="$(find verified -name app-debug.apk -type f -print -quit)"
+          test -n "$apk"
+          cp "$apk" Lunaxy-Ambient-0.1-Experiment.apk
+          echo '7245b582222983fb1154be9144c3671d45f3a466ee8ae3b5ec5733b82265f73e  Lunaxy-Ambient-0.1-Experiment.apk' | sha256sum -c -
+          gh release create ambient-preview-0.1 Lunaxy-Ambient-0.1-Experiment.apk --target 0691734d2f5c615bdc0164fd21a722a03ab168de --title 'Lunaxy Ambient 0.1 experimental preview' --notes 'Independent debug-signed UI experiment. Local audio playback only. Separate package, existing Stable and update channel unchanged.' --prerelease --latest=false
+          gh release view ambient-preview-0.1 --json isPrerelease,tagName,assets
