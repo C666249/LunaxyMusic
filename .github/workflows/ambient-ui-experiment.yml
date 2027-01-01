@@ -32,6 +32,7 @@ jobs:
           set -euo pipefail
           sdkmanager 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'system-images;android-36;default;x86_64'
           sed -i 's#mavenCentral()#maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }#' settings.gradle.kts
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
           mkdir -p app/src/androidTest/assets
           # Isolated test tones; no external music, no downloaded media.
           ffmpeg -loglevel error -f lavfi -i 'color=c=0xDB551C:s=384x384' -frames:v 1 /tmp/ambient-red.jpg
